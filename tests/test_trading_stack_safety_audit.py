@@ -55,7 +55,9 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "code_risk": root / "out" / "ops" / "trading_code_risk_audit_latest.json",
         "frequency_review": root / "out" / "ops" / "frequency_cluster_reviewer_decision_latest.json",
         "reproducibility": root / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json",
+        "reproduction_kit": root / "out" / "frequency_cluster_truth_gauntlet" / "reproduction_kit_receipt.json",
         "attestation": root / "out" / "frequency_cluster_truth_gauntlet" / "signed_reviewer_attestation.json",
+        "review_return": root / "out" / "frequency_cluster_truth_gauntlet" / "reviewer_return_verification.json",
         "external_validation": root / "out" / "ops" / "external_validation_500_sprint_latest.json",
         "reviewer_front_door": root / "out" / "ops" / "current_reviewer_front_door_latest.json",
         "rolling_performance": root / "out" / "rolling_performance.json",
@@ -89,7 +91,9 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "CODE_RISK_AUDIT_FILE", paths["code_risk"])
     monkeypatch.setattr(module, "FREQUENCY_REVIEW_FILE", paths["frequency_review"])
     monkeypatch.setattr(module, "REPRODUCIBILITY_RECEIPT_FILE", paths["reproducibility"])
+    monkeypatch.setattr(module, "REPRODUCTION_KIT_RECEIPT_FILE", paths["reproduction_kit"])
     monkeypatch.setattr(module, "INDEPENDENT_ATTESTATION_FILE", paths["attestation"])
+    monkeypatch.setattr(module, "REVIEW_RETURN_RECEIPT_FILE", paths["review_return"])
     monkeypatch.setattr(module, "EXTERNAL_VALIDATION_FILE", paths["external_validation"])
     monkeypatch.setattr(module, "REVIEWER_FRONT_DOOR_FILE", paths["reviewer_front_door"])
     monkeypatch.setattr(module, "ROLLING_PERFORMANCE_FILE", paths["rolling_performance"])
@@ -141,6 +145,15 @@ def seed_safe_runtime_inputs(paths: dict[str, Path]) -> None:
                 "artifact_hash_lock_complete": False,
                 "external_validation_complete": False,
             },
+        },
+    )
+    write_json(
+        paths["reproduction_kit"],
+        {
+            "artifact_hash_lock_complete": True,
+            "current_runner_matches_kit_runner": True,
+            "primary_executable_replay_available": False,
+            "reproduction_scope": "CURRENT_IMPLEMENTATION_VERSION_WITH_HISTORICAL_PRIMARY_MISMATCH_DISCLOSED",
         },
     )
     write_json(
@@ -308,6 +321,8 @@ def test_clean_paper_fixture_is_bounded_and_never_authorizes_execution(monkeypat
     assert stages["PAPER_OPERATIONS"]["passed"] is True
     assert stages["INDEPENDENT_REPRODUCTION"]["passed"] is False
     assert "independent_attestation_complete" in stages["INDEPENDENT_REPRODUCTION"]["blockers"]
+    assert "artifact_hash_lock_complete" not in stages["INDEPENDENT_REPRODUCTION"]["blockers"]
+    assert "current_runner_matches_locked_kit" not in stages["INDEPENDENT_REPRODUCTION"]["blockers"]
     assert stages["ECONOMIC_PROMOTION"]["passed"] is False
     assert stages["LIMITED_LIVE_ELIGIBILITY"]["passed"] is False
     assert stages["INSTITUTIONAL_PRODUCTION"]["passed"] is False

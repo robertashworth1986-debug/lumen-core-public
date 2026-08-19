@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -23,6 +24,8 @@ DEFAULT_ERRATUM = (
     / "external_validation"
     / "frequency_cluster_protocol_timestamp_erratum_20260716.json"
 )
+DEFAULT_KIT_ID = "independent_reproduction_v1_3_20260819"
+DEFAULT_ZIP_NAME = "FREQUENCY_CLUSTER_BLIND_REPRODUCTION_KIT_V1_3_20260819.zip"
 
 
 def sha256_file(path: Path) -> str:
@@ -298,6 +301,115 @@ raise SystemExit(1 if failed else 0)
 '''
 
 
+def review_return_verification_script() -> str:
+    return r'''from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+root = Path(__file__).resolve().parent
+input_manifest = json.loads((root / "input_manifest.json").read_text(encoding="utf-8"))
+attestation = json.loads((root / "signed_reviewer_attestation.json").read_text(encoding="utf-8"))
+checks = {}
+
+checks["attestation_kit_id_matches"] = attestation.get("kit_id") == input_manifest.get("kit_id")
+checks["attestation_input_terminal_matches"] = (
+    attestation.get("expected_input_manifest_terminal_sha256")
+    == input_manifest.get("terminal_chain_sha256")
+)
+required_text = [
+    "reviewer_name",
+    "execution_utc",
+    "operating_system",
+    "python_version",
+    "numpy_version",
+    "requests_version",
+    "reviewer_output_manifest_terminal_sha256",
+    "reviewer_observed_decision",
+    "signature",
+    "signature_date",
+]
+checks["required_attestation_fields_complete"] = all(
+    str(attestation.get(field) or "").strip() for field in required_text
+)
+checks["input_verification_attested"] = attestation.get("input_verification_passed") is True
+checks["protocol_and_code_unmodified_attested"] = attestation.get("protocol_or_code_modified") is False
+
+output_root = root / "reviewer_output"
+manifests = sorted(output_root.glob("frequency_cluster_truth_gauntlet_*/manifest.sha256.json"))
+checks["exactly_one_scored_output_manifest"] = len(manifests) == 1
+output_manifest = {}
+summary = {}
+if len(manifests) == 1:
+    manifest_path = manifests[0]
+    output_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    run_dir = manifest_path.parent
+    terminal = "0" * 64
+    entries_ok = True
+    for entry in output_manifest.get("entries") or []:
+        path = run_dir / entry["path"]
+        file_digest = digest(path) if path.exists() else "MISSING"
+        size = path.stat().st_size if path.exists() else -1
+        entries_ok = entries_ok and file_digest == entry.get("sha256") and size == entry.get("bytes")
+        terminal = hashlib.sha256(
+            f"{terminal}\n{entry['path']}\n{file_digest}\n{size}".encode("utf-8")
+        ).hexdigest()
+    checks["output_manifest_entries_valid"] = entries_ok
+    checks["output_manifest_terminal_valid"] = terminal == output_manifest.get("terminal_chain_sha256")
+    checks["attested_output_terminal_matches"] = (
+        attestation.get("reviewer_output_manifest_terminal_sha256")
+        == output_manifest.get("terminal_chain_sha256")
+    )
+    checks["output_runner_matches_locked_kit"] = (
+        output_manifest.get("benchmark_source_sha256") == input_manifest.get("runner_sha256")
+    )
+    checks["output_protocol_matches_locked_kit"] = (
+        output_manifest.get("protocol_source_sha256") == input_manifest.get("protocol_sha256")
+    )
+    summary_path = run_dir / "summary.json"
+    if summary_path.exists():
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    checks["attested_decision_matches_output"] = (
+        bool(summary)
+        and attestation.get("reviewer_observed_decision") == summary.get("decision")
+    )
+else:
+    for name in (
+        "output_manifest_entries_valid",
+        "output_manifest_terminal_valid",
+        "attested_output_terminal_matches",
+        "output_runner_matches_locked_kit",
+        "output_protocol_matches_locked_kit",
+        "attested_decision_matches_output",
+    ):
+        checks[name] = False
+
+failed = [name for name, passed in checks.items() if not passed]
+receipt = {
+    "schema": "frequency_cluster_review_return_verification_v1",
+    "status": "PASS" if not failed else "FAIL",
+    "kit_id": input_manifest.get("kit_id"),
+    "checks": checks,
+    "failed_checks": failed,
+    "observed_decision": summary.get("decision") if summary else None,
+    "execution_authorized": False,
+    "independently_validated": not failed,
+    "boundary": "A passing return verifies one outside execution of the locked current implementation. It does not establish robust edge, profitable trading, live readiness, endorsement, or permission to deploy capital.",
+}
+(root / "reviewer_return_verification.json").write_text(
+    json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
+)
+print(json.dumps(receipt, indent=2))
+raise SystemExit(0 if not failed else 1)
+'''
+
+
 def run_script() -> str:
     return r'''$ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -311,7 +423,7 @@ Write-Host "Return reviewer_output plus signed_reviewer_attestation.json to the 
 
 
 def kit_readme(primary_runner_hash: str, supplied_runner_hash: str) -> str:
-    return f"""# Blind Frequency-Cluster Reproduction Kit v1.2
+    return f"""# Blind Frequency-Cluster Reproduction Kit v1.3
 
 This kit contains source-authentic normalized Kraken inputs, the frozen protocol, a locked runner,
 and input verification. It intentionally omits the expected leaderboard and result values.
@@ -331,6 +443,10 @@ are unchanged.
 3. Run `RUN_REPRODUCTION.ps1` on Windows, or invoke the equivalent Python command shown there.
 4. Do not edit the protocol, runner, or input files.
 5. Return the entire `reviewer_output` directory and completed attestation.
+
+The requester verifies the returned directory with `python VERIFY_REVIEWER_RETURN.py`. A passing
+receipt verifies one outside execution of this locked implementation version; it does not promote
+the adverse economic result or authorize trading.
 
 This is a research reproduction. It does not authorize orders, capital deployment, or operational use.
 """
@@ -356,7 +472,14 @@ def build_kit(args: argparse.Namespace) -> dict[str, Any]:
     write_json(reviewer_json_path, reviewer_decision)
     write_text(doc_path, build_markdown(reviewer_decision))
 
-    kit_dir = gauntlet_root / "independent_reproduction_v1_2_20260716"
+    kit_id = str(args.kit_id).strip()
+    if not kit_id or Path(kit_id).name != kit_id:
+        raise ValueError("kit-id must be one directory name")
+    zip_name = str(args.zip_name).strip()
+    if not zip_name.lower().endswith(".zip") or Path(zip_name).name != zip_name:
+        raise ValueError("zip-name must be one .zip file name")
+
+    kit_dir = gauntlet_root / kit_id
     if kit_dir.exists():
         raise FileExistsError(f"refusing to overwrite existing kit: {kit_dir}")
     (kit_dir / "code").mkdir(parents=True)
@@ -378,10 +501,57 @@ def build_kit(args: argparse.Namespace) -> dict[str, Any]:
             ],
         },
     )
+    write_text(kit_dir / "verify_inputs.py", verification_script())
+    write_text(kit_dir / "VERIFY_REVIEWER_RETURN.py", review_return_verification_script())
+    write_text(kit_dir / "RUN_REPRODUCTION.ps1", run_script())
+    write_text(
+        kit_dir / "README.md",
+        kit_readme(
+            str(summary.get("benchmark_source_sha256") or "UNKNOWN"),
+            sha256_file(runner_path),
+        ),
+    )
+
+    entries: list[dict[str, Any]] = []
+    terminal = "0" * 64
+    for path in sorted(
+        [
+            item
+            for item in kit_dir.rglob("*")
+            if item.is_file()
+            and item.name not in {"input_manifest.json", "signed_reviewer_attestation.json"}
+        ],
+        key=lambda item: str(item.relative_to(kit_dir)).lower(),
+    ):
+        relative = str(path.relative_to(kit_dir)).replace("\\", "/")
+        digest = sha256_file(path)
+        size = path.stat().st_size
+        terminal = hashlib.sha256(
+            f"{terminal}\n{relative}\n{digest}\n{size}".encode("utf-8")
+        ).hexdigest()
+        entries.append({"path": relative, "sha256": digest, "bytes": size})
+    input_manifest = {
+        "schema": "frequency_cluster_blind_kit_manifest_v1_3",
+        "kit_id": kit_id,
+        "primary_run_identity_sha256": identity_group["run_identity_sha256"],
+        "expected_result_values_included": False,
+        "mutable_reviewer_files": ["signed_reviewer_attestation.json"],
+        "runner_path": f"code/{runner_path.name}",
+        "runner_sha256": sha256_file(kit_dir / "code" / runner_path.name),
+        "protocol_path": f"config/{protocol_path.name}",
+        "protocol_sha256": sha256_file(kit_dir / "config" / protocol_path.name),
+        "entry_count": len(entries),
+        "entries": entries,
+        "terminal_chain_sha256": terminal,
+    }
+    write_json(kit_dir / "input_manifest.json", input_manifest)
+
     write_json(
         kit_dir / "signed_reviewer_attestation.json",
         {
-            "schema": "frequency_cluster_external_reviewer_attestation_v1",
+            "schema": "frequency_cluster_external_reviewer_attestation_v1_1",
+            "kit_id": kit_id,
+            "expected_input_manifest_terminal_sha256": terminal,
             "reviewer_name": "",
             "reviewer_organization": "",
             "reviewer_contact": "",
@@ -402,40 +572,8 @@ def build_kit(args: argparse.Namespace) -> dict[str, Any]:
             "signature_date": "",
         },
     )
-    write_text(kit_dir / "verify_inputs.py", verification_script())
-    write_text(kit_dir / "RUN_REPRODUCTION.ps1", run_script())
-    write_text(
-        kit_dir / "README.md",
-        kit_readme(
-            str(summary.get("benchmark_source_sha256") or "UNKNOWN"),
-            sha256_file(runner_path),
-        ),
-    )
 
-    entries: list[dict[str, Any]] = []
-    terminal = "0" * 64
-    for path in sorted(
-        [item for item in kit_dir.rglob("*") if item.is_file() and item.name != "input_manifest.json"],
-        key=lambda item: str(item.relative_to(kit_dir)).lower(),
-    ):
-        relative = str(path.relative_to(kit_dir)).replace("\\", "/")
-        digest = sha256_file(path)
-        size = path.stat().st_size
-        terminal = hashlib.sha256(
-            f"{terminal}\n{relative}\n{digest}\n{size}".encode("utf-8")
-        ).hexdigest()
-        entries.append({"path": relative, "sha256": digest, "bytes": size})
-    input_manifest = {
-        "schema": "frequency_cluster_blind_kit_manifest_v1_2",
-        "primary_run_identity_sha256": identity_group["run_identity_sha256"],
-        "expected_result_values_included": False,
-        "entry_count": len(entries),
-        "entries": entries,
-        "terminal_chain_sha256": terminal,
-    }
-    write_json(kit_dir / "input_manifest.json", input_manifest)
-
-    zip_path = gauntlet_root / "FREQUENCY_CLUSTER_BLIND_REPRODUCTION_KIT_V1_2_20260716.zip"
+    zip_path = gauntlet_root / zip_name
     if zip_path.exists():
         raise FileExistsError(f"refusing to overwrite existing zip: {zip_path}")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -443,13 +581,28 @@ def build_kit(args: argparse.Namespace) -> dict[str, Any]:
             archive.write(path, arcname=str(path.relative_to(kit_dir)).replace("\\", "/"))
 
     receipt = {
-        "schema": "frequency_cluster_reproduction_kit_receipt_v1_2",
+        "schema": "frequency_cluster_reproduction_kit_receipt_v1_3",
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "kit_id": kit_id,
         "primary_run": str(primary_run),
         "kit_dir": str(kit_dir),
         "kit_zip": str(zip_path),
         "kit_zip_sha256": sha256_file(zip_path),
         "kit_zip_bytes": zip_path.stat().st_size,
         "input_manifest_terminal_chain_sha256": terminal,
+        "artifact_hash_lock_complete": True,
+        "mutable_reviewer_files": ["signed_reviewer_attestation.json"],
+        "current_runner_sha256": sha256_file(runner_path),
+        "kit_runner_sha256": sha256_file(kit_dir / "code" / runner_path.name),
+        "current_runner_matches_kit_runner": (
+            sha256_file(runner_path) == sha256_file(kit_dir / "code" / runner_path.name)
+        ),
+        "primary_scoring_runner_sha256": summary.get("benchmark_source_sha256"),
+        "current_runner_matches_primary_scoring_hash": (
+            sha256_file(runner_path) == summary.get("benchmark_source_sha256")
+        ),
+        "primary_executable_replay_available": False,
+        "reproduction_scope": "CURRENT_IMPLEMENTATION_VERSION_WITH_HISTORICAL_PRIMARY_MISMATCH_DISCLOSED",
         "reviewer_decision_json": str(reviewer_json_path),
         "reviewer_decision_sha256": sha256_file(reviewer_json_path),
         "reviewer_markdown": str(doc_path),
@@ -474,6 +627,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--doc", default=str(DEFAULT_DOC))
     parser.add_argument("--reviewer-json", default=str(DEFAULT_REVIEWER_JSON))
     parser.add_argument("--erratum", default=str(DEFAULT_ERRATUM))
+    parser.add_argument("--kit-id", default=DEFAULT_KIT_ID)
+    parser.add_argument("--zip-name", default=DEFAULT_ZIP_NAME)
     return parser.parse_args()
 
 

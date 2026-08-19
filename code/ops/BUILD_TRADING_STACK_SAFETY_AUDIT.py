@@ -47,7 +47,10 @@ QUEUE_FILE = OUT_EXEC / "live_operator_approval_queue.json"
 CODE_RISK_AUDIT_FILE = OUT_OPS / "trading_code_risk_audit_latest.json"
 FREQUENCY_REVIEW_FILE = OUT_OPS / "frequency_cluster_reviewer_decision_latest.json"
 REPRODUCIBILITY_RECEIPT_FILE = ROOT / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json"
-INDEPENDENT_ATTESTATION_FILE = ROOT / "out" / "frequency_cluster_truth_gauntlet" / "independent_reproduction_v1_20260716" / "signed_reviewer_attestation.json"
+REPRODUCTION_KIT_RECEIPT_FILE = ROOT / "out" / "frequency_cluster_truth_gauntlet" / "reproduction_kit_receipt.json"
+INDEPENDENT_KIT_DIR = ROOT / "out" / "frequency_cluster_truth_gauntlet" / "independent_reproduction_v1_3_20260819"
+INDEPENDENT_ATTESTATION_FILE = INDEPENDENT_KIT_DIR / "signed_reviewer_attestation.json"
+REVIEW_RETURN_RECEIPT_FILE = INDEPENDENT_KIT_DIR / "reviewer_return_verification.json"
 EXTERNAL_VALIDATION_FILE = OUT_OPS / "external_validation_500_sprint_latest.json"
 REVIEWER_FRONT_DOOR_FILE = OUT_OPS / "current_reviewer_front_door_latest.json"
 ROLLING_PERFORMANCE_FILE = ROOT / "out" / "rolling_performance.json"
@@ -416,7 +419,9 @@ def build_audit() -> dict[str, Any]:
     code_risk = load_json(CODE_RISK_AUDIT_FILE, {})
     frequency_review = load_json(FREQUENCY_REVIEW_FILE, {})
     reproducibility = load_json(REPRODUCIBILITY_RECEIPT_FILE, {})
+    reproduction_kit = load_json(REPRODUCTION_KIT_RECEIPT_FILE, {})
     independent_attestation = load_json(INDEPENDENT_ATTESTATION_FILE, {})
+    review_return = load_json(REVIEW_RETURN_RECEIPT_FILE, {})
     external_validation = load_json(EXTERNAL_VALIDATION_FILE, {})
     reviewer_front_door = load_json(REVIEWER_FRONT_DOOR_FILE, {})
     rolling_performance = load_json(ROLLING_PERFORMANCE_FILE, {})
@@ -698,13 +703,13 @@ def build_audit() -> dict[str, Any]:
             ),
             (
                 "artifact_hash_lock_complete",
-                reproducibility_summary.get("artifact_hash_lock_complete") is True,
-                str(reproducibility_summary.get("artifact_hash_lock_complete")),
+                reproduction_kit.get("artifact_hash_lock_complete") is True,
+                rel(REPRODUCTION_KIT_RECEIPT_FILE),
             ),
             (
-                "current_runner_matches_scored_runner",
-                frozen_test.get("current_runner_matches_primary_scoring_hash") is True,
-                rel(FREQUENCY_REVIEW_FILE),
+                "current_runner_matches_locked_kit",
+                reproduction_kit.get("current_runner_matches_kit_runner") is True,
+                str(reproduction_kit.get("reproduction_scope") or "missing"),
             ),
             (
                 "independent_attestation_complete",
@@ -713,8 +718,9 @@ def build_audit() -> dict[str, Any]:
             ),
             (
                 "external_validation_complete",
-                reproducibility_summary.get("external_validation_complete") is True,
-                str(external_validation.get("status") or "missing"),
+                review_return.get("status") == "PASS"
+                and review_return.get("independently_validated") is True,
+                rel(REVIEW_RETURN_RECEIPT_FILE),
             ),
         ],
     )
@@ -851,7 +857,11 @@ def build_audit() -> dict[str, Any]:
             "independent_validation": {
                 "attestation_complete": attestation_complete,
                 "external_validation_status": external_validation.get("status"),
-                "independently_validated": frequency_review.get("independently_validated") is True,
+                "review_return_status": review_return.get("status"),
+                "current_runner_matches_locked_kit": reproduction_kit.get("current_runner_matches_kit_runner") is True,
+                "current_runner_matches_primary_scoring_hash": frozen_test.get("current_runner_matches_primary_scoring_hash") is True,
+                "primary_executable_replay_available": reproduction_kit.get("primary_executable_replay_available") is True,
+                "independently_validated": review_return.get("independently_validated") is True,
             },
             "release": {
                 "public_release_current": public_release_current,
