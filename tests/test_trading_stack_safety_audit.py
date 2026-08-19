@@ -52,6 +52,8 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "autofire": out_execution / "approval_autofire_heartbeat.json",
         "growth": out_execution / "vps_growth_controller_status.json",
         "queue": out_execution / "live_operator_approval_queue.json",
+        "queue_archive": out_execution / "live_operator_approval_queue_archive.jsonl",
+        "paper_observation": out_execution / "paper_observation_runtime_heartbeat.json",
         "code_risk": root / "out" / "ops" / "trading_code_risk_audit_latest.json",
         "frequency_review": root / "out" / "ops" / "frequency_cluster_reviewer_decision_latest.json",
         "reproducibility": root / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json",
@@ -88,6 +90,8 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "AUTOFIRE_HEARTBEAT", paths["autofire"])
     monkeypatch.setattr(module, "GROWTH_STATUS", paths["growth"])
     monkeypatch.setattr(module, "QUEUE_FILE", paths["queue"])
+    monkeypatch.setattr(module, "QUEUE_ARCHIVE_FILE", paths["queue_archive"])
+    monkeypatch.setattr(module, "PAPER_OBSERVATION_HEARTBEAT", paths["paper_observation"])
     monkeypatch.setattr(module, "CODE_RISK_AUDIT_FILE", paths["code_risk"])
     monkeypatch.setattr(module, "FREQUENCY_REVIEW_FILE", paths["frequency_review"])
     monkeypatch.setattr(module, "REPRODUCIBILITY_RECEIPT_FILE", paths["reproducibility"])
@@ -126,7 +130,28 @@ def seed_safe_runtime_inputs(paths: dict[str, Path]) -> None:
             "summary": {"actionable_candidates": 1, "auto_fired_count": 0},
         },
     )
-    write_json(paths["queue"], {"tickets": []})
+    write_json(
+        paths["queue"],
+        {
+            "schema": "luma_live_operator_queue_v2",
+            "queue_enabled": False,
+            "queue_status": "DISABLED",
+            "queue_count": 0,
+            "last_reconciliation": {"execution_authorized": False},
+            "tickets": [],
+        },
+    )
+    write_json(
+        paths["paper_observation"],
+        {
+            "generated_utc": now,
+            "status": "PASS",
+            "observation_only": True,
+            "child_args": ["--no-orders"],
+            "order_submission_authorized": False,
+            "execution_authorized": False,
+        },
+    )
     write_json(paths["code_risk"], {"posture": "GUARDED_REVIEW", "blockers": []})
     write_json(
         paths["frequency_review"],
@@ -355,6 +380,117 @@ def test_stale_live_dashboard_claim_blocks_control_review(monkeypatch, tmp_path)
     assert audit["execution_authorized"] is False
 
 
+def test_legacy_pending_queue_blocks_paper_operations_until_reconciled(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    seed_state_writer(paths["code"] / "canonical_writer.py")
+    write_json(
+        paths["queue"],
+        {
+            "schema": "luma_live_operator_queue_v1",
+            "queue_count": 1,
+            "tickets": [
+                {
+                    "ticket_id": "legacy-ticket",
+                    "timestamp_utc": "2026-06-05T16:03:36Z",
+                    "decision_state": "PENDING_OPERATOR_REVIEW",
+                }
+            ],
+        },
+    )
+    fill = {
+        "timestamp": "2026-07-19T12:00:00+00:00",
+        "event_type": "alpaca_fill",
+        "mode": "ALPACA_PAPER",
+        "source": "alpaca_api",
+        "fill_id": "fill-1",
+    }
+    seed_current_reconciliation(module, paths, [fill], [fill])
+
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+
+    assert stages["CONTROL_REVIEW"]["passed"] is True
+    assert stages["PAPER_OPERATIONS"]["passed"] is False
+    assert "operator_queue_lifecycle_reconciled" in stages["PAPER_OPERATIONS"]["blockers"]
+    assert "operator_queue_empty" in stages["PAPER_OPERATIONS"]["blockers"]
+    assert audit["execution_authorized"] is False
+
+
+def test_fresh_observation_heartbeat_replaces_legacy_live_runtime_dependency(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    seed_state_writer(paths["code"] / "canonical_writer.py")
+    write_json(
+        paths["executor"],
+        {"timestamp_utc": "2026-06-10T14:11:49Z", "status": "running"},
+    )
+    write_json(
+        paths["autofire"],
+        {"generated_utc": "2026-06-10T14:12:07Z", "status": "running"},
+    )
+    write_json(
+        paths["growth"],
+        {
+            "mode": "SAFE_DRY_RUN",
+            "guard": {"heartbeat_ok": False},
+            "summary": {"actionable_candidates": 0, "auto_fired_count": 0},
+        },
+    )
+    fill = {
+        "timestamp": "2026-07-19T12:00:00+00:00",
+        "event_type": "alpaca_fill",
+        "mode": "ALPACA_PAPER",
+        "source": "alpaca_api",
+        "fill_id": "fill-1",
+    }
+    seed_current_reconciliation(module, paths, [fill], [fill])
+
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+
+    assert audit["operational_posture"] == "READY_FOR_GATED_REVIEW"
+    assert audit["blockers"] == []
+    assert stages["PAPER_OPERATIONS"]["passed"] is True
+    assert len(audit["legacy_live_runtime_blockers"]) == 3
+    assert audit["execution_authorized"] is False
+
+
+def test_stale_paper_observation_heartbeat_blocks_paper_operations(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    seed_state_writer(paths["code"] / "canonical_writer.py")
+    write_json(
+        paths["paper_observation"],
+        {
+            "generated_utc": "2026-06-10T14:11:49Z",
+            "status": "PASS",
+            "observation_only": True,
+            "child_args": ["--no-orders"],
+            "order_submission_authorized": False,
+            "execution_authorized": False,
+        },
+    )
+    fill = {
+        "timestamp": "2026-07-19T12:00:00+00:00",
+        "event_type": "alpaca_fill",
+        "mode": "ALPACA_PAPER",
+        "source": "alpaca_api",
+        "fill_id": "fill-1",
+    }
+    seed_current_reconciliation(module, paths, [fill], [fill])
+
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+
+    assert audit["operational_posture"] == "OFFLINE_SAFE"
+    assert "paper_observation_heartbeat_fresh" in stages["PAPER_OPERATIONS"]["blockers"]
+    assert audit["execution_authorized"] is False
+
+
 def test_current_reconciliation_preserves_raw_duplicates_without_blocking_canonical_view(
     monkeypatch, tmp_path
 ):
@@ -409,7 +545,7 @@ def test_current_reconciliation_preserves_raw_duplicates_without_blocking_canoni
     assert any("duplicate historical rows" in warning for warning in audit["warnings"])
 
 
-def test_stale_daemons_are_offline_safe_but_block_live_promotion(monkeypatch, tmp_path):
+def test_stale_legacy_live_daemons_are_disclosed_without_blocking_paper_observation(monkeypatch, tmp_path):
     module = load_module()
     paths = configure_fixture(monkeypatch, module, tmp_path)
     seed_safe_runtime_inputs(paths)
@@ -438,10 +574,12 @@ def test_stale_daemons_are_offline_safe_but_block_live_promotion(monkeypatch, tm
 
     audit = module.build_audit()
 
-    assert audit["posture"] == "BLOCK_LIVE"
+    assert audit["posture"] == "PAPER_OK"
     assert audit["safety_posture"] == "PAPER_SAFE"
-    assert audit["operational_posture"] == "OFFLINE_SAFE"
+    assert audit["operational_posture"] == "READY_FOR_GATED_REVIEW"
     assert audit["safety_blockers"] == []
-    assert len(audit["operational_readiness_blockers"]) == 3
+    assert audit["operational_readiness_blockers"] == []
+    assert len(audit["legacy_live_runtime_blockers"]) == 3
+    assert any("legacy live service remains offline" in warning for warning in audit["warnings"])
     assert audit["blockers"] == audit["live_promotion_blockers"]
     assert audit["execution_authorized"] is False

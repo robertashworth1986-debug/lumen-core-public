@@ -3,11 +3,18 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
+EXECUTION_CODE = ROOT / "code" / "execution"
+if str(EXECUTION_CODE) not in sys.path:
+    sys.path.insert(0, str(EXECUTION_CODE))
+
+from operator_queue_lifecycle import SCHEMA as OPERATOR_QUEUE_SCHEMA, verify_archive
+
 CONFIG = ROOT / "config"
 OUT_EXEC = ROOT / "out" / "execution"
 OUT_OPS = ROOT / "out" / "ops"
@@ -44,6 +51,8 @@ EXEC_HEARTBEAT = OUT_EXEC / "live_executor_heartbeat.json"
 AUTOFIRE_HEARTBEAT = OUT_EXEC / "approval_autofire_heartbeat.json"
 GROWTH_STATUS = OUT_EXEC / "vps_growth_controller_status.json"
 QUEUE_FILE = OUT_EXEC / "live_operator_approval_queue.json"
+QUEUE_ARCHIVE_FILE = OUT_EXEC / "live_operator_approval_queue_archive.jsonl"
+PAPER_OBSERVATION_HEARTBEAT = OUT_EXEC / "paper_observation_runtime_heartbeat.json"
 CODE_RISK_AUDIT_FILE = OUT_OPS / "trading_code_risk_audit_latest.json"
 FREQUENCY_REVIEW_FILE = OUT_OPS / "frequency_cluster_reviewer_decision_latest.json"
 REPRODUCIBILITY_RECEIPT_FILE = ROOT / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json"
@@ -416,6 +425,8 @@ def build_audit() -> dict[str, Any]:
     autofire = load_json(AUTOFIRE_HEARTBEAT, {})
     growth = load_json(GROWTH_STATUS, {})
     queue = load_json(QUEUE_FILE, {})
+    queue_archive = verify_archive(QUEUE_ARCHIVE_FILE)
+    paper_observation = load_json(PAPER_OBSERVATION_HEARTBEAT, {})
     code_risk = load_json(CODE_RISK_AUDIT_FILE, {})
     frequency_review = load_json(FREQUENCY_REVIEW_FILE, {})
     reproducibility = load_json(REPRODUCIBILITY_RECEIPT_FILE, {})
@@ -449,6 +460,9 @@ def build_audit() -> dict[str, Any]:
     kill_switch = truthy(runtime.get("kill_switch"))
     executor_age_min = age_minutes(executor.get("timestamp_utc") or executor.get("timestamp") or executor.get("generated_utc"))
     autofire_age_min = age_minutes(autofire.get("generated_utc") or autofire.get("timestamp_utc"))
+    paper_observation_age_min = age_minutes(
+        paper_observation.get("generated_utc") or paper_observation.get("timestamp_utc")
+    )
     growth_guard = growth.get("guard") if isinstance(growth.get("guard"), dict) else {}
     growth_summary = growth.get("summary") if isinstance(growth.get("summary"), dict) else {}
 
@@ -457,9 +471,25 @@ def build_audit() -> dict[str, Any]:
         row for row in queue_tickets
         if str(row.get("decision_state") or row.get("approval_state") or "").upper().startswith("PENDING")
     ]
+    queue_reconciliation = (
+        queue.get("last_reconciliation")
+        if isinstance(queue.get("last_reconciliation"), dict)
+        else {}
+    )
+    queue_count_matches = int(safe_float(queue.get("queue_count"), -1.0)) == len(queue_tickets)
+    queue_disabled_reconciled = bool(
+        queue.get("schema") == OPERATOR_QUEUE_SCHEMA
+        and queue.get("queue_enabled") is False
+        and str(queue.get("queue_status") or "").upper() == "DISABLED"
+        and queue_count_matches
+        and not queue_tickets
+        and queue_reconciliation.get("execution_authorized") is False
+        and queue_archive.get("chain_valid") is True
+    )
 
     safety_blockers: list[str] = []
     operational_readiness_blockers: list[str] = []
+    legacy_live_runtime_blockers: list[str] = []
     warnings: list[str] = []
 
     add_blocker(safety_blockers, runtime_mode != "paper", f"runtime mode is not paper: {runtime_mode or 'missing'}")
@@ -501,23 +531,37 @@ def build_audit() -> dict[str, Any]:
             f"stale live-arm marker requires removal or reconciliation: {row['path']}",
         )
     add_blocker(
-        operational_readiness_blockers,
+        legacy_live_runtime_blockers,
         executor_age_min is None or executor_age_min > 20.0,
         f"executor heartbeat stale or missing: {executor_age_min}",
     )
     add_blocker(
-        operational_readiness_blockers,
+        legacy_live_runtime_blockers,
         autofire_age_min is None or autofire_age_min > 20.0,
         f"autofire heartbeat stale or missing: {autofire_age_min}",
     )
     add_blocker(
-        operational_readiness_blockers,
+        legacy_live_runtime_blockers,
         not bool(growth_guard.get("heartbeat_ok", False)),
         "growth controller heartbeat check is not ok",
     )
     add_blocker(safety_blockers, str(growth.get("mode") or "").upper() != "SAFE_DRY_RUN", "growth controller is not in SAFE_DRY_RUN")
     add_blocker(safety_blockers, int(growth_summary.get("auto_fired_count") or 0) != 0, "auto-fired orders were detected")
     add_blocker(safety_blockers, len(paper_state_writers) != 1, f"paper state has {len(paper_state_writers)} write-capable implementations")
+    paper_observation_ready = bool(
+        paper_observation.get("status") == "PASS"
+        and paper_observation.get("observation_only") is True
+        and paper_observation.get("child_args") == ["--no-orders"]
+        and paper_observation.get("order_submission_authorized") is False
+        and paper_observation.get("execution_authorized") is False
+        and paper_observation_age_min is not None
+        and paper_observation_age_min <= 20.0
+    )
+    add_blocker(
+        operational_readiness_blockers,
+        not paper_observation_ready,
+        f"paper observation heartbeat stale, blocked, or missing: {paper_observation_age_min}",
+    )
     for ledger_key, ledger in (
         ("paper_ledger", paper_ledger),
         ("real_api_ledger", real_paper_ledger),
@@ -563,6 +607,10 @@ def build_audit() -> dict[str, Any]:
         warnings.append("auto_convert_collateral is true; keep disabled for unattended paper governance")
     if pending_operator_tickets:
         warnings.append(f"operator queue has {len(pending_operator_tickets)} pending review tickets")
+    if not queue_archive.get("chain_valid", False):
+        warnings.append("operator queue archive chain is invalid")
+    for blocker in legacy_live_runtime_blockers:
+        warnings.append(f"legacy live service remains offline under paper authority: {blocker}")
     if int(growth_summary.get("actionable_candidates") or 0) <= 0:
         warnings.append("no actionable candidates in latest growth controller run; this is a research result, not a safety failure")
     if real_paper_ledger["external_target"]:
@@ -685,9 +733,14 @@ def build_audit() -> dict[str, Any]:
         [
             ("control_review_pass", control_review["passed"], control_review["stage"]),
             (
-                "operational_heartbeats_fresh",
-                operational_posture == "READY_FOR_GATED_REVIEW",
-                operational_posture,
+                "paper_observation_heartbeat_fresh",
+                paper_observation_ready,
+                rel(PAPER_OBSERVATION_HEARTBEAT),
+            ),
+            (
+                "operator_queue_lifecycle_reconciled",
+                queue_disabled_reconciled,
+                rel(QUEUE_FILE),
             ),
             ("operator_queue_empty", not pending_operator_tickets, f"pending={len(pending_operator_tickets)}"),
         ],
@@ -814,6 +867,9 @@ def build_audit() -> dict[str, Any]:
             "autofire_status": autofire.get("status"),
             "autofire_eligible_count": int(safe_float(autofire.get("eligible_count"), 0.0)),
             "autofire_approved_buy_count": int(safe_float(autofire.get("approved_buy_count"), 0.0)),
+            "paper_observation_heartbeat_age_min": paper_observation_age_min,
+            "paper_observation_status": paper_observation.get("status"),
+            "paper_observation_ready": paper_observation_ready,
             "growth_mode": growth.get("mode"),
             "growth_guard_reasons": growth_guard.get("reasons", []),
             "growth_actionable_candidates": int(safe_float(growth_summary.get("actionable_candidates"), 0.0)),
@@ -821,6 +877,10 @@ def build_audit() -> dict[str, Any]:
             "growth_auto_fired_count": int(safe_float(growth_summary.get("auto_fired_count"), 0.0)),
             "portfolio_est_usd": safe_float(growth_guard.get("portfolio_est_usd"), 0.0),
             "operator_pending_tickets": len(pending_operator_tickets),
+            "operator_queue_schema": queue.get("schema"),
+            "operator_queue_status": queue.get("queue_status"),
+            "operator_queue_count_matches": queue_count_matches,
+            "operator_queue_archive": queue_archive,
         },
         "authority": {
             "canonical_runtime": canonical_runtime,
@@ -871,6 +931,7 @@ def build_audit() -> dict[str, Any]:
         },
         "safety_blockers": safety_blockers,
         "operational_readiness_blockers": operational_readiness_blockers,
+        "legacy_live_runtime_blockers": legacy_live_runtime_blockers,
         "live_promotion_blockers": live_promotion_blockers,
         "blockers": live_promotion_blockers,
         "warnings": warnings,

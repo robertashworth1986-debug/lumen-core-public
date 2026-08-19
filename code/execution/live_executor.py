@@ -29,6 +29,13 @@ from order_router import OrderRouter, RouteIntent
 from shadow_runner import ShadowRunner, ShadowFill
 from trade_ledger import TradeLedger
 from audit_chain import AuditChain
+from operator_queue_lifecycle import (
+    DEFAULT_TTL_SECONDS as OPERATOR_QUEUE_DEFAULT_TTL_SECONDS,
+    SCHEMA as OPERATOR_QUEUE_SCHEMA,
+    iso_utc as operator_queue_iso_utc,
+    reconcile_existing_queue,
+    write_queue_snapshot,
+)
 
 try:
     from regime_engine import InstitutionalRegimeEngine
@@ -55,6 +62,7 @@ LIVE_PACING_STATE_FILE = OUT / "live_pacing_state.json"
 SYMBOL_FLIP_INTEL_FILE = OUT / "symbol_flip_intel_top5.json"
 SYMBOL_FLIP_LEARNING_FILE = OUT / "symbol_flip_learning_profile.json"
 LIVE_OPERATOR_APPROVAL_QUEUE_FILE = OUT / "live_operator_approval_queue.json"
+LIVE_OPERATOR_APPROVAL_QUEUE_ARCHIVE_FILE = OUT / "live_operator_approval_queue_archive.jsonl"
 COLLATERAL_CONVERT_LOG_FILE = OUT / "collateral_convert_log.jsonl"
 KRAKEN_NONCE_STATE_FILE = OUT / "kraken_nonce_state.json"
 KRAKEN_BALANCE_CACHE_FILE = OUT / "kraken_balance_cache.json"
@@ -1535,8 +1543,9 @@ class RobustLiveExecutor:
         self.universe_sample_size = 8
         self.universe_max_pick_spread_bps = 55.0
         self.last_symbol_selection_meta: dict[str, Any] = {}
-        self.live_operator_queue_enabled = True
+        self.live_operator_queue_enabled = False
         self.live_operator_queue_max_candidates = 6
+        self.live_operator_queue_ttl_sec = OPERATOR_QUEUE_DEFAULT_TTL_SECONDS
         self.allow_best_multi_preference = False
         self.symbol_intel_enabled = True
         self.symbol_intel_prefer_top_n = 5
@@ -3542,6 +3551,14 @@ class RobustLiveExecutor:
                 20.0,
             )
         )
+        self.live_operator_queue_ttl_sec = self._clamp(
+            self._to_float(
+                runtime.get("live_operator_queue_ttl_sec", self.live_operator_queue_ttl_sec),
+                self.live_operator_queue_ttl_sec,
+            ),
+            30.0,
+            86400.0,
+        )
 
     @staticmethod
     def _spread_bps_from_ticker(ticker: Optional[dict[str, Any]]) -> float:
@@ -5017,6 +5034,17 @@ class RobustLiveExecutor:
         selection_meta: Optional[dict[str, Any]] = None,
     ) -> None:
         if not bool(self.live_operator_queue_enabled):
+            try:
+                reconcile_existing_queue(
+                    LIVE_OPERATOR_APPROVAL_QUEUE_FILE,
+                    LIVE_OPERATOR_APPROVAL_QUEUE_ARCHIVE_FILE,
+                    queue_enabled=False,
+                    ttl_seconds=float(self.live_operator_queue_ttl_sec),
+                    observed_utc=now,
+                    source="live_executor",
+                )
+            except Exception:
+                pass
             return
 
         meta = dict(selection_meta or {})
@@ -5046,6 +5074,9 @@ class RobustLiveExecutor:
             min_notional = max(self._to_float(row.get("min_order_notional", 0.0), 0.0), 0.0)
             long_bias_penalty = max(self._to_float(row.get("long_bias_penalty_bps", 0.0), 0.0), 0.0)
 
+            expires_utc = operator_queue_iso_utc(
+                now.astimezone(timezone.utc) + timedelta(seconds=float(self.live_operator_queue_ttl_sec))
+            )
             tickets.append(
                 {
                     "ticket_id": f"LIVE-OP-{ts_compact}-{symbol}-{idx:02d}",
@@ -5054,6 +5085,7 @@ class RobustLiveExecutor:
                     "pair": pair,
                     "rank": int(idx),
                     "decision_state": "PENDING_OPERATOR_REVIEW",
+                    "expires_utc": expires_utc,
                     "action_hint": "APPROVE_LONG_IF_CONFIRMED",
                     "notional_hint_usd": round(float(min_notional), 6),
                     "scanner_meta": {
@@ -5082,6 +5114,9 @@ class RobustLiveExecutor:
                     "pair": pair,
                     "rank": 1,
                     "decision_state": "PENDING_OPERATOR_REVIEW",
+                    "expires_utc": operator_queue_iso_utc(
+                        now.astimezone(timezone.utc) + timedelta(seconds=float(self.live_operator_queue_ttl_sec))
+                    ),
                     "action_hint": "APPROVE_LONG_IF_CONFIRMED",
                     "notional_hint_usd": round(
                         float(self._to_float(meta.get("selected_min_order_notional", 0.0), 0.0)),
@@ -5103,10 +5138,13 @@ class RobustLiveExecutor:
             )
 
         payload = {
-            "generated_utc": now.isoformat(),
-            "schema": "luma_live_operator_queue_v1",
+            "generated_utc": operator_queue_iso_utc(now),
+            "schema": OPERATOR_QUEUE_SCHEMA,
             "source": "live_executor",
             "scope": "execution_cycle",
+            "queue_enabled": True,
+            "queue_status": "ACTIVE" if tickets else "EMPTY",
+            "queue_ttl_seconds": float(self.live_operator_queue_ttl_sec),
             "selected_symbol": selected,
             "symbol_source": str(meta.get("symbol_source", "none") or "none"),
             "queue_count": int(len(tickets)),
@@ -5114,14 +5152,23 @@ class RobustLiveExecutor:
                 "runtime_control": str(RUNTIME_CONTROL_FILE),
                 "heartbeat": str(LIVE_HEARTBEAT_FILE),
                 "queue_file": str(LIVE_OPERATOR_APPROVAL_QUEUE_FILE),
+                "archive_file": str(LIVE_OPERATOR_APPROVAL_QUEUE_ARCHIVE_FILE),
+            },
+            "last_reconciliation": {
+                "reason": "NEW_EXECUTION_CYCLE",
+                "observed_utc": operator_queue_iso_utc(now),
+                "execution_authorized": False,
             },
             "tickets": tickets,
         }
 
         try:
-            LIVE_OPERATOR_APPROVAL_QUEUE_FILE.write_text(
-                json.dumps(payload, indent=2),
-                encoding="utf-8",
+            write_queue_snapshot(
+                LIVE_OPERATOR_APPROVAL_QUEUE_FILE,
+                LIVE_OPERATOR_APPROVAL_QUEUE_ARCHIVE_FILE,
+                payload,
+                reason="SUPERSEDED_BY_NEW_EXECUTION_CYCLE",
+                observed_utc=now,
             )
         except Exception:
             pass
