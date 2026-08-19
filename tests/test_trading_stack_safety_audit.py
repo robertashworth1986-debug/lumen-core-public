@@ -224,6 +224,28 @@ def seed_state_writer(path: Path) -> None:
     )
 
 
+def test_receipt_binding_requires_fresh_matching_source_hashes(monkeypatch, tmp_path):
+    module = load_module()
+    root = tmp_path / "stack"
+    source = root / "code" / "control.py"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("SAFE = True\n", encoding="utf-8")
+    monkeypatch.setattr(module, "ROOT", root)
+    receipt = {
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "source_hashes": {"code/control.py": module.sha256_file(source)},
+    }
+
+    current, detail = module.receipt_binding_status(receipt, (source,))
+
+    assert current is True
+    assert "fresh and hash-bound" in detail
+    source.write_text("SAFE = False\n", encoding="utf-8")
+    current, detail = module.receipt_binding_status(receipt, (source,))
+    assert current is False
+    assert "source hash mismatch" in detail
+
+
 def seed_current_reconciliation(module, paths: dict[str, Path], paper_rows: list[dict], real_rows: list[dict]) -> None:
     write_jsonl(paths["paper_ledger"], paper_rows)
     write_jsonl(paths["real_ledger"], real_rows)

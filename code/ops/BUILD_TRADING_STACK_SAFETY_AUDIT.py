@@ -68,6 +68,22 @@ SECURITY_REVIEW_FILE = OUT_OPS / "trading_security_review_latest.json"
 INCIDENT_DRILL_FILE = OUT_OPS / "trading_incident_drill_latest.json"
 PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
 
+SECURITY_REVIEW_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
+    ROOT / "code" / "ops" / "BUILD_TRADING_STACK_SAFETY_AUDIT.py",
+    ROOT / "code" / "execution" / "live_executor.py",
+    ROOT / "code" / "execution" / "alpaca_paper_executor.py",
+    ROOT / "code" / "execution" / "paper_observation_runtime.py",
+    ROOT / "code" / "execution" / "operator_queue_lifecycle.py",
+    RUNTIME_FILE,
+)
+INCIDENT_DRILL_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "RUN_TRADING_PAPER_INCIDENT_DRILL.py",
+    ROOT / "code" / "execution" / "paper_observation_runtime.py",
+    ROOT / "code" / "execution" / "operator_queue_lifecycle.py",
+    RUNTIME_FILE,
+)
+
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
 MD_OUT = DOCS / "TRADING_STACK_SAFETY_AUDIT_2026-06-19.md"
 
@@ -98,6 +114,30 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def receipt_binding_status(
+    receipt: dict[str, Any],
+    required_sources: tuple[Path, ...],
+    *,
+    max_age_hours: float = 24.0,
+) -> tuple[bool, str]:
+    generated = parse_dt(receipt.get("generated_utc"))
+    if generated is None:
+        return False, "receipt timestamp missing or invalid"
+    age_hours = (now_utc() - generated).total_seconds() / 3600.0
+    if age_hours < -0.1 or age_hours > max_age_hours:
+        return False, f"receipt age {age_hours:.2f}h outside allowed window"
+    source_hashes = receipt.get("source_hashes")
+    if not isinstance(source_hashes, dict):
+        return False, "source hash binding missing"
+    for path in required_sources:
+        key = rel(path)
+        if not path.exists():
+            return False, f"required source missing: {key}"
+        if str(source_hashes.get(key) or "") != sha256_file(path):
+            return False, f"source hash mismatch: {key}"
+    return True, f"fresh and hash-bound across {len(required_sources)} required sources"
 
 
 def parse_dt(value: Any) -> datetime | None:
@@ -440,6 +480,14 @@ def build_audit() -> dict[str, Any]:
     security_review = load_json(SECURITY_REVIEW_FILE, {})
     incident_drill = load_json(INCIDENT_DRILL_FILE, {})
     production_slo = load_json(PRODUCTION_SLO_FILE, {})
+    security_review_current, security_review_detail = receipt_binding_status(
+        security_review,
+        SECURITY_REVIEW_REQUIRED_SOURCES,
+    )
+    incident_drill_current, incident_drill_detail = receipt_binding_status(
+        incident_drill,
+        INCIDENT_DRILL_REQUIRED_SOURCES,
+    )
 
     canonical_runtime = runtime_summary(RUNTIME_FILE)
     legacy_runtime = runtime_summary(LEGACY_RUNTIME_FILE)
@@ -803,8 +851,16 @@ def build_audit() -> dict[str, Any]:
         [
             ("economic_promotion_pass", economic_promotion["passed"], economic_promotion["stage"]),
             ("public_release_current", public_release_current, rel(REVIEWER_FRONT_DOOR_FILE)),
-            ("security_review_pass", security_review.get("gate_pass") is True, rel(SECURITY_REVIEW_FILE)),
-            ("incident_drill_pass", incident_drill.get("gate_pass") is True, rel(INCIDENT_DRILL_FILE)),
+            (
+                "security_review_pass",
+                security_review.get("gate_pass") is True and security_review_current,
+                f"{rel(SECURITY_REVIEW_FILE)}: {security_review_detail}",
+            ),
+            (
+                "incident_drill_pass",
+                incident_drill.get("gate_pass") is True and incident_drill_current,
+                f"{rel(INCIDENT_DRILL_FILE)}: {incident_drill_detail}",
+            ),
         ],
     )
     institutional_production = readiness_stage(
