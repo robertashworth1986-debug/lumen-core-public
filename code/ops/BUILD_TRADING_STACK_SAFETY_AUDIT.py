@@ -84,6 +84,10 @@ INCIDENT_DRILL_REQUIRED_SOURCES = (
     ROOT / "code" / "execution" / "operator_queue_lifecycle.py",
     RUNTIME_FILE,
 )
+PRODUCTION_SLO_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "COLLECT_TRADING_PRODUCTION_SLO.py",
+    ROOT / "config" / "trading_production_slo_policy_v1.json",
+)
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
 MD_OUT = DOCS / "TRADING_STACK_SAFETY_AUDIT_2026-06-19.md"
@@ -489,6 +493,11 @@ def build_audit() -> dict[str, Any]:
     incident_drill_current, incident_drill_detail = receipt_binding_status(
         incident_drill,
         INCIDENT_DRILL_REQUIRED_SOURCES,
+    )
+    production_slo_current, production_slo_detail = receipt_binding_status(
+        production_slo,
+        PRODUCTION_SLO_REQUIRED_SOURCES,
+        max_age_hours=0.25,
     )
 
     canonical_runtime = runtime_summary(RUNTIME_FILE)
@@ -897,13 +906,13 @@ def build_audit() -> dict[str, Any]:
             ),
             (
                 "production_slo_history_pass",
-                production_slo.get("gate_pass") is True,
-                rel(PRODUCTION_SLO_FILE),
+                production_slo.get("gate_pass") is True and production_slo_current,
+                f"{rel(PRODUCTION_SLO_FILE)}: {production_slo_detail}",
             ),
             (
                 "independent_operational_review_pass",
-                production_slo.get("independent_review_pass") is True,
-                rel(PRODUCTION_SLO_FILE),
+                production_slo.get("independent_review_pass") is True and production_slo_current,
+                f"{rel(PRODUCTION_SLO_FILE)}: {production_slo_detail}",
             ),
         ],
     )
@@ -1014,6 +1023,16 @@ def build_audit() -> dict[str, Any]:
             "release": {
                 "public_release_current": public_release_current,
                 "public_release_allowed": reviewer_summary.get("public_release_allowed") is True,
+            },
+            "production_slo": {
+                "receipt_current": production_slo_current,
+                "receipt_detail": production_slo_detail,
+                "status": production_slo.get("status"),
+                "sample_count": (production_slo.get("metrics") or {}).get("sample_count", 0),
+                "availability_pct": (production_slo.get("metrics") or {}).get("availability_pct", 0.0),
+                "paper_history_gate_pass": production_slo.get("paper_history_gate_pass") is True,
+                "production_history_gate_pass": production_slo.get("production_history_gate_pass") is True,
+                "independent_review_pass": production_slo.get("independent_review_pass") is True,
             },
             "boundary": "A passed review or paper-operations stage does not authorize capital. Limited-live and production stages are eligibility gates only; this audit always leaves execution_authorized=false.",
         },

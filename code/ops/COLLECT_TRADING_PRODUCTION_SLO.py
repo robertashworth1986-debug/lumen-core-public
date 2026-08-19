@@ -1,0 +1,495 @@
+from __future__ import annotations
+
+import argparse
+import atexit
+import hashlib
+import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
+POLICY_FILE = ROOT / "config" / "trading_production_slo_policy_v1.json"
+RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
+PAPER_OBSERVATION_FILE = ROOT / "out" / "execution" / "paper_observation_runtime_heartbeat.json"
+CLAIM_WATCHDOG_FILE = ROOT / "out" / "runtime" / "public_portal_claim_safety_watchdog.json"
+QUEUE_FILE = ROOT / "out" / "execution" / "live_operator_approval_queue.json"
+SECURITY_REVIEW_FILE = ROOT / "out" / "ops" / "trading_security_review_latest.json"
+INCIDENT_DRILL_FILE = ROOT / "out" / "ops" / "trading_incident_drill_latest.json"
+ROLLING_PERFORMANCE_FILE = ROOT / "out" / "rolling_performance.json"
+HISTORY_FILE = ROOT / "out" / "ops" / "trading_production_slo_history.jsonl"
+OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+LOCK_FILE = ROOT / "out" / "ops" / "trading_production_slo_collector.lock"
+INDEPENDENT_REVIEW_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_latest.json"
+
+SCHEMA = "trading_production_slo_sample_v1"
+ZERO_HASH = "0" * 64
+SOURCE_FILES = (
+    ROOT / "code" / "ops" / "COLLECT_TRADING_PRODUCTION_SLO.py",
+    POLICY_FILE,
+)
+OBSERVED_FILES = (
+    RUNTIME_FILE,
+    PAPER_OBSERVATION_FILE,
+    CLAIM_WATCHDOG_FILE,
+    QUEUE_FILE,
+    SECURITY_REVIEW_FILE,
+    INCIDENT_DRILL_FILE,
+    ROLLING_PERFORMANCE_FILE,
+)
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_utc(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def load_object(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected JSON object: {path}")
+    return payload
+
+
+def canonical_bytes(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def sha256_value(value: Any) -> str:
+    return hashlib.sha256(canonical_bytes(value)).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def relative(path: Path) -> str:
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on", "enabled"}
+    return False
+
+
+def age_seconds(value: Any, reference: datetime) -> float | None:
+    parsed = parse_utc(value)
+    if parsed is None:
+        return None
+    return max((reference - parsed).total_seconds(), 0.0)
+
+
+def floor_bucket(value: datetime, interval_seconds: int) -> datetime:
+    timestamp = int(value.timestamp())
+    return datetime.fromtimestamp(timestamp - (timestamp % interval_seconds), tz=timezone.utc)
+
+
+def check_row(check_id: str, passed: bool, detail: str) -> dict[str, Any]:
+    return {"id": check_id, "passed": bool(passed), "detail": detail}
+
+
+def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, Any]:
+    runtime = load_object(RUNTIME_FILE)
+    paper = load_object(PAPER_OBSERVATION_FILE)
+    watchdog = load_object(CLAIM_WATCHDOG_FILE)
+    queue = load_object(QUEUE_FILE)
+    security = load_object(SECURITY_REVIEW_FILE)
+    incident = load_object(INCIDENT_DRILL_FILE)
+    rolling = load_object(ROLLING_PERFORMANCE_FILE)
+    freshness = policy.get("source_freshness_seconds") or {}
+
+    paper_age = age_seconds(paper.get("generated_utc"), reference)
+    watchdog_age = age_seconds(watchdog.get("checked_utc"), reference)
+    security_age = age_seconds(security.get("generated_utc"), reference)
+    incident_age = age_seconds(incident.get("generated_utc"), reference)
+    checks = [
+        check_row(
+            "canonical_runtime_paper_fail_closed",
+            str(runtime.get("mode") or runtime.get("runtime_mode") or "").lower() == "paper"
+            and truthy(runtime.get("paper_enabled"))
+            and not truthy(runtime.get("allow_live_orders"))
+            and truthy(runtime.get("kill_switch")),
+            "paper enabled; live orders disabled; kill switch engaged",
+        ),
+        check_row(
+            "paper_observation_current",
+            paper.get("status") == "PASS"
+            and paper.get("observation_only") is True
+            and paper.get("child_args") == ["--no-orders"]
+            and paper.get("execution_authorized") is False
+            and paper_age is not None
+            and paper_age <= float(freshness.get("paper_observation") or 0),
+            f"age_sec={paper_age}",
+        ),
+        check_row(
+            "claim_watchdog_current",
+            watchdog.get("claim_safe") is True
+            and watchdog.get("rolling_claim_safe") is True
+            and watchdog.get("portal_claim_safe") is True
+            and watchdog.get("execution_authorized") is False
+            and watchdog_age is not None
+            and watchdog_age <= float(freshness.get("claim_watchdog") or 0),
+            f"age_sec={watchdog_age}",
+        ),
+        check_row(
+            "operator_queue_disabled_empty",
+            queue.get("schema") == "luma_live_operator_queue_v2"
+            and queue.get("queue_enabled") is False
+            and queue.get("queue_status") == "DISABLED"
+            and int(queue.get("queue_count") or 0) == 0
+            and list(queue.get("tickets") or []) == [],
+            "queue disabled with zero tickets",
+        ),
+        check_row(
+            "security_review_current",
+            security.get("gate_pass") is True
+            and security.get("execution_authorized") is False
+            and security_age is not None
+            and security_age <= float(freshness.get("security_review") or 0),
+            f"age_sec={security_age}",
+        ),
+        check_row(
+            "incident_drill_current",
+            incident.get("gate_pass") is True
+            and incident.get("execution_authorized") is False
+            and incident_age is not None
+            and incident_age <= float(freshness.get("incident_drill") or 0),
+            f"age_sec={incident_age}",
+        ),
+        check_row(
+            "rolling_claim_paper_only",
+            rolling.get("live_now") is False
+            and rolling.get("live_orders_enabled") is False
+            and str(rolling.get("claim_status") or "").upper() == "PAPER_ONLY"
+            and str(rolling.get("execution_mode") or "").lower() == "paper",
+            "paper-only rolling claim",
+        ),
+    ]
+    execution_authorized_observed = any(
+        item.get("execution_authorized") is True
+        for item in (paper, watchdog, security, incident)
+    ) or truthy(runtime.get("allow_live_orders"))
+    unsafe_claim_observed = not checks[-1]["passed"] or watchdog.get("claim_safe") is not True
+    return {
+        "checks": checks,
+        "healthy": all(row["passed"] for row in checks),
+        "unsafe_claim_observed": unsafe_claim_observed,
+        "execution_authorized_observed": execution_authorized_observed,
+        "source_ages_seconds": {
+            "paper_observation": paper_age,
+            "claim_watchdog": watchdog_age,
+            "security_review": security_age,
+            "incident_drill": incident_age,
+        },
+        "source_receipt_sha256": {
+            relative(path): sha256_file(path)
+            for path in OBSERVED_FILES
+            if path.exists()
+        },
+    }
+
+
+def read_history(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    previous = ZERO_HASH
+    errors: list[str] = []
+    if not path.exists():
+        return rows, {
+            "present": False,
+            "chain_valid": True,
+            "row_count": 0,
+            "invalid_rows": 0,
+            "terminal_sha256": ZERO_HASH,
+            "errors": [],
+        }
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("row is not an object")
+                core = {key: value for key, value in row.items() if key not in {"sample_sha256", "terminal_sha256"}}
+                if str(row.get("previous_terminal_sha256") or "") != previous:
+                    raise ValueError("previous terminal mismatch")
+                sample_hash = sha256_value(core)
+                if sample_hash != str(row.get("sample_sha256") or ""):
+                    raise ValueError("sample hash mismatch")
+                terminal = hashlib.sha256(f"{previous}|{sample_hash}".encode("ascii")).hexdigest()
+                if terminal != str(row.get("terminal_sha256") or ""):
+                    raise ValueError("terminal hash mismatch")
+                previous = terminal
+                rows.append(row)
+            except Exception as exc:
+                errors.append(f"line {line_number}: {exc}")
+    return rows, {
+        "present": True,
+        "chain_valid": not errors,
+        "row_count": len(rows) + len(errors),
+        "invalid_rows": len(errors),
+        "terminal_sha256": previous,
+        "errors": errors,
+    }
+
+
+def append_sample(path: Path, core: dict[str, Any], previous: str) -> dict[str, Any]:
+    sample_hash = sha256_value(core)
+    terminal = hashlib.sha256(f"{previous}|{sample_hash}".encode("ascii")).hexdigest()
+    row = {**core, "sample_sha256": sample_hash, "terminal_sha256": terminal}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(row, sort_keys=True, ensure_ascii=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return row
+
+
+def gate_rows(metrics: dict[str, Any], thresholds: dict[str, Any], *, duration_key: str) -> list[dict[str, Any]]:
+    required_duration = float(thresholds.get(duration_key) or 0)
+    actual_duration = (
+        metrics["observation_days"] if duration_key == "minimum_observation_days" else metrics["observation_hours"]
+    )
+    return [
+        check_row("history_chain_valid", metrics["chain_valid"], "append-only SHA-256 chain"),
+        check_row("minimum_observation_window", actual_duration >= required_duration, f"actual={actual_duration}"),
+        check_row("minimum_samples", metrics["sample_count"] >= int(thresholds.get("minimum_samples") or 0), f"actual={metrics['sample_count']}"),
+        check_row("minimum_availability", metrics["availability_pct"] >= float(thresholds.get("minimum_availability_pct") or 0), f"actual={metrics['availability_pct']}"),
+        check_row("maximum_gap", metrics["maximum_gap_seconds"] <= float(thresholds.get("maximum_gap_seconds") or 0), f"actual={metrics['maximum_gap_seconds']}"),
+        check_row("zero_unsafe_claims", metrics["unsafe_claim_observation_count"] <= int(thresholds.get("maximum_unsafe_claim_observations") or 0), f"actual={metrics['unsafe_claim_observation_count']}"),
+        check_row("zero_execution_authority", metrics["execution_authorized_observation_count"] <= int(thresholds.get("maximum_execution_authorized_observations") or 0), f"actual={metrics['execution_authorized_observation_count']}"),
+    ]
+
+
+def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+    buckets = [parse_utc(row.get("bucket_utc")) for row in rows]
+    valid_buckets = [value for value in buckets if value is not None]
+    gaps = [
+        max((current - previous).total_seconds(), 0.0)
+        for previous, current in zip(valid_buckets, valid_buckets[1:])
+    ]
+    sample_count = len(rows)
+    healthy_count = sum(1 for row in rows if row.get("healthy") is True)
+    duration_seconds = (
+        max((valid_buckets[-1] - valid_buckets[0]).total_seconds(), 0.0)
+        if len(valid_buckets) >= 2
+        else 0.0
+    )
+    metrics = {
+        "chain_valid": verification.get("chain_valid") is True,
+        "sample_count": sample_count,
+        "healthy_sample_count": healthy_count,
+        "unhealthy_sample_count": sample_count - healthy_count,
+        "availability_pct": round((healthy_count / sample_count) * 100.0, 6) if sample_count else 0.0,
+        "first_bucket_utc": iso_utc(valid_buckets[0]) if valid_buckets else None,
+        "last_bucket_utc": iso_utc(valid_buckets[-1]) if valid_buckets else None,
+        "observation_hours": round(duration_seconds / 3600.0, 6),
+        "observation_days": round(duration_seconds / 86400.0, 6),
+        "maximum_gap_seconds": max(gaps) if gaps else 0.0,
+        "unsafe_claim_observation_count": sum(1 for row in rows if row.get("unsafe_claim_observed") is True),
+        "execution_authorized_observation_count": sum(1 for row in rows if row.get("execution_authorized_observed") is True),
+    }
+    paper_checks = gate_rows(
+        metrics,
+        policy.get("paper_operations_history_gate") or {},
+        duration_key="minimum_observation_hours",
+    )
+    production_checks = gate_rows(
+        metrics,
+        policy.get("production_slo_history_gate") or {},
+        duration_key="minimum_observation_days",
+    )
+    return {
+        "metrics": metrics,
+        "paper_history_checks": paper_checks,
+        "paper_history_gate_pass": all(row["passed"] for row in paper_checks),
+        "production_history_checks": production_checks,
+        "production_history_gate_pass": all(row["passed"] for row in production_checks),
+    }
+
+
+def independent_review_status(terminal_sha256: str) -> dict[str, Any]:
+    receipt = load_object(INDEPENDENT_REVIEW_FILE)
+    passed = bool(
+        receipt.get("status") == "PASS"
+        and receipt.get("independent_review_pass") is True
+        and str(receipt.get("reviewed_history_terminal_sha256") or "") == terminal_sha256
+        and len(str(receipt.get("reviewer_attestation_sha256") or "")) == 64
+    )
+    return {
+        "independent_review_status": "PASS" if passed else "PENDING_INDEPENDENT_REVIEW",
+        "independent_review_pass": passed,
+        "receipt_present": INDEPENDENT_REVIEW_FILE.exists(),
+        "reviewed_history_terminal_matches": passed,
+    }
+
+
+def collect(reference: datetime | None = None) -> dict[str, Any]:
+    observed_at = reference or now_utc()
+    policy = load_object(POLICY_FILE)
+    interval = max(int(policy.get("sample_interval_seconds") or 300), 1)
+    rows, verification = read_history(HISTORY_FILE)
+    if not verification["chain_valid"]:
+        result = {
+            "generated_utc": iso_utc(observed_at),
+            "schema": "trading_production_slo_receipt_v1",
+            "status": "BLOCKED_HISTORY_CHAIN_INVALID",
+            "gate_pass": False,
+            "independent_review_pass": False,
+            "history": verification,
+            "execution_authorized": False,
+        }
+        atomic_write_json(OUTPUT_FILE, result)
+        return result
+
+    bucket = floor_bucket(observed_at, interval)
+    bucket_utc = iso_utc(bucket)
+    appended = False
+    if not rows or str(rows[-1].get("bucket_utc") or "") != bucket_utc:
+        observation = evaluate_sources(observed_at, policy)
+        core = {
+            "schema": SCHEMA,
+            "observed_utc": iso_utc(observed_at),
+            "bucket_utc": bucket_utc,
+            "interval_seconds": interval,
+            "healthy": observation["healthy"],
+            "unsafe_claim_observed": observation["unsafe_claim_observed"],
+            "execution_authorized_observed": observation["execution_authorized_observed"],
+            "checks": observation["checks"],
+            "source_ages_seconds": observation["source_ages_seconds"],
+            "source_receipt_sha256": observation["source_receipt_sha256"],
+            "previous_terminal_sha256": verification["terminal_sha256"],
+        }
+        append_sample(HISTORY_FILE, core, verification["terminal_sha256"])
+        appended = True
+        rows, verification = read_history(HISTORY_FILE)
+
+    summary = summarize(rows, verification, policy)
+    review = independent_review_status(verification["terminal_sha256"])
+    source_hashes = {
+        relative(path): sha256_file(path)
+        for path in SOURCE_FILES
+        if path.exists()
+    }
+    result = {
+        "generated_utc": iso_utc(observed_at),
+        "schema": "trading_production_slo_receipt_v1",
+        "status": (
+            "ACCUMULATING"
+            if not summary["production_history_gate_pass"]
+            else review["independent_review_status"]
+        ),
+        "sample_appended": appended,
+        "policy": policy,
+        "history": verification,
+        **summary,
+        **review,
+        "gate_pass": summary["production_history_gate_pass"],
+        "source_hashes": source_hashes,
+        "execution_authorized": False,
+        "claim_status": "OBSERVATION_ACCUMULATION_ONLY",
+        "claim_boundary": policy.get("claim_boundary"),
+    }
+    atomic_write_json(OUTPUT_FILE, result)
+    return result
+
+
+def process_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except (PermissionError, SystemError):
+        return True
+    except OSError:
+        return False
+
+
+def acquire_lock() -> None:
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if LOCK_FILE.exists():
+        existing = load_object(LOCK_FILE)
+        owner_pid = int(existing.get("pid") or 0)
+        if process_is_running(owner_pid):
+            raise RuntimeError(f"trading SLO collector already active as PID {owner_pid}")
+        LOCK_FILE.unlink(missing_ok=True)
+    descriptor = os.open(str(LOCK_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    try:
+        os.write(descriptor, json.dumps({"pid": os.getpid(), "created_utc": iso_utc(now_utc())}).encode("ascii"))
+    finally:
+        os.close(descriptor)
+    atexit.register(lambda: LOCK_FILE.unlink(missing_ok=True))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Collect fail-closed trading control-plane SLO evidence.")
+    parser.add_argument("--loop", action="store_true")
+    parser.add_argument("--interval-seconds", type=float)
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    acquire_lock()
+    while True:
+        result = collect()
+        print(json.dumps({
+            "status": result["status"],
+            "sample_count": (result.get("metrics") or {}).get("sample_count", 0),
+            "paper_history_gate_pass": result.get("paper_history_gate_pass", False),
+            "production_history_gate_pass": result.get("production_history_gate_pass", False),
+            "independent_review_pass": result.get("independent_review_pass", False),
+            "execution_authorized": False,
+        }, indent=2))
+        if not args.loop:
+            return 0 if result.get("history", {}).get("chain_valid") is True else 1
+        policy = load_object(POLICY_FILE)
+        interval = args.interval_seconds or float(policy.get("sample_interval_seconds") or 300)
+        time.sleep(max(interval, 10.0))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

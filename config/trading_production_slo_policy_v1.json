@@ -1,0 +1,27 @@
+{
+  "schema": "trading_production_slo_policy_v1",
+  "sample_interval_seconds": 300,
+  "source_freshness_seconds": {
+    "paper_observation": 900,
+    "claim_watchdog": 60,
+    "security_review": 86400,
+    "incident_drill": 86400
+  },
+  "paper_operations_history_gate": {
+    "minimum_observation_hours": 24,
+    "minimum_samples": 288,
+    "minimum_availability_pct": 99.0,
+    "maximum_gap_seconds": 600,
+    "maximum_unsafe_claim_observations": 0,
+    "maximum_execution_authorized_observations": 0
+  },
+  "production_slo_history_gate": {
+    "minimum_observation_days": 30,
+    "minimum_samples": 8640,
+    "minimum_availability_pct": 99.9,
+    "maximum_gap_seconds": 600,
+    "maximum_unsafe_claim_observations": 0,
+    "maximum_execution_authorized_observations": 0
+  },
+  "claim_boundary": "These thresholds govern control-plane observation history only. Passing them would not prove alpha, profitability, fill quality, customer adoption, regulatory compliance, or permission to trade."
+}
