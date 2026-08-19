@@ -53,6 +53,7 @@ GROWTH_STATUS = OUT_EXEC / "vps_growth_controller_status.json"
 QUEUE_FILE = OUT_EXEC / "live_operator_approval_queue.json"
 QUEUE_ARCHIVE_FILE = OUT_EXEC / "live_operator_approval_queue_archive.jsonl"
 PAPER_OBSERVATION_HEARTBEAT = OUT_EXEC / "paper_observation_runtime_heartbeat.json"
+CLAIM_WATCHDOG_FILE = ROOT / "out" / "runtime" / "public_portal_claim_safety_watchdog.json"
 CODE_RISK_AUDIT_FILE = OUT_OPS / "trading_code_risk_audit_latest.json"
 FREQUENCY_REVIEW_FILE = OUT_OPS / "frequency_cluster_reviewer_decision_latest.json"
 REPRODUCIBILITY_RECEIPT_FILE = ROOT / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json"
@@ -467,6 +468,7 @@ def build_audit() -> dict[str, Any]:
     queue = load_json(QUEUE_FILE, {})
     queue_archive = verify_archive(QUEUE_ARCHIVE_FILE)
     paper_observation = load_json(PAPER_OBSERVATION_HEARTBEAT, {})
+    claim_watchdog = load_json(CLAIM_WATCHDOG_FILE, {})
     code_risk = load_json(CODE_RISK_AUDIT_FILE, {})
     frequency_review = load_json(FREQUENCY_REVIEW_FILE, {})
     reproducibility = load_json(REPRODUCIBILITY_RECEIPT_FILE, {})
@@ -511,6 +513,7 @@ def build_audit() -> dict[str, Any]:
     paper_observation_age_min = age_minutes(
         paper_observation.get("generated_utc") or paper_observation.get("timestamp_utc")
     )
+    claim_watchdog_age_min = age_minutes(claim_watchdog.get("checked_utc"))
     growth_guard = growth.get("guard") if isinstance(growth.get("guard"), dict) else {}
     growth_summary = growth.get("summary") if isinstance(growth.get("summary"), dict) else {}
 
@@ -690,6 +693,14 @@ def build_audit() -> dict[str, Any]:
         warnings.append("real-API paper ledger changed during audit; counts are a moving snapshot")
     if paper_ledger["changed_during_scan"]:
         warnings.append("paper ledger changed during audit; counts are a moving snapshot")
+    if claim_watchdog.get("temporary_guard") is True:
+        warnings.append(
+            "claim surfaces are protected by a temporary compatibility watchdog; restart the stale SYSTEM dashboard worker before production review"
+        )
+    if int(safe_float(claim_watchdog.get("rolling_repair_count"), 0.0)) > 0:
+        warnings.append(
+            "the compatibility watchdog has repaired one or more stale rolling-performance writes"
+        )
 
     live_promotion_blockers = safety_blockers + [
         item for item in operational_readiness_blockers if item not in safety_blockers
@@ -737,6 +748,14 @@ def build_audit() -> dict[str, Any]:
         and not truthy(rolling_performance.get("live_orders_enabled"))
         and str(rolling_performance.get("claim_status") or "").upper() == "PAPER_ONLY"
     )
+    claim_watchdog_ready = bool(
+        claim_watchdog_age_min is not None
+        and claim_watchdog_age_min <= 1.0
+        and claim_watchdog.get("claim_safe") is True
+        and claim_watchdog.get("portal_claim_safe") is True
+        and claim_watchdog.get("rolling_claim_safe") is True
+        and claim_watchdog.get("execution_authorized") is False
+    )
     robust_edge_passed = bool(
         reviewer_gate.get("gate_pass") is True
         and frequency_review.get("independently_validated") is True
@@ -773,6 +792,11 @@ def build_audit() -> dict[str, Any]:
                 "rolling_performance_claim_paper_only",
                 rolling_claim_is_paper_only,
                 rel(ROLLING_PERFORMANCE_FILE),
+            ),
+            (
+                "claim_surface_watchdog_current",
+                claim_watchdog_ready,
+                f"{rel(CLAIM_WATCHDOG_FILE)} age_min={claim_watchdog_age_min}",
             ),
         ],
     )
@@ -926,6 +950,14 @@ def build_audit() -> dict[str, Any]:
             "paper_observation_heartbeat_age_min": paper_observation_age_min,
             "paper_observation_status": paper_observation.get("status"),
             "paper_observation_ready": paper_observation_ready,
+            "claim_watchdog_age_min": claim_watchdog_age_min,
+            "claim_watchdog_ready": claim_watchdog_ready,
+            "claim_watchdog_temporary_guard": claim_watchdog.get("temporary_guard") is True,
+            "claim_watchdog_cycle_count": int(safe_float(claim_watchdog.get("cycle_count"), 0.0)),
+            "claim_watchdog_rolling_repair_count": int(
+                safe_float(claim_watchdog.get("rolling_repair_count"), 0.0)
+            ),
+            "claim_watchdog_legacy_writer": claim_watchdog.get("legacy_writer", {}),
             "growth_mode": growth.get("mode"),
             "growth_guard_reasons": growth_guard.get("reasons", []),
             "growth_actionable_candidates": int(safe_float(growth_summary.get("actionable_candidates"), 0.0)),

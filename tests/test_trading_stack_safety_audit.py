@@ -54,6 +54,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "queue": out_execution / "live_operator_approval_queue.json",
         "queue_archive": out_execution / "live_operator_approval_queue_archive.jsonl",
         "paper_observation": out_execution / "paper_observation_runtime_heartbeat.json",
+        "claim_watchdog": root / "out" / "runtime" / "public_portal_claim_safety_watchdog.json",
         "code_risk": root / "out" / "ops" / "trading_code_risk_audit_latest.json",
         "frequency_review": root / "out" / "ops" / "frequency_cluster_reviewer_decision_latest.json",
         "reproducibility": root / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json",
@@ -92,6 +93,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "QUEUE_FILE", paths["queue"])
     monkeypatch.setattr(module, "QUEUE_ARCHIVE_FILE", paths["queue_archive"])
     monkeypatch.setattr(module, "PAPER_OBSERVATION_HEARTBEAT", paths["paper_observation"])
+    monkeypatch.setattr(module, "CLAIM_WATCHDOG_FILE", paths["claim_watchdog"])
     monkeypatch.setattr(module, "CODE_RISK_AUDIT_FILE", paths["code_risk"])
     monkeypatch.setattr(module, "FREQUENCY_REVIEW_FILE", paths["frequency_review"])
     monkeypatch.setattr(module, "REPRODUCIBILITY_RECEIPT_FILE", paths["reproducibility"])
@@ -149,6 +151,16 @@ def seed_safe_runtime_inputs(paths: dict[str, Path]) -> None:
             "observation_only": True,
             "child_args": ["--no-orders"],
             "order_submission_authorized": False,
+            "execution_authorized": False,
+        },
+    )
+    write_json(
+        paths["claim_watchdog"],
+        {
+            "checked_utc": now,
+            "claim_safe": True,
+            "portal_claim_safe": True,
+            "rolling_claim_safe": True,
             "execution_authorized": False,
         },
     )
