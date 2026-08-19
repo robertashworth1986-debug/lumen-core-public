@@ -44,6 +44,17 @@ EXEC_HEARTBEAT = OUT_EXEC / "live_executor_heartbeat.json"
 AUTOFIRE_HEARTBEAT = OUT_EXEC / "approval_autofire_heartbeat.json"
 GROWTH_STATUS = OUT_EXEC / "vps_growth_controller_status.json"
 QUEUE_FILE = OUT_EXEC / "live_operator_approval_queue.json"
+CODE_RISK_AUDIT_FILE = OUT_OPS / "trading_code_risk_audit_latest.json"
+FREQUENCY_REVIEW_FILE = OUT_OPS / "frequency_cluster_reviewer_decision_latest.json"
+REPRODUCIBILITY_RECEIPT_FILE = ROOT / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json"
+INDEPENDENT_ATTESTATION_FILE = ROOT / "out" / "frequency_cluster_truth_gauntlet" / "independent_reproduction_v1_20260716" / "signed_reviewer_attestation.json"
+EXTERNAL_VALIDATION_FILE = OUT_OPS / "external_validation_500_sprint_latest.json"
+REVIEWER_FRONT_DOOR_FILE = OUT_OPS / "current_reviewer_front_door_latest.json"
+ROLLING_PERFORMANCE_FILE = ROOT / "out" / "rolling_performance.json"
+PROSPECTIVE_ALPHA_RECEIPT_FILE = OUT_OPS / "trading_prospective_after_cost_alpha_latest.json"
+SECURITY_REVIEW_FILE = OUT_OPS / "trading_security_review_latest.json"
+INCIDENT_DRILL_FILE = OUT_OPS / "trading_incident_drill_latest.json"
+PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
 MD_OUT = DOCS / "TRADING_STACK_SAFETY_AUDIT_2026-06-19.md"
@@ -382,12 +393,37 @@ def add_blocker(blockers: list[str], condition: bool, message: str) -> None:
         blockers.append(message)
 
 
+def readiness_stage(stage_id: str, requirements: list[tuple[str, bool, str]]) -> dict[str, Any]:
+    rows = [
+        {"id": requirement_id, "passed": bool(passed), "evidence": evidence}
+        for requirement_id, passed, evidence in requirements
+    ]
+    blockers = [row["id"] for row in rows if not row["passed"]]
+    return {
+        "stage": stage_id,
+        "passed": not blockers,
+        "requirements": rows,
+        "blockers": blockers,
+    }
+
+
 def build_audit() -> dict[str, Any]:
     runtime = load_json(RUNTIME_FILE, {})
     executor = load_json(EXEC_HEARTBEAT, {})
     autofire = load_json(AUTOFIRE_HEARTBEAT, {})
     growth = load_json(GROWTH_STATUS, {})
     queue = load_json(QUEUE_FILE, {})
+    code_risk = load_json(CODE_RISK_AUDIT_FILE, {})
+    frequency_review = load_json(FREQUENCY_REVIEW_FILE, {})
+    reproducibility = load_json(REPRODUCIBILITY_RECEIPT_FILE, {})
+    independent_attestation = load_json(INDEPENDENT_ATTESTATION_FILE, {})
+    external_validation = load_json(EXTERNAL_VALIDATION_FILE, {})
+    reviewer_front_door = load_json(REVIEWER_FRONT_DOOR_FILE, {})
+    rolling_performance = load_json(ROLLING_PERFORMANCE_FILE, {})
+    prospective_alpha = load_json(PROSPECTIVE_ALPHA_RECEIPT_FILE, {})
+    security_review = load_json(SECURITY_REVIEW_FILE, {})
+    incident_drill = load_json(INCIDENT_DRILL_FILE, {})
+    production_slo = load_json(PRODUCTION_SLO_FILE, {})
 
     canonical_runtime = runtime_summary(RUNTIME_FILE)
     legacy_runtime = runtime_summary(LEGACY_RUNTIME_FILE)
@@ -569,9 +605,185 @@ def build_audit() -> dict[str, Any]:
     if not live_promotion_blockers and runtime_mode == "paper" and not allow_live_orders and paper_enabled:
         posture = "PAPER_OK"
 
+    code_risk_blockers = code_risk.get("blockers") if isinstance(code_risk.get("blockers"), list) else []
+    reproducibility_summary = (
+        reproducibility.get("summary") if isinstance(reproducibility.get("summary"), dict) else {}
+    )
+    reviewer_summary = (
+        reviewer_front_door.get("summary") if isinstance(reviewer_front_door.get("summary"), dict) else {}
+    )
+    reviewer_gate = (
+        frequency_review.get("reviewer_grade_gate")
+        if isinstance(frequency_review.get("reviewer_grade_gate"), dict)
+        else {}
+    )
+    frozen_test = (
+        frequency_review.get("frozen_test")
+        if isinstance(frequency_review.get("frozen_test"), dict)
+        else {}
+    )
+    attestation_complete = bool(
+        str(independent_attestation.get("reviewer_name") or "").strip()
+        and str(independent_attestation.get("execution_utc") or "").strip()
+        and str(independent_attestation.get("reviewer_output_manifest_terminal_sha256") or "").strip()
+        and str(independent_attestation.get("signature") or "").strip()
+        and independent_attestation.get("input_verification_passed") is True
+        and independent_attestation.get("protocol_or_code_modified") is False
+    )
+    rolling_claim_is_paper_only = bool(
+        rolling_performance
+        and not truthy(rolling_performance.get("live_now"))
+        and not truthy(rolling_performance.get("live_orders_enabled"))
+        and str(rolling_performance.get("claim_status") or "").upper() == "PAPER_ONLY"
+    )
+    robust_edge_passed = bool(
+        reviewer_gate.get("gate_pass") is True
+        and frequency_review.get("independently_validated") is True
+        and str(frequency_review.get("decision") or "").upper().startswith("PROMOTE")
+    )
+    prospective_alpha_passed = bool(
+        prospective_alpha.get("gate_pass") is True
+        and prospective_alpha.get("after_cost") is True
+        and prospective_alpha.get("prospective") is True
+    )
+    public_release_current = bool(
+        reviewer_summary.get("public_release_allowed") is True
+        and int(safe_float(reviewer_summary.get("public_endpoint_passed_count"), 0.0))
+        == int(safe_float(reviewer_summary.get("public_endpoint_count"), -1.0))
+        and int(safe_float(reviewer_summary.get("public_endpoint_count"), 0.0)) > 0
+    )
+
+    control_review = readiness_stage(
+        "CONTROL_REVIEW",
+        [
+            ("paper_safety_pass", safety_posture == "PAPER_SAFE", safety_posture),
+            ("canonical_reconciliation_current", bool(reconciliation["current"]), reconciliation["path"]),
+            (
+                "code_risk_guarded_review",
+                code_risk.get("posture") == "GUARDED_REVIEW" and not code_risk_blockers,
+                rel(CODE_RISK_AUDIT_FILE),
+            ),
+            (
+                "canonical_runtime_paper_only",
+                runtime_mode == "paper" and not allow_live_orders and paper_enabled,
+                rel(RUNTIME_FILE),
+            ),
+            (
+                "rolling_performance_claim_paper_only",
+                rolling_claim_is_paper_only,
+                rel(ROLLING_PERFORMANCE_FILE),
+            ),
+        ],
+    )
+    paper_operations = readiness_stage(
+        "PAPER_OPERATIONS",
+        [
+            ("control_review_pass", control_review["passed"], control_review["stage"]),
+            (
+                "operational_heartbeats_fresh",
+                operational_posture == "READY_FOR_GATED_REVIEW",
+                operational_posture,
+            ),
+            ("operator_queue_empty", not pending_operator_tickets, f"pending={len(pending_operator_tickets)}"),
+        ],
+    )
+    independent_reproduction = readiness_stage(
+        "INDEPENDENT_REPRODUCTION",
+        [
+            ("control_review_pass", control_review["passed"], control_review["stage"]),
+            (
+                "bounded_reproducibility_pass",
+                reproducibility.get("status") == "BOUNDED_REPRODUCIBILITY_PASS",
+                rel(REPRODUCIBILITY_RECEIPT_FILE),
+            ),
+            (
+                "artifact_hash_lock_complete",
+                reproducibility_summary.get("artifact_hash_lock_complete") is True,
+                str(reproducibility_summary.get("artifact_hash_lock_complete")),
+            ),
+            (
+                "current_runner_matches_scored_runner",
+                frozen_test.get("current_runner_matches_primary_scoring_hash") is True,
+                rel(FREQUENCY_REVIEW_FILE),
+            ),
+            (
+                "independent_attestation_complete",
+                attestation_complete,
+                rel(INDEPENDENT_ATTESTATION_FILE),
+            ),
+            (
+                "external_validation_complete",
+                reproducibility_summary.get("external_validation_complete") is True,
+                str(external_validation.get("status") or "missing"),
+            ),
+        ],
+    )
+    economic_promotion = readiness_stage(
+        "ECONOMIC_PROMOTION",
+        [
+            ("paper_operations_pass", paper_operations["passed"], paper_operations["stage"]),
+            (
+                "independent_reproduction_pass",
+                independent_reproduction["passed"],
+                independent_reproduction["stage"],
+            ),
+            (
+                "robust_edge_gate_pass",
+                robust_edge_passed,
+                str(frequency_review.get("decision") or "missing"),
+            ),
+            (
+                "prospective_after_cost_gate_pass",
+                prospective_alpha_passed,
+                rel(PROSPECTIVE_ALPHA_RECEIPT_FILE),
+            ),
+        ],
+    )
+    limited_live = readiness_stage(
+        "LIMITED_LIVE_ELIGIBILITY",
+        [
+            ("economic_promotion_pass", economic_promotion["passed"], economic_promotion["stage"]),
+            ("public_release_current", public_release_current, rel(REVIEWER_FRONT_DOOR_FILE)),
+            ("security_review_pass", security_review.get("gate_pass") is True, rel(SECURITY_REVIEW_FILE)),
+            ("incident_drill_pass", incident_drill.get("gate_pass") is True, rel(INCIDENT_DRILL_FILE)),
+        ],
+    )
+    institutional_production = readiness_stage(
+        "INSTITUTIONAL_PRODUCTION",
+        [
+            (
+                "limited_live_eligibility_pass",
+                limited_live["passed"],
+                limited_live["stage"],
+            ),
+            (
+                "production_slo_history_pass",
+                production_slo.get("gate_pass") is True,
+                rel(PRODUCTION_SLO_FILE),
+            ),
+            (
+                "independent_operational_review_pass",
+                production_slo.get("independent_review_pass") is True,
+                rel(PRODUCTION_SLO_FILE),
+            ),
+        ],
+    )
+    readiness_stages = [
+        control_review,
+        paper_operations,
+        independent_reproduction,
+        economic_promotion,
+        limited_live,
+        institutional_production,
+    ]
+    highest_verified_stage = "NOT_REVIEW_READY"
+    for stage in readiness_stages:
+        if stage["passed"]:
+            highest_verified_stage = stage["stage"]
+
     return {
         "generated_utc": now_utc().isoformat(),
-        "schema": "trading_stack_safety_audit_v3",
+        "schema": "trading_stack_safety_audit_v4",
         "posture": posture,
         "safety_posture": safety_posture,
         "operational_posture": operational_posture,
@@ -627,6 +839,26 @@ def build_audit() -> dict[str, Any]:
             "live_execution_validated": False,
             "boundary": "Ledger presence and local consistency are necessary controls, not proof of alpha, independent validation, or live readiness.",
         },
+        "institutional_readiness": {
+            "highest_verified_stage": highest_verified_stage,
+            "stages": readiness_stages,
+            "economic_result": {
+                "paper_profit": safe_float(rolling_performance.get("paper_profit"), 0.0),
+                "frequency_decision": frequency_review.get("decision"),
+                "robust_edge_passed": robust_edge_passed,
+                "prospective_after_cost_gate_passed": prospective_alpha_passed,
+            },
+            "independent_validation": {
+                "attestation_complete": attestation_complete,
+                "external_validation_status": external_validation.get("status"),
+                "independently_validated": frequency_review.get("independently_validated") is True,
+            },
+            "release": {
+                "public_release_current": public_release_current,
+                "public_release_allowed": reviewer_summary.get("public_release_allowed") is True,
+            },
+            "boundary": "A passed review or paper-operations stage does not authorize capital. Limited-live and production stages are eligibility gates only; this audit always leaves execution_authorized=false.",
+        },
         "safety_blockers": safety_blockers,
         "operational_readiness_blockers": operational_readiness_blockers,
         "live_promotion_blockers": live_promotion_blockers,
@@ -648,6 +880,12 @@ def render_markdown(audit: dict[str, Any]) -> str:
     reconciliation = integrity["reconciliation"]
     blockers = audit.get("blockers", [])
     warnings = audit.get("warnings", [])
+    readiness = audit["institutional_readiness"]
+    readiness_lines = []
+    for stage in readiness["stages"]:
+        result = "PASS" if stage["passed"] else "FAIL"
+        blockers_text = ", ".join(stage["blockers"]) if stage["blockers"] else "none"
+        readiness_lines.append(f"- {stage['stage']}: {result}; blockers: {blockers_text}")
     lines = [
         "# Trading Stack Safety Audit",
         "",
@@ -666,6 +904,14 @@ def render_markdown(audit: dict[str, Any]) -> str:
         "## Claim Boundary",
         "",
         integrity["boundary"],
+        "",
+        "## Institutional Readiness",
+        "",
+        f"Highest verified stage: {readiness['highest_verified_stage']}",
+        "",
+        readiness["boundary"],
+        "",
+        *readiness_lines,
         "",
         "## Secret Handling",
         "",
@@ -747,7 +993,7 @@ def main() -> int:
     audit = build_audit()
     JSON_OUT.write_text(json.dumps(audit, indent=2), encoding="utf-8")
     MD_OUT.write_text(render_markdown(audit), encoding="utf-8")
-    print(json.dumps({"posture": audit["posture"], "blockers": len(audit["blockers"]), "json": str(JSON_OUT), "md": str(MD_OUT)}, indent=2))
+    print(json.dumps({"posture": audit["posture"], "highest_verified_stage": audit["institutional_readiness"]["highest_verified_stage"], "blockers": len(audit["blockers"]), "json": str(JSON_OUT), "md": str(MD_OUT)}, indent=2))
     return 0
 
 

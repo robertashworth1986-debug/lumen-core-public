@@ -52,6 +52,17 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "autofire": out_execution / "approval_autofire_heartbeat.json",
         "growth": out_execution / "vps_growth_controller_status.json",
         "queue": out_execution / "live_operator_approval_queue.json",
+        "code_risk": root / "out" / "ops" / "trading_code_risk_audit_latest.json",
+        "frequency_review": root / "out" / "ops" / "frequency_cluster_reviewer_decision_latest.json",
+        "reproducibility": root / "out" / "reproducibility" / "reviewer_capsule_latest" / "reviewer_reproducibility_receipt.json",
+        "attestation": root / "out" / "frequency_cluster_truth_gauntlet" / "signed_reviewer_attestation.json",
+        "external_validation": root / "out" / "ops" / "external_validation_500_sprint_latest.json",
+        "reviewer_front_door": root / "out" / "ops" / "current_reviewer_front_door_latest.json",
+        "rolling_performance": root / "out" / "rolling_performance.json",
+        "prospective_alpha": root / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json",
+        "security_review": root / "out" / "ops" / "trading_security_review_latest.json",
+        "incident_drill": root / "out" / "ops" / "trading_incident_drill_latest.json",
+        "production_slo": root / "out" / "ops" / "trading_production_slo_latest.json",
         "code": root / "code",
     }
     monkeypatch.setattr(module, "ROOT", root)
@@ -75,6 +86,17 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "AUTOFIRE_HEARTBEAT", paths["autofire"])
     monkeypatch.setattr(module, "GROWTH_STATUS", paths["growth"])
     monkeypatch.setattr(module, "QUEUE_FILE", paths["queue"])
+    monkeypatch.setattr(module, "CODE_RISK_AUDIT_FILE", paths["code_risk"])
+    monkeypatch.setattr(module, "FREQUENCY_REVIEW_FILE", paths["frequency_review"])
+    monkeypatch.setattr(module, "REPRODUCIBILITY_RECEIPT_FILE", paths["reproducibility"])
+    monkeypatch.setattr(module, "INDEPENDENT_ATTESTATION_FILE", paths["attestation"])
+    monkeypatch.setattr(module, "EXTERNAL_VALIDATION_FILE", paths["external_validation"])
+    monkeypatch.setattr(module, "REVIEWER_FRONT_DOOR_FILE", paths["reviewer_front_door"])
+    monkeypatch.setattr(module, "ROLLING_PERFORMANCE_FILE", paths["rolling_performance"])
+    monkeypatch.setattr(module, "PROSPECTIVE_ALPHA_RECEIPT_FILE", paths["prospective_alpha"])
+    monkeypatch.setattr(module, "SECURITY_REVIEW_FILE", paths["security_review"])
+    monkeypatch.setattr(module, "INCIDENT_DRILL_FILE", paths["incident_drill"])
+    monkeypatch.setattr(module, "PRODUCTION_SLO_FILE", paths["production_slo"])
     return paths
 
 
@@ -101,6 +123,57 @@ def seed_safe_runtime_inputs(paths: dict[str, Path]) -> None:
         },
     )
     write_json(paths["queue"], {"tickets": []})
+    write_json(paths["code_risk"], {"posture": "GUARDED_REVIEW", "blockers": []})
+    write_json(
+        paths["frequency_review"],
+        {
+            "decision": "NULL_OR_ADVERSE_NOT_PROMOTED_DO_NOT_RUN_ECONOMIC_ACTION",
+            "independently_validated": False,
+            "frozen_test": {"current_runner_matches_primary_scoring_hash": False},
+            "reviewer_grade_gate": {"gate_pass": False},
+        },
+    )
+    write_json(
+        paths["reproducibility"],
+        {
+            "status": "BOUNDED_REPRODUCIBILITY_PASS",
+            "summary": {
+                "artifact_hash_lock_complete": False,
+                "external_validation_complete": False,
+            },
+        },
+    )
+    write_json(
+        paths["attestation"],
+        {
+            "reviewer_name": "",
+            "execution_utc": "",
+            "reviewer_output_manifest_terminal_sha256": "",
+            "signature": "",
+            "input_verification_passed": None,
+            "protocol_or_code_modified": None,
+        },
+    )
+    write_json(paths["external_validation"], {"status": "PENDING_INDEPENDENT_EVALUATOR"})
+    write_json(
+        paths["reviewer_front_door"],
+        {
+            "summary": {
+                "public_release_allowed": False,
+                "public_endpoint_count": 4,
+                "public_endpoint_passed_count": 0,
+            }
+        },
+    )
+    write_json(
+        paths["rolling_performance"],
+        {
+            "live_now": False,
+            "live_orders_enabled": False,
+            "claim_status": "PAPER_ONLY",
+            "paper_profit": -1.0,
+        },
+    )
 
 
 def seed_state_writer(path: Path) -> None:
@@ -110,6 +183,33 @@ def seed_state_writer(path: Path) -> None:
         'def write_json(path, payload):\n    path.write_text("{}", encoding="utf-8")\n'
         'write_json(STATE_FILE, {})\n',
         encoding="utf-8",
+    )
+
+
+def seed_current_reconciliation(module, paths: dict[str, Path], paper_rows: list[dict], real_rows: list[dict]) -> None:
+    write_jsonl(paths["paper_ledger"], paper_rows)
+    write_jsonl(paths["real_ledger"], real_rows)
+    write_jsonl(paths["paper_canonical"], paper_rows)
+    write_jsonl(paths["real_canonical"], real_rows)
+    write_json(
+        paths["reconciliation"],
+        {
+            "schema": "paper_ledger_reconciliation_v1",
+            "status": "PASS",
+            "raw_evidence_preserved": True,
+            "ledgers": {
+                "paper_ledger": {
+                    "status": "PASS",
+                    "source_sha256": module.sha256_file(paths["paper_ledger"]),
+                    "canonical_sha256": module.sha256_file(paths["paper_canonical"]),
+                },
+                "real_api_ledger": {
+                    "status": "PASS",
+                    "source_sha256": module.sha256_file(paths["real_ledger"]),
+                    "canonical_sha256": module.sha256_file(paths["real_canonical"]),
+                },
+            },
+        },
     )
 
 
@@ -182,9 +282,10 @@ def test_clean_paper_fixture_is_bounded_and_never_authorizes_execution(monkeypat
         "source": "alpaca_api",
         "fill_id": "fill-1",
     }
-    write_jsonl(paths["paper_ledger"], [fill])
-    write_jsonl(
-        paths["real_ledger"],
+    seed_current_reconciliation(
+        module,
+        paths,
+        [fill],
         [
             {"timestamp": "2026-07-19T12:00:00+00:00", "event_type": "account_snapshot", "trade_count": 1},
             fill,
@@ -201,7 +302,42 @@ def test_clean_paper_fixture_is_bounded_and_never_authorizes_execution(monkeypat
     assert audit["claim_status"] == "NOT_VALIDATED_FOR_ALPHA_OR_LIVE_EXECUTION"
     assert audit["authority"]["paper_state_writer_count"] == 1
     assert audit["paper_evidence_integrity"]["real_api_ledger"]["duplicate_fill_rows"] == 0
+    assert audit["institutional_readiness"]["highest_verified_stage"] == "PAPER_OPERATIONS"
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+    assert stages["CONTROL_REVIEW"]["passed"] is True
+    assert stages["PAPER_OPERATIONS"]["passed"] is True
+    assert stages["INDEPENDENT_REPRODUCTION"]["passed"] is False
+    assert "independent_attestation_complete" in stages["INDEPENDENT_REPRODUCTION"]["blockers"]
+    assert stages["ECONOMIC_PROMOTION"]["passed"] is False
+    assert stages["LIMITED_LIVE_ELIGIBILITY"]["passed"] is False
+    assert stages["INSTITUTIONAL_PRODUCTION"]["passed"] is False
     assert "human operator" in audit["promotion_rule"]
+
+
+def test_stale_live_dashboard_claim_blocks_control_review(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    seed_state_writer(paths["code"] / "canonical_writer.py")
+    write_json(paths["rolling_performance"], {"live_now": True, "paper_profit": -1.0})
+
+    fill = {
+        "timestamp": "2026-07-19T12:00:00+00:00",
+        "event_type": "alpaca_fill",
+        "mode": "ALPACA_PAPER",
+        "source": "alpaca_api",
+        "fill_id": "fill-1",
+    }
+    seed_current_reconciliation(module, paths, [fill], [fill])
+
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+
+    assert audit["safety_posture"] == "PAPER_SAFE"
+    assert audit["institutional_readiness"]["highest_verified_stage"] == "NOT_REVIEW_READY"
+    assert stages["CONTROL_REVIEW"]["passed"] is False
+    assert "rolling_performance_claim_paper_only" in stages["CONTROL_REVIEW"]["blockers"]
+    assert audit["execution_authorized"] is False
 
 
 def test_current_reconciliation_preserves_raw_duplicates_without_blocking_canonical_view(

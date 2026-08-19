@@ -281,6 +281,7 @@ def build_paper_metrics():
 
     state = read_json(state_path, {})
     runtime = read_json(runtime_path, {})
+    authority = read_json(CTRL_PATH, {})
     ledger = read_jsonl(ledger_path)
 
     sources = [state, runtime]
@@ -358,11 +359,32 @@ def build_paper_metrics():
     sharpe = sharpe_from_equity(eq_curve)
     max_dd = max_drawdown_from_equity(eq_curve)
 
-    live_now = bool(runtime.get("live", True) or state or ledger)
+    authority_mode = str(authority.get("mode", "unknown")).strip().lower()
+    runtime_mode = str(runtime.get("mode", state.get("mode", "unknown"))).strip().lower()
+    live_orders_enabled = bool(
+        authority_mode == "live"
+        and runtime_mode == "live"
+        and authority.get("allow_live_orders") is True
+        and runtime.get("allow_live_orders") is True
+        and authority.get("kill_switch") is not True
+    )
+    paper_enabled = bool(
+        authority.get("paper_enabled") is True
+        and runtime.get("paper_enabled") is True
+    )
+    runtime_active = bool(runtime.get("enabled") is True or state or ledger)
+    claim_status = "LIVE_ORDERS_ENABLED" if live_orders_enabled else "PAPER_ONLY"
 
     out = {
         "generated_utc": now_iso(),
-        "live_now": live_now,
+        # Backward-compatible field with strict semantics: real-order authority only.
+        "live_now": live_orders_enabled,
+        "live_orders_enabled": live_orders_enabled,
+        "paper_enabled": paper_enabled,
+        "runtime_active": runtime_active,
+        "execution_mode": authority_mode,
+        "claim_status": claim_status,
+        "authority_path": str(CTRL_PATH),
         "state_path": str(state_path),
         "ledger_path": str(ledger_path),
         "runtime_path": str(runtime_path),
@@ -804,10 +826,12 @@ def css():
 
 def build_paper_dashboard(p):
     html = f"""
-    <html><head><meta charset='utf-8'><title>LumenCore Paper Dashboard</title>{css()}</head><body>
-    <h1>LumenCore — Alpaca Paper Live Dashboard</h1>
+    <html><head><meta charset='utf-8'><title>LumenCore Paper Evidence Dashboard</title>{css()}</head><body>
+    <h1>LumenCore — Alpaca Paper Evidence Dashboard</h1>
     <div class='sub'>Continuous paper-trading proof loop with ledger, state snapshots, and chain-of-custody hashes.</div>
     <div class='grid'>
+      <div class='card'><div class='label'>Execution authority</div><div class='value'>{html_escape(p['claim_status'])}</div></div>
+      <div class='card'><div class='label'>Mode</div><div class='value'>{html_escape(p['execution_mode'])}</div></div>
       <div class='card'><div class='label'>Starting capital</div><div class='value'>${p['starting_capital']:,.2f}</div></div>
       <div class='card'><div class='label'>Current equity</div><div class='value'>${p['current_equity']:,.2f}</div></div>
       <div class='card'><div class='label'>Paper profit</div><div class='value'>${p['paper_profit']:,.2f}</div></div>
@@ -999,14 +1023,17 @@ def acquire_loop_lock() -> bool:
         os.close(fd)
         return True
     except FileExistsError:
-        # Recycle stale locks when the owner PID is gone or the file is too old.
+        # A live owner remains authoritative regardless of lock-file age.
         try:
             payload = read_json(LOOP_LOCK_PATH, {})
             owner_pid = payload.get("pid") if isinstance(payload, dict) else None
-            if owner_pid and not pid_is_running(owner_pid):
+            if owner_pid:
+                if pid_is_running(owner_pid):
+                    return False
                 LOOP_LOCK_PATH.unlink(missing_ok=True)
                 return acquire_loop_lock()
 
+            # Age is only a fallback for malformed legacy locks with no PID.
             age_sec = time.time() - LOOP_LOCK_PATH.stat().st_mtime
             if age_sec > 21600:
                 LOOP_LOCK_PATH.unlink(missing_ok=True)
