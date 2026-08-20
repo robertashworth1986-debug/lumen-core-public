@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
+POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
+SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+KIT_RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
+OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_latest.json"
+SOURCE_FILES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    POLICY_FILE,
+)
+ZERO_HASH = "0" * 64
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def load_object(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected JSON object: {path}")
+    return payload
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_value(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def parse_utc(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def verify_manifest(kit_dir: Path, manifest: dict[str, Any]) -> tuple[bool, str, list[str]]:
+    terminal = ZERO_HASH
+    errors: list[str] = []
+    for entry in manifest.get("entries") or []:
+        relative = Path(str(entry.get("path") or ""))
+        if relative.is_absolute() or ".." in relative.parts:
+            errors.append("unsafe_manifest_path")
+            continue
+        path = kit_dir / relative
+        if not path.is_file():
+            errors.append(f"missing:{relative.as_posix()}")
+            continue
+        digest = sha256_file(path)
+        size = path.stat().st_size
+        if digest != entry.get("sha256") or size != entry.get("bytes"):
+            errors.append(f"hash_or_size:{relative.as_posix()}")
+        terminal = hashlib.sha256(
+            f"{terminal}\n{relative.as_posix()}\n{digest}\n{size}".encode("utf-8")
+        ).hexdigest()
+    if terminal != manifest.get("terminal_chain_sha256"):
+        errors.append("manifest_terminal_mismatch")
+    if len(manifest.get("entries") or []) != int(manifest.get("entry_count") or -1):
+        errors.append("manifest_entry_count_mismatch")
+    return not errors, terminal, errors
+
+
+def verify_history(path: Path) -> tuple[bool, str, int, list[str]]:
+    previous = ZERO_HASH
+    row_count = 0
+    errors: list[str] = []
+    if not path.is_file():
+        return False, previous, 0, ["history_missing"]
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            core = {key: value for key, value in row.items() if key not in {"sample_sha256", "terminal_sha256"}}
+            if str(row.get("previous_terminal_sha256") or "") != previous:
+                raise ValueError("previous terminal mismatch")
+            sample_hash = sha256_value(core)
+            if sample_hash != row.get("sample_sha256"):
+                raise ValueError("sample hash mismatch")
+            terminal = hashlib.sha256(f"{previous}|{sample_hash}".encode("ascii")).hexdigest()
+            if terminal != row.get("terminal_sha256"):
+                raise ValueError("terminal hash mismatch")
+            previous = terminal
+            row_count += 1
+        except Exception as exc:
+            errors.append(f"line_{line_number}:{exc}")
+    return not errors and row_count > 0, previous, row_count, errors
+
+
+def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str, Any]:
+    kit_dir = kit_dir.resolve()
+    policy = load_object(POLICY_FILE)
+    manifest = load_object(kit_dir / "input_manifest.json")
+    attestation_path = kit_dir / "reviewer_attestation.json"
+    attestation = load_object(attestation_path)
+    slo = load_object(SLO_FILE)
+    kit_receipt = load_object(KIT_RECEIPT_FILE)
+    manifest_ok, observed_manifest_terminal, manifest_errors = verify_manifest(kit_dir, manifest)
+    history_path = kit_dir / "snapshot" / "out" / "ops" / "trading_production_slo_history.jsonl"
+    history_ok, history_terminal, row_count, history_errors = verify_history(history_path)
+    expected_terminal = str(manifest.get("reviewed_history_terminal_sha256") or "")
+    current_terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
+    required_true = [str(value) for value in policy.get("required_true_attestations") or []]
+
+    checks = {
+        "kit_receipt_is_production_reviewable": (
+            kit_receipt.get("status") == "READY_FOR_INDEPENDENT_REVIEW"
+            and kit_receipt.get("reviewable_for_production") is True
+        ),
+        "kit_id_matches_authoritative_receipt": manifest.get("kit_id") == kit_receipt.get("kit_id"),
+        "manifest_terminal_matches_authoritative_receipt": (
+            observed_manifest_terminal == kit_receipt.get("manifest_terminal_sha256")
+        ),
+        "history_terminal_matches_authoritative_receipt": (
+            expected_terminal == kit_receipt.get("reviewed_history_terminal_sha256")
+        ),
+        "kit_is_production_reviewable": manifest.get("reviewable_for_production") is True,
+        "manifest_valid": manifest_ok,
+        "history_chain_valid": history_ok,
+        "history_terminal_matches_manifest": history_terminal == expected_terminal,
+        "current_history_is_sealed": slo.get("history_sealed") is True,
+        "current_production_history_gate_pass": slo.get("production_history_gate_pass") is True,
+        "current_terminal_matches_reviewed_terminal": current_terminal == expected_terminal,
+        "attested_manifest_terminal_matches": (
+            str(attestation.get("reviewed_kit_manifest_terminal_sha256") or "")
+            == observed_manifest_terminal
+        ),
+        "attested_history_terminal_matches": (
+            str(attestation.get("reviewed_history_terminal_sha256") or "") == expected_terminal
+        ),
+        "reviewer_identity_complete": all(
+            str(attestation.get(key) or "").strip()
+            for key in ("reviewer_name", "reviewer_organization", "relationship_to_lumencore")
+        ),
+        "review_period_complete": (
+            parse_utc(attestation.get("review_started_utc")) is not None
+            and parse_utc(attestation.get("review_completed_utc")) is not None
+        ),
+        "required_attestations_true": all(attestation.get(key) is True for key in required_true),
+        "no_material_exceptions_listed": not list(attestation.get("material_exceptions") or []),
+        "signature_complete": all(
+            str(attestation.get(key) or "").strip() for key in ("signature", "signature_date")
+        ),
+    }
+    started = parse_utc(attestation.get("review_started_utc"))
+    completed = parse_utc(attestation.get("review_completed_utc"))
+    checks["review_period_ordered"] = started is not None and completed is not None and completed >= started
+    failed = [name for name, passed in checks.items() if not passed]
+    passed = not failed
+    reviewer_identity_hash = sha256_value(
+        {
+            "reviewer_name": attestation.get("reviewer_name"),
+            "reviewer_organization": attestation.get("reviewer_organization"),
+            "reviewer_contact": attestation.get("reviewer_contact"),
+        }
+    )
+    result = {
+        "schema": "trading_production_independent_review_receipt_v1",
+        "generated_utc": iso_utc(now_utc()),
+        "status": "PASS" if passed else "FAIL",
+        "independent_review_pass": passed,
+        "kit_id": manifest.get("kit_id"),
+        "kit_manifest_terminal_sha256": observed_manifest_terminal,
+        "reviewed_history_terminal_sha256": expected_terminal,
+        "reviewed_history_row_count": row_count,
+        "reviewer_attestation_sha256": sha256_file(attestation_path),
+        "reviewer_identity_sha256": reviewer_identity_hash,
+        "checks": checks,
+        "failed_checks": failed,
+        "manifest_errors": manifest_errors,
+        "history_errors": history_errors,
+        "source_hashes": {
+            str(path.relative_to(ROOT)).replace("\\", "/"): sha256_file(path)
+            for path in SOURCE_FILES
+            if path.is_file()
+        },
+        "execution_authorized": False,
+        "claim_boundary": policy.get("claim_boundary"),
+    }
+    atomic_json(output_file, result)
+    return result
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Verify a returned independent trading operational review.")
+    parser.add_argument("--kit-dir", required=True)
+    return parser.parse_args()
+
+
+def main() -> int:
+    result = verify_return(Path(parse_args().kit_dir))
+    print(json.dumps({"status": result["status"], "independent_review_pass": result["independent_review_pass"], "failed_checks": result["failed_checks"], "execution_authorized": False}, indent=2))
+    return 0 if result["independent_review_pass"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

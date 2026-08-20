@@ -69,6 +69,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "incident_drill": root / "out" / "ops" / "trading_incident_drill_latest.json",
         "production_slo": root / "out" / "ops" / "trading_production_slo_latest.json",
         "control_plane_monitor": root / "out" / "ops" / "trading_control_plane_monitor_verification_latest.json",
+        "operational_review_kit": root / "out" / "ops" / "trading_operational_review_kit_latest.json",
         "code": root / "code",
     }
     monkeypatch.setattr(module, "ROOT", root)
@@ -109,6 +110,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "INCIDENT_DRILL_FILE", paths["incident_drill"])
     monkeypatch.setattr(module, "PRODUCTION_SLO_FILE", paths["production_slo"])
     monkeypatch.setattr(module, "CONTROL_PLANE_MONITOR_FILE", paths["control_plane_monitor"])
+    monkeypatch.setattr(module, "OPERATIONAL_REVIEW_KIT_FILE", paths["operational_review_kit"])
     return paths
 
 

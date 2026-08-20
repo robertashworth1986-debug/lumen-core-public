@@ -1,6 +1,7 @@
 {
   "schema": "trading_production_slo_policy_v1",
   "sample_interval_seconds": 300,
+  "seal_history_on_production_gate": true,
   "source_freshness_seconds": {
     "paper_observation": 900,
     "claim_watchdog": 60,

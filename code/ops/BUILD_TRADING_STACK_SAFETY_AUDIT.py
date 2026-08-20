@@ -69,6 +69,7 @@ SECURITY_REVIEW_FILE = OUT_OPS / "trading_security_review_latest.json"
 INCIDENT_DRILL_FILE = OUT_OPS / "trading_incident_drill_latest.json"
 PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
 CONTROL_PLANE_MONITOR_FILE = OUT_OPS / "trading_control_plane_monitor_verification_latest.json"
+OPERATIONAL_REVIEW_KIT_FILE = OUT_OPS / "trading_operational_review_kit_latest.json"
 
 SECURITY_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
@@ -93,6 +94,11 @@ CONTROL_PLANE_MONITOR_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
     ROOT / "code" / "ops" / "INSTALL_TRADING_CONTROL_PLANE_MONITORS.ps1",
     ROOT / "config" / "trading_control_plane_monitor_policy_v1.json",
+)
+OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    ROOT / "config" / "trading_operational_review_policy_v1.json",
 )
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
@@ -493,6 +499,7 @@ def build_audit() -> dict[str, Any]:
     incident_drill = load_json(INCIDENT_DRILL_FILE, {})
     production_slo = load_json(PRODUCTION_SLO_FILE, {})
     control_plane_monitor = load_json(CONTROL_PLANE_MONITOR_FILE, {})
+    operational_review_kit = load_json(OPERATIONAL_REVIEW_KIT_FILE, {})
     security_review_current, security_review_detail = receipt_binding_status(
         security_review,
         SECURITY_REVIEW_REQUIRED_SOURCES,
@@ -509,6 +516,11 @@ def build_audit() -> dict[str, Any]:
     control_plane_monitor_current, control_plane_monitor_detail = receipt_binding_status(
         control_plane_monitor,
         CONTROL_PLANE_MONITOR_REQUIRED_SOURCES,
+        max_age_hours=24.0,
+    )
+    operational_review_kit_current, operational_review_kit_detail = receipt_binding_status(
+        operational_review_kit,
+        OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES,
         max_age_hours=24.0,
     )
 
@@ -1059,6 +1071,21 @@ def build_audit() -> dict[str, Any]:
                 "task_count": len(control_plane_monitor.get("tasks") or []),
                 "passed_task_count": sum(
                     1 for row in control_plane_monitor.get("tasks") or [] if row.get("passed") is True
+                ),
+            },
+            "operational_review_kit": {
+                "receipt_current": operational_review_kit_current,
+                "receipt_detail": operational_review_kit_detail,
+                "status": operational_review_kit.get("status"),
+                "kit_built": operational_review_kit.get("kit_built") is True,
+                "reviewable_for_production": (
+                    operational_review_kit.get("reviewable_for_production") is True
+                ),
+                "reviewed_history_terminal_sha256": operational_review_kit.get(
+                    "reviewed_history_terminal_sha256"
+                ),
+                "manifest_terminal_sha256": operational_review_kit.get(
+                    "manifest_terminal_sha256"
                 ),
             },
             "boundary": "A passed review or paper-operations stage does not authorize capital. Limited-live and production stages are eligibility gates only; this audit always leaves execution_authorized=false.",

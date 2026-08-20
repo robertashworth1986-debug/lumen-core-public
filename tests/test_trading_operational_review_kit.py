@@ -1,0 +1,171 @@
+import importlib.util
+import json
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILDER = ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py"
+VERIFIER = ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py"
+
+
+def load_module(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def configure(tmp_path: Path, monkeypatch):
+    builder = load_module(BUILDER, "operational_review_builder")
+    verifier = load_module(VERIFIER, "operational_review_verifier")
+    root = tmp_path / "stack"
+    policy = root / "config" / "review_policy.json"
+    runtime = root / "config" / "runtime.json"
+    source = root / "code" / "source.py"
+    history = root / "out" / "ops" / "trading_production_slo_history.jsonl"
+    slo = root / "out" / "ops" / "slo.json"
+    output_root = root / "out" / "review"
+    kit_receipt = root / "out" / "ops" / "kit_receipt.json"
+    review_receipt = root / "out" / "ops" / "review_receipt.json"
+    source.parent.mkdir(parents=True)
+    source.write_text("SAFE = True\n", encoding="utf-8")
+    write_json(runtime, {"mode": "paper", "paper_enabled": True, "allow_live_orders": False, "kill_switch": True})
+
+    core = {
+        "schema": "trading_production_slo_sample_v1",
+        "observed_utc": "2026-08-20T00:00:00Z",
+        "bucket_utc": "2026-08-20T00:00:00Z",
+        "interval_seconds": 300,
+        "healthy": True,
+        "unsafe_claim_observed": False,
+        "execution_authorized_observed": False,
+        "previous_terminal_sha256": "0" * 64,
+    }
+    sample_hash = verifier.sha256_value(core)
+    terminal = __import__("hashlib").sha256(f"{'0' * 64}|{sample_hash}".encode("ascii")).hexdigest()
+    row = {**core, "sample_sha256": sample_hash, "terminal_sha256": terminal}
+    history.parent.mkdir(parents=True)
+    history.write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+    write_json(
+        slo,
+        {
+            "history_sealed": True,
+            "production_history_gate_pass": True,
+            "history": {"chain_valid": True, "terminal_sha256": terminal},
+            "metrics": {"sample_count": 1, "healthy_sample_count": 1},
+        },
+    )
+    required_true = [
+        "independence_declared",
+        "input_manifest_verified",
+        "history_chain_verified",
+        "paper_authority_verified",
+        "monitor_recovery_reviewed",
+        "security_review_examined",
+        "incident_drill_examined",
+        "no_material_exceptions",
+    ]
+    write_json(
+        policy,
+        {
+            "required_sources": ["code/source.py"],
+            "required_receipts": ["out/ops/trading_production_slo_history.jsonl", "out/ops/slo.json"],
+            "required_true_attestations": required_true,
+            "claim_boundary": "fixture boundary",
+        },
+    )
+
+    monkeypatch.setattr(builder, "ROOT", root)
+    monkeypatch.setattr(builder, "POLICY_FILE", policy)
+    monkeypatch.setattr(builder, "RUNTIME_FILE", runtime)
+    monkeypatch.setattr(builder, "SLO_FILE", slo)
+    monkeypatch.setattr(builder, "OUTPUT_ROOT", output_root)
+    monkeypatch.setattr(builder, "RECEIPT_FILE", kit_receipt)
+    monkeypatch.setattr(builder, "SOURCE_FILES", (source,))
+    monkeypatch.setattr(verifier, "ROOT", root)
+    monkeypatch.setattr(verifier, "POLICY_FILE", policy)
+    monkeypatch.setattr(verifier, "SLO_FILE", slo)
+    monkeypatch.setattr(verifier, "KIT_RECEIPT_FILE", kit_receipt)
+    monkeypatch.setattr(verifier, "OUTPUT_FILE", review_receipt)
+    monkeypatch.setattr(verifier, "SOURCE_FILES", (source,))
+    return builder, verifier, terminal, review_receipt
+
+
+def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_path, monkeypatch):
+    builder, verifier, terminal, review_receipt = configure(tmp_path, monkeypatch)
+    receipt = builder.build_kit(kit_id="operational_review_fixture")
+    kit = Path(receipt["kit_dir"])
+
+    assert receipt["reviewable_for_production"] is True
+    assert receipt["execution_authorized"] is False
+    blank = verifier.verify_return(kit, output_file=review_receipt)
+    assert blank["independent_review_pass"] is False
+
+    manifest = json.loads((kit / "input_manifest.json").read_text(encoding="utf-8"))
+    attestation_path = kit / "reviewer_attestation.json"
+    attestation = json.loads(attestation_path.read_text(encoding="utf-8"))
+    attestation.update(
+        {
+            "reviewer_name": "Independent Fixture Reviewer",
+            "reviewer_organization": "Fixture Laboratory",
+            "relationship_to_lumencore": "No financial or employment relationship",
+            "conflicts_disclosed": [],
+            "review_started_utc": "2026-08-20T01:00:00Z",
+            "review_completed_utc": "2026-08-20T02:00:00Z",
+            "reviewed_history_terminal_sha256": terminal,
+            "reviewed_kit_manifest_terminal_sha256": manifest["terminal_chain_sha256"],
+            "signature": "Independent Fixture Reviewer",
+            "signature_date": "2026-08-20",
+        }
+    )
+    for key in json.loads((verifier.POLICY_FILE).read_text(encoding="utf-8"))["required_true_attestations"]:
+        attestation[key] = True
+    write_json(attestation_path, attestation)
+
+    verified = verifier.verify_return(kit, output_file=review_receipt)
+    assert verified["independent_review_pass"] is True
+    assert verified["reviewed_history_terminal_sha256"] == terminal
+    assert verified["execution_authorized"] is False
+    assert "Independent Fixture Reviewer" not in json.dumps(verified)
+
+    (kit / "snapshot" / "code" / "source.py").write_text("TAMPERED = True\n", encoding="utf-8")
+    tampered = verifier.verify_return(kit, output_file=review_receipt)
+    assert tampered["independent_review_pass"] is False
+    assert tampered["checks"]["manifest_valid"] is False
+
+    forged_manifest = builder.manifest_for(kit)
+    forged_manifest.update(
+        {
+            "kit_id": manifest["kit_id"],
+            "reviewable_for_production": True,
+            "reviewed_history_terminal_sha256": terminal,
+            "mutable_reviewer_files": ["reviewer_attestation.json"],
+        }
+    )
+    write_json(kit / "input_manifest.json", forged_manifest)
+    forged = verifier.verify_return(kit, output_file=review_receipt)
+    assert forged["checks"]["manifest_valid"] is True
+    assert forged["checks"]["manifest_terminal_matches_authoritative_receipt"] is False
+    assert forged["independent_review_pass"] is False
+
+
+def test_preliminary_history_cannot_produce_passing_review(tmp_path, monkeypatch):
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    slo = json.loads(builder.SLO_FILE.read_text(encoding="utf-8"))
+    slo["history_sealed"] = False
+    slo["production_history_gate_pass"] = False
+    write_json(builder.SLO_FILE, slo)
+
+    blocked = builder.build_kit(kit_id="blocked_fixture")
+    assert blocked["kit_built"] is False
+    preliminary = builder.build_kit(kit_id="preliminary_fixture", allow_preliminary=True)
+    result = verifier.verify_return(Path(preliminary["kit_dir"]), output_file=review_receipt)
+    assert preliminary["reviewable_for_production"] is False
+    assert result["independent_review_pass"] is False
+    assert result["checks"]["kit_is_production_reviewable"] is False

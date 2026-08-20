@@ -40,6 +40,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
     policy = {
         "schema": "trading_production_slo_policy_v1",
         "sample_interval_seconds": 300,
+        "seal_history_on_production_gate": True,
         "source_freshness_seconds": {
             "paper_observation": 900,
             "claim_watchdog": 60,
@@ -123,6 +124,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
     monkeypatch.setattr(module, "HISTORY_FILE", paths["history"])
     monkeypatch.setattr(module, "OUTPUT_FILE", paths["output"])
     monkeypatch.setattr(module, "INDEPENDENT_REVIEW_FILE", paths["review"])
+    monkeypatch.setattr(module, "INDEPENDENT_REVIEW_REQUIRED_SOURCES", (paths["source"],))
     monkeypatch.setattr(module, "SOURCE_FILES", (paths["source"], paths["policy"]))
     monkeypatch.setattr(
         module,
@@ -172,6 +174,32 @@ def test_collect_is_idempotent_within_same_bucket(monkeypatch, tmp_path):
     assert second["sample_appended"] is False
     assert len(rows) == 1
     assert verification["chain_valid"] is True
+
+
+def test_history_terminal_seals_after_production_window_passes(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 19, 23, 45, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    policy = json.loads(paths["policy"].read_text(encoding="utf-8"))
+    for gate_name in ("paper_operations_history_gate", "production_slo_history_gate"):
+        policy[gate_name]["minimum_observation_hours"] = 0
+        policy[gate_name]["minimum_observation_days"] = 0
+        policy[gate_name]["minimum_samples"] = 2
+        policy[gate_name]["minimum_availability_pct"] = 0
+        policy[gate_name]["maximum_gap_seconds"] = 300
+    write_json(paths["policy"], policy)
+
+    module.collect(reference)
+    sealed = module.collect(reference + timedelta(minutes=5))
+    after_seal = module.collect(reference + timedelta(minutes=10))
+    rows, verification = module.read_history(paths["history"])
+
+    assert sealed["history_sealed"] is True
+    assert sealed["sealed_terminal_sha256"] == sealed["history"]["terminal_sha256"]
+    assert after_seal["sample_appended"] is False
+    assert after_seal["history_sealed"] is True
+    assert len(rows) == 2
+    assert verification["terminal_sha256"] == sealed["sealed_terminal_sha256"]
 
 
 def test_collect_blocks_on_tampered_history(monkeypatch, tmp_path):
@@ -253,3 +281,28 @@ def test_scheduled_launch_can_exit_cleanly_when_collector_owner_is_active(tmp_pa
         assert "already active" in str(exc)
     else:
         raise AssertionError("active SLO collector owner was not rejected")
+
+
+def test_independent_review_requires_exact_source_binding(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 19, 23, 45, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    terminal = "a" * 64
+    receipt = {
+        "status": "PASS",
+        "independent_review_pass": True,
+        "reviewed_history_terminal_sha256": terminal,
+        "reviewer_attestation_sha256": "b" * 64,
+        "kit_manifest_terminal_sha256": "c" * 64,
+        "source_hashes": {
+            module.relative(paths["source"]): module.sha256_file(paths["source"]),
+        },
+    }
+    write_json(paths["review"], receipt)
+
+    assert module.independent_review_status(terminal)["independent_review_pass"] is True
+
+    paths["source"].write_text("CHANGED = True\n", encoding="utf-8")
+    status = module.independent_review_status(terminal)
+    assert status["independent_review_pass"] is False
+    assert status["review_receipt_source_bound"] is False

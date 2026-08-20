@@ -24,6 +24,11 @@ HISTORY_FILE = ROOT / "out" / "ops" / "trading_production_slo_history.jsonl"
 OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
 LOCK_FILE = ROOT / "out" / "ops" / "trading_production_slo_collector.lock"
 INDEPENDENT_REVIEW_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_latest.json"
+INDEPENDENT_REVIEW_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    ROOT / "config" / "trading_operational_review_policy_v1.json",
+)
 
 SCHEMA = "trading_production_slo_sample_v1"
 ZERO_HASH = "0" * 64
@@ -350,17 +355,26 @@ def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: 
 
 def independent_review_status(terminal_sha256: str) -> dict[str, Any]:
     receipt = load_object(INDEPENDENT_REVIEW_FILE)
+    source_hashes = receipt.get("source_hashes") or {}
+    source_bound = bool(INDEPENDENT_REVIEW_REQUIRED_SOURCES) and all(
+        path.is_file()
+        and source_hashes.get(relative(path)) == sha256_file(path)
+        for path in INDEPENDENT_REVIEW_REQUIRED_SOURCES
+    )
     passed = bool(
         receipt.get("status") == "PASS"
         and receipt.get("independent_review_pass") is True
         and str(receipt.get("reviewed_history_terminal_sha256") or "") == terminal_sha256
         and len(str(receipt.get("reviewer_attestation_sha256") or "")) == 64
+        and len(str(receipt.get("kit_manifest_terminal_sha256") or "")) == 64
+        and source_bound
     )
     return {
         "independent_review_status": "PASS" if passed else "PENDING_INDEPENDENT_REVIEW",
         "independent_review_pass": passed,
         "receipt_present": INDEPENDENT_REVIEW_FILE.exists(),
         "reviewed_history_terminal_matches": passed,
+        "review_receipt_source_bound": source_bound,
     }
 
 
@@ -385,7 +399,14 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
     bucket = floor_bucket(observed_at, interval)
     bucket_utc = iso_utc(bucket)
     appended = False
-    if not rows or str(rows[-1].get("bucket_utc") or "") != bucket_utc:
+    pre_append_summary = summarize(rows, verification, policy)
+    history_sealed = bool(
+        policy.get("seal_history_on_production_gate") is True
+        and pre_append_summary["production_history_gate_pass"]
+    )
+    if not history_sealed and (
+        not rows or str(rows[-1].get("bucket_utc") or "") != bucket_utc
+    ):
         observation = evaluate_sources(observed_at, policy)
         core = {
             "schema": SCHEMA,
@@ -405,6 +426,10 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         rows, verification = read_history(HISTORY_FILE)
 
     summary = summarize(rows, verification, policy)
+    history_sealed = bool(
+        policy.get("seal_history_on_production_gate") is True
+        and summary["production_history_gate_pass"]
+    )
     review = independent_review_status(verification["terminal_sha256"])
     source_hashes = {
         relative(path): sha256_file(path)
@@ -422,6 +447,10 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         "sample_appended": appended,
         "policy": policy,
         "history": verification,
+        "history_sealed": history_sealed,
+        "sealed_terminal_sha256": (
+            verification["terminal_sha256"] if history_sealed else None
+        ),
         **summary,
         **review,
         "gate_pass": summary["production_history_gate_pass"],

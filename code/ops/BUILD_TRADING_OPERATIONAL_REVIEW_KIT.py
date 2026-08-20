@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+from typing import Any
+import zipfile
+
+
+ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
+POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
+RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
+SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+OUTPUT_ROOT = ROOT / "out" / "trading_operational_review"
+RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
+SOURCE_FILES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    POLICY_FILE,
+)
+ZERO_HASH = "0" * 64
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def load_object(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected JSON object: {path}")
+    return payload
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text.rstrip() + "\n", encoding="utf-8")
+
+
+def safe_relative(value: str) -> Path:
+    relative = Path(value.replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"unsafe policy path: {value}")
+    return relative
+
+
+def sanitized_receipt(relative: Path, source: Path) -> bytes:
+    if relative.as_posix().endswith("trading_control_plane_monitor_verification_latest.json"):
+        payload = load_object(source)
+        for row in payload.get("tasks") or []:
+            row.pop("process_ids", None)
+        return (json.dumps(payload, indent=2, ensure_ascii=True) + "\n").encode("utf-8")
+    return source.read_bytes()
+
+
+def manifest_for(kit_dir: Path) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    terminal = ZERO_HASH
+    excluded = {"input_manifest.json", "reviewer_attestation.json", "review_return_verification.json"}
+    files = sorted(
+        (path for path in kit_dir.rglob("*") if path.is_file() and path.name not in excluded),
+        key=lambda path: path.relative_to(kit_dir).as_posix().lower(),
+    )
+    for path in files:
+        relative = path.relative_to(kit_dir).as_posix()
+        digest = sha256_file(path)
+        size = path.stat().st_size
+        terminal = hashlib.sha256(
+            f"{terminal}\n{relative}\n{digest}\n{size}".encode("utf-8")
+        ).hexdigest()
+        entries.append({"path": relative, "sha256": digest, "bytes": size})
+    return {
+        "schema": "trading_operational_review_manifest_v1",
+        "entry_count": len(entries),
+        "entries": entries,
+        "terminal_chain_sha256": terminal,
+    }
+
+
+def readme(reviewable: bool, terminal: str, boundary: str) -> str:
+    status = "PRODUCTION_REVIEWABLE" if reviewable else "PRELIMINARY_NOT_PRODUCTION_REVIEWABLE"
+    return f"""# LumenCore Trading Operational Review Kit
+
+Status: `{status}`
+
+Reviewed SLO terminal SHA-256: `{terminal}`
+
+1. Run `python VERIFY_INPUTS.py` before reviewing any content.
+2. Review the source snapshot, paper-only authority context, monitor recovery design, security receipt,
+   incident drill, safety audit, and SLO history.
+3. Do not add credentials, account identifiers, order identifiers, or private meeting information.
+4. Complete `reviewer_attestation.json` without modifying any manifest-bound file.
+5. Return the completed attestation with this kit to the requester.
+
+{boundary}
+"""
+
+
+def input_verifier_script() -> str:
+    return r'''from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+manifest = json.loads((root / "input_manifest.json").read_text(encoding="utf-8"))
+terminal = "0" * 64
+checks = []
+for entry in manifest.get("entries") or []:
+    path = root / entry["path"]
+    present = path.is_file()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest() if present else ""
+    size = path.stat().st_size if present else -1
+    valid = present and digest == entry["sha256"] and size == entry["bytes"]
+    checks.append({"path": entry["path"], "valid": valid})
+    terminal = hashlib.sha256(
+        f"{terminal}\n{entry['path']}\n{digest}\n{size}".encode("utf-8")
+    ).hexdigest()
+passed = all(row["valid"] for row in checks) and terminal == manifest.get("terminal_chain_sha256")
+print(json.dumps({"status": "PASS" if passed else "FAIL", "entry_count": len(checks), "terminal_chain_sha256": terminal}, indent=2))
+raise SystemExit(0 if passed else 1)
+'''
+
+
+def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]:
+    policy = load_object(POLICY_FILE)
+    slo = load_object(SLO_FILE)
+    runtime = load_object(RUNTIME_FILE)
+    history_sealed = slo.get("history_sealed") is True
+    production_gate = slo.get("production_history_gate_pass") is True
+    terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
+    reviewable = history_sealed and production_gate and len(terminal) == 64
+    if not reviewable and not allow_preliminary:
+        result = {
+            "schema": "trading_operational_review_kit_receipt_v1",
+            "generated_utc": iso_utc(now_utc()),
+            "status": "BLOCKED_HISTORY_NOT_SEALED",
+            "kit_built": False,
+            "reviewable_for_production": False,
+            "sample_count": int((slo.get("metrics") or {}).get("sample_count") or 0),
+            "reviewed_history_terminal_sha256": terminal or None,
+            "execution_authorized": False,
+            "claim_boundary": policy.get("claim_boundary"),
+        }
+        atomic_json(RECEIPT_FILE, result)
+        return result
+
+    if not kit_id or Path(kit_id).name != kit_id:
+        raise ValueError("kit-id must be one directory name")
+    kit_dir = OUTPUT_ROOT / kit_id
+    if kit_dir.exists():
+        raise FileExistsError(f"refusing to overwrite review kit: {kit_dir}")
+    snapshot = kit_dir / "snapshot"
+    snapshot.mkdir(parents=True)
+
+    required: list[tuple[Path, bool]] = []
+    for value in policy.get("required_sources") or []:
+        required.append((safe_relative(str(value)), False))
+    for value in policy.get("required_receipts") or []:
+        required.append((safe_relative(str(value)), True))
+    missing = [path.as_posix() for path, _ in required if not (ROOT / path).is_file()]
+    if missing:
+        raise FileNotFoundError("required review artifacts missing: " + ", ".join(missing))
+
+    for relative, is_receipt in required:
+        source = ROOT / relative
+        target = snapshot / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if is_receipt:
+            target.write_bytes(sanitized_receipt(relative, source))
+        else:
+            shutil.copy2(source, target)
+
+    context = {
+        "schema": "trading_operational_review_context_v1",
+        "generated_utc": iso_utc(now_utc()),
+        "status": "PRODUCTION_REVIEWABLE" if reviewable else "PRELIMINARY_NOT_PRODUCTION_REVIEWABLE",
+        "reviewable_for_production": reviewable,
+        "history_sealed": history_sealed,
+        "production_history_gate_pass": production_gate,
+        "reviewed_history_terminal_sha256": terminal,
+        "metrics": slo.get("metrics") or {},
+        "runtime_authority": {
+            "mode": runtime.get("mode"),
+            "paper_enabled": runtime.get("paper_enabled"),
+            "allow_live_orders": runtime.get("allow_live_orders"),
+            "kill_switch": runtime.get("kill_switch"),
+            "runtime_file_sha256": sha256_file(RUNTIME_FILE),
+        },
+        "execution_authorized": False,
+        "claim_boundary": policy.get("claim_boundary"),
+    }
+    atomic_json(kit_dir / "review_context.json", context)
+    write_text(kit_dir / "README.md", readme(reviewable, terminal, str(policy.get("claim_boundary") or "")))
+    write_text(kit_dir / "VERIFY_INPUTS.py", input_verifier_script())
+    atomic_json(
+        kit_dir / "reviewer_attestation.json",
+        {
+            "schema": "trading_operational_reviewer_attestation_v1",
+            "kit_id": kit_id,
+            "reviewer_name": "",
+            "reviewer_organization": "",
+            "reviewer_contact": "",
+            "relationship_to_lumencore": "",
+            "conflicts_disclosed": [],
+            "independence_declared": None,
+            "review_started_utc": "",
+            "review_completed_utc": "",
+            "input_manifest_verified": None,
+            "history_chain_verified": None,
+            "paper_authority_verified": None,
+            "monitor_recovery_reviewed": None,
+            "security_review_examined": None,
+            "incident_drill_examined": None,
+            "no_material_exceptions": None,
+            "material_exceptions": [],
+            "reviewed_history_terminal_sha256": terminal,
+            "reviewed_kit_manifest_terminal_sha256": "",
+            "attestation": "I independently reviewed the supplied immutable snapshot and report all material exceptions without alteration or omission.",
+            "signature": "",
+            "signature_date": "",
+        },
+    )
+    manifest = manifest_for(kit_dir)
+    manifest.update(
+        {
+            "kit_id": kit_id,
+            "reviewable_for_production": reviewable,
+            "reviewed_history_terminal_sha256": terminal,
+            "mutable_reviewer_files": ["reviewer_attestation.json"],
+        }
+    )
+    atomic_json(kit_dir / "input_manifest.json", manifest)
+
+    zip_path = OUTPUT_ROOT / f"{kit_id}.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(item for item in kit_dir.rglob("*") if item.is_file()):
+            archive.write(path, path.relative_to(kit_dir).as_posix())
+
+    result = {
+        "schema": "trading_operational_review_kit_receipt_v1",
+        "generated_utc": iso_utc(now_utc()),
+        "status": "READY_FOR_INDEPENDENT_REVIEW" if reviewable else "PRELIMINARY_NOT_PRODUCTION_REVIEWABLE",
+        "kit_built": True,
+        "kit_id": kit_id,
+        "kit_dir": str(kit_dir),
+        "kit_zip": str(zip_path),
+        "kit_zip_sha256": sha256_file(zip_path),
+        "kit_zip_bytes": zip_path.stat().st_size,
+        "manifest_terminal_sha256": manifest["terminal_chain_sha256"],
+        "reviewed_history_terminal_sha256": terminal,
+        "reviewable_for_production": reviewable,
+        "independently_reviewed": False,
+        "source_hashes": {
+            path.relative_to(ROOT).as_posix(): sha256_file(path)
+            for path in SOURCE_FILES
+            if path.is_file()
+        },
+        "execution_authorized": False,
+        "claim_boundary": policy.get("claim_boundary"),
+    }
+    atomic_json(RECEIPT_FILE, result)
+    return result
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build a hash-locked trading operational review kit.")
+    parser.add_argument("--kit-id", default=f"trading_operational_review_{now_utc().strftime('%Y%m%d')}")
+    parser.add_argument("--allow-preliminary", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    result = build_kit(kit_id=args.kit_id, allow_preliminary=args.allow_preliminary)
+    print(json.dumps({key: result.get(key) for key in ("status", "kit_built", "kit_id", "reviewable_for_production", "execution_authorized")}, indent=2))
+    return 0 if result.get("kit_built") else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
