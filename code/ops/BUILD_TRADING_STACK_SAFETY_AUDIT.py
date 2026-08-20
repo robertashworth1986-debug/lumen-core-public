@@ -68,6 +68,7 @@ PROSPECTIVE_ALPHA_RECEIPT_FILE = OUT_OPS / "trading_prospective_after_cost_alpha
 SECURITY_REVIEW_FILE = OUT_OPS / "trading_security_review_latest.json"
 INCIDENT_DRILL_FILE = OUT_OPS / "trading_incident_drill_latest.json"
 PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
+CONTROL_PLANE_MONITOR_FILE = OUT_OPS / "trading_control_plane_monitor_verification_latest.json"
 
 SECURITY_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
@@ -87,6 +88,11 @@ INCIDENT_DRILL_REQUIRED_SOURCES = (
 PRODUCTION_SLO_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "COLLECT_TRADING_PRODUCTION_SLO.py",
     ROOT / "config" / "trading_production_slo_policy_v1.json",
+)
+CONTROL_PLANE_MONITOR_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
+    ROOT / "code" / "ops" / "INSTALL_TRADING_CONTROL_PLANE_MONITORS.ps1",
+    ROOT / "config" / "trading_control_plane_monitor_policy_v1.json",
 )
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
@@ -486,6 +492,7 @@ def build_audit() -> dict[str, Any]:
     security_review = load_json(SECURITY_REVIEW_FILE, {})
     incident_drill = load_json(INCIDENT_DRILL_FILE, {})
     production_slo = load_json(PRODUCTION_SLO_FILE, {})
+    control_plane_monitor = load_json(CONTROL_PLANE_MONITOR_FILE, {})
     security_review_current, security_review_detail = receipt_binding_status(
         security_review,
         SECURITY_REVIEW_REQUIRED_SOURCES,
@@ -498,6 +505,11 @@ def build_audit() -> dict[str, Any]:
         production_slo,
         PRODUCTION_SLO_REQUIRED_SOURCES,
         max_age_hours=0.25,
+    )
+    control_plane_monitor_current, control_plane_monitor_detail = receipt_binding_status(
+        control_plane_monitor,
+        CONTROL_PLANE_MONITOR_REQUIRED_SOURCES,
+        max_age_hours=24.0,
     )
 
     canonical_runtime = runtime_summary(RUNTIME_FILE)
@@ -910,6 +922,11 @@ def build_audit() -> dict[str, Any]:
                 f"{rel(PRODUCTION_SLO_FILE)}: {production_slo_detail}",
             ),
             (
+                "durable_control_plane_monitors_pass",
+                control_plane_monitor.get("gate_pass") is True and control_plane_monitor_current,
+                f"{rel(CONTROL_PLANE_MONITOR_FILE)}: {control_plane_monitor_detail}",
+            ),
+            (
                 "independent_operational_review_pass",
                 production_slo.get("independent_review_pass") is True and production_slo_current,
                 f"{rel(PRODUCTION_SLO_FILE)}: {production_slo_detail}",
@@ -1033,6 +1050,16 @@ def build_audit() -> dict[str, Any]:
                 "paper_history_gate_pass": production_slo.get("paper_history_gate_pass") is True,
                 "production_history_gate_pass": production_slo.get("production_history_gate_pass") is True,
                 "independent_review_pass": production_slo.get("independent_review_pass") is True,
+            },
+            "control_plane_monitors": {
+                "receipt_current": control_plane_monitor_current,
+                "receipt_detail": control_plane_monitor_detail,
+                "status": control_plane_monitor.get("status"),
+                "gate_pass": control_plane_monitor.get("gate_pass") is True,
+                "task_count": len(control_plane_monitor.get("tasks") or []),
+                "passed_task_count": sum(
+                    1 for row in control_plane_monitor.get("tasks") or [] if row.get("passed") is True
+                ),
             },
             "boundary": "A passed review or paper-operations stage does not authorize capital. Limited-live and production stages are eligibility gates only; this audit always leaves execution_authorized=false.",
         },

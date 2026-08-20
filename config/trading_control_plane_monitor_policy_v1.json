@@ -1,0 +1,64 @@
+{
+  "schema": "trading_control_plane_monitor_policy_v1",
+  "principal": {
+    "logon_type": "Interactive",
+    "run_level": "Limited"
+  },
+  "task_settings": {
+    "hidden": true,
+    "multiple_instances": "IgnoreNew",
+    "restart_count": 999,
+    "restart_interval_seconds": 60,
+    "execution_time_limit_seconds": 0
+  },
+  "tasks": [
+    {
+      "id": "paper_observation",
+      "task_name": "Luma-Trading-PaperObservation-v1",
+      "script": "code/execution/paper_observation_runtime.py",
+      "arguments": [
+        "--loop",
+        "--interval-sec",
+        "300",
+        "--timeout-sec",
+        "180"
+      ],
+      "receipt": "out/execution/paper_observation_runtime_heartbeat.json",
+      "receipt_timestamp_field": "generated_utc",
+      "receipt_max_age_seconds": 900
+    },
+    {
+      "id": "claim_safety",
+      "task_name": "Luma-Trading-ClaimSafety-v1",
+      "script": "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
+      "arguments": [
+        "--interval-seconds",
+        "0.5"
+      ],
+      "receipt": "out/runtime/public_portal_claim_safety_watchdog.json",
+      "receipt_timestamp_field": "checked_utc",
+      "receipt_max_age_seconds": 60
+    },
+    {
+      "id": "production_slo",
+      "task_name": "Luma-Trading-ProductionSLO-v1",
+      "script": "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
+      "arguments": [
+        "--loop",
+        "--interval-seconds",
+        "300"
+      ],
+      "receipt": "out/ops/trading_production_slo_latest.json",
+      "receipt_timestamp_field": "generated_utc",
+      "receipt_max_age_seconds": 900
+    }
+  ],
+  "forbidden_command_markers": [
+    "live_executor.py",
+    "approval_autofire_daemon.py",
+    "RUN_LIVE_COMPOUNDING_STACK",
+    "--allow-live-orders",
+    "--live-orders"
+  ],
+  "claim_boundary": "These tasks supervise observation-only paper reachability, claim-surface safety, and control-plane SLO evidence. They do not place orders, authorize execution, prove alpha or profitability, or establish production readiness."
+}

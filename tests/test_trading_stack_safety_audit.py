@@ -68,6 +68,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "security_review": root / "out" / "ops" / "trading_security_review_latest.json",
         "incident_drill": root / "out" / "ops" / "trading_incident_drill_latest.json",
         "production_slo": root / "out" / "ops" / "trading_production_slo_latest.json",
+        "control_plane_monitor": root / "out" / "ops" / "trading_control_plane_monitor_verification_latest.json",
         "code": root / "code",
     }
     monkeypatch.setattr(module, "ROOT", root)
@@ -107,6 +108,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "SECURITY_REVIEW_FILE", paths["security_review"])
     monkeypatch.setattr(module, "INCIDENT_DRILL_FILE", paths["incident_drill"])
     monkeypatch.setattr(module, "PRODUCTION_SLO_FILE", paths["production_slo"])
+    monkeypatch.setattr(module, "CONTROL_PLANE_MONITOR_FILE", paths["control_plane_monitor"])
     return paths
 
 
@@ -385,6 +387,7 @@ def test_clean_paper_fixture_is_bounded_and_never_authorizes_execution(monkeypat
     assert stages["ECONOMIC_PROMOTION"]["passed"] is False
     assert stages["LIMITED_LIVE_ELIGIBILITY"]["passed"] is False
     assert stages["INSTITUTIONAL_PRODUCTION"]["passed"] is False
+    assert "durable_control_plane_monitors_pass" in stages["INSTITUTIONAL_PRODUCTION"]["blockers"]
     assert "human operator" in audit["promotion_rule"]
 
 
