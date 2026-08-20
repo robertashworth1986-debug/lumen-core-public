@@ -127,3 +127,20 @@ def test_stale_status_cannot_be_reused_as_current_cycle_evidence(tmp_path):
     assert heartbeat["status"] == "BLOCKED"
     assert "status_not_generated_in_current_cycle" in heartbeat["blockers"]
     assert heartbeat["execution_authorized"] is False
+
+
+def test_scheduled_launch_can_exit_cleanly_when_lock_owner_is_active(tmp_path, monkeypatch):
+    module = load_module()
+    lock = tmp_path / "paper_observation.lock"
+    write_json(lock, {"pid": 42})
+    monkeypatch.setattr(module, "LOCK_FILE", lock)
+    monkeypatch.setattr(module, "process_is_running", lambda pid: pid == 42)
+
+    assert module.acquire_lock(exit_if_active=True) is False
+
+    try:
+        module.acquire_lock()
+    except RuntimeError as exc:
+        assert "already active" in str(exc)
+    else:
+        raise AssertionError("active paper-observation owner was not rejected")

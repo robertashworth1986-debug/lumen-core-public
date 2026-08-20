@@ -30,7 +30,8 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
             "id": "paper_observation",
             "task_name": "paper-task",
             "script": "code/paper.py",
-            "arguments": ["--loop", "--interval-sec", "300", "--timeout-sec", "180"],
+            "arguments": ["--loop", "--interval-sec", "300", "--timeout-sec", "180", "--exit-if-active"],
+            "process_arguments": ["--loop", "--interval-sec", "300", "--timeout-sec", "180"],
             "receipt": "out/paper.json",
             "receipt_timestamp_field": "generated_utc",
             "receipt_max_age_seconds": 900,
@@ -39,7 +40,8 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
             "id": "claim_safety",
             "task_name": "claim-task",
             "script": "code/claim.py",
-            "arguments": ["--interval-seconds", "0.5"],
+            "arguments": ["--interval-seconds", "0.5", "--exit-if-active"],
+            "process_arguments": ["--interval-seconds", "0.5"],
             "receipt": "out/claim.json",
             "receipt_timestamp_field": "checked_utc",
             "receipt_max_age_seconds": 60,
@@ -48,7 +50,8 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
             "id": "production_slo",
             "task_name": "slo-task",
             "script": "code/slo.py",
-            "arguments": ["--loop", "--interval-seconds", "300"],
+            "arguments": ["--loop", "--interval-seconds", "300", "--exit-if-active"],
+            "process_arguments": ["--loop", "--interval-seconds", "300"],
             "receipt": "out/slo.json",
             "receipt_timestamp_field": "generated_utc",
             "receipt_max_age_seconds": 900,
@@ -56,7 +59,15 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
     ]
     policy = {
         "tasks": task_specs,
-        "task_settings": {"hidden": True, "multiple_instances": "IgnoreNew", "restart_count": 3},
+        "task_settings": {
+            "hidden": True,
+            "multiple_instances": "IgnoreNew",
+            "restart_count": 3,
+            "restart_interval_seconds": 60,
+            "execution_time_limit_seconds": 0,
+            "recovery_interval_seconds": 300,
+            "recovery_duration_days": 3650,
+        },
         "forbidden_command_markers": ["live_executor.py", "--live-orders"],
         "claim_boundary": "fixture",
     }
@@ -113,10 +124,20 @@ def healthy_task_rows(module, root: Path, specs: list[dict]) -> list[dict]:
             "working_directory": str(root),
             "run_level": "Limited",
             "logon_type": "Interactive",
-            "trigger_type": "MSFT_TaskLogonTrigger",
+            "triggers": [
+                {"type": "MSFT_TaskLogonTrigger", "repetition_interval_seconds": 0},
+                {
+                    "type": "MSFT_TaskTimeTrigger",
+                    "repetition_interval_seconds": 300,
+                    "repetition_duration_seconds": 3650 * 86400,
+                },
+            ],
             "hidden": True,
             "multiple_instances": "IgnoreNew",
             "restart_count": 999,
+            "restart_interval_seconds": 60,
+            "execution_time_limit_seconds": 0,
+            "start_when_available": True,
         }
         for spec in specs
     ]
@@ -127,7 +148,7 @@ def healthy_process_rows(root: Path, specs: list[dict]) -> list[dict]:
         {
             "process_id": index + 100,
             "command_line": f'python.exe "{root / spec["script"]}" '
-            + " ".join(f'"{value}"' for value in spec["arguments"]),
+            + " ".join(f'"{value}"' for value in spec["process_arguments"]),
         }
         for index, spec in enumerate(specs)
     ]

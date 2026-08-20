@@ -113,6 +113,8 @@ def test_singleton_lock_reclaims_stale_owner_and_rejects_live_owner(tmp_path, mo
     assert payload["pid"] > 0
     lock.write_text(json.dumps({"pid": 42}), encoding="utf-8")
 
+    assert watchdog.acquire_lock(lock, exit_if_active=True) is False
+
     try:
         watchdog.acquire_lock(lock)
     except RuntimeError as exc:

@@ -9,7 +9,9 @@
     "multiple_instances": "IgnoreNew",
     "restart_count": 999,
     "restart_interval_seconds": 60,
-    "execution_time_limit_seconds": 0
+    "execution_time_limit_seconds": 0,
+    "recovery_interval_seconds": 300,
+    "recovery_duration_days": 3650
   },
   "tasks": [
     {
@@ -17,6 +19,14 @@
       "task_name": "Luma-Trading-PaperObservation-v1",
       "script": "code/execution/paper_observation_runtime.py",
       "arguments": [
+        "--loop",
+        "--interval-sec",
+        "300",
+        "--timeout-sec",
+        "180",
+        "--exit-if-active"
+      ],
+      "process_arguments": [
         "--loop",
         "--interval-sec",
         "300",
@@ -33,6 +43,11 @@
       "script": "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
       "arguments": [
         "--interval-seconds",
+        "0.5",
+        "--exit-if-active"
+      ],
+      "process_arguments": [
+        "--interval-seconds",
         "0.5"
       ],
       "receipt": "out/runtime/public_portal_claim_safety_watchdog.json",
@@ -44,6 +59,12 @@
       "task_name": "Luma-Trading-ProductionSLO-v1",
       "script": "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
       "arguments": [
+        "--loop",
+        "--interval-seconds",
+        "300",
+        "--exit-if-active"
+      ],
+      "process_arguments": [
         "--loop",
         "--interval-seconds",
         "300"

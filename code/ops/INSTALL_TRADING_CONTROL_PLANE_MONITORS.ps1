@@ -102,10 +102,15 @@ foreach ($Plan in $TaskPlans) {
         -Execute $Plan.execute `
         -Argument $Plan.arguments `
         -WorkingDirectory $Plan.working_directory
-    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $PrincipalId
+    $LogonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $PrincipalId
+    $RecoveryTrigger = New-ScheduledTaskTrigger `
+        -Once `
+        -At (Get-Date).AddSeconds(20) `
+        -RepetitionInterval (New-TimeSpan -Seconds ([int]$Policy.task_settings.recovery_interval_seconds)) `
+        -RepetitionDuration (New-TimeSpan -Days ([int]$Policy.task_settings.recovery_duration_days))
     $Task = New-ScheduledTask `
         -Action $Action `
-        -Trigger $Trigger `
+        -Trigger @($LogonTrigger, $RecoveryTrigger) `
         -Settings $Settings `
         -Principal $Principal `
         -Description 'LumenCore fail-closed trading control-plane monitor; no order authority.'
@@ -116,13 +121,26 @@ $Registered = @()
 foreach ($Plan in $TaskPlans) {
     $Task = Get-ScheduledTask -TaskName $Plan.task_name -ErrorAction Stop
     $Action = @($Task.Actions)[0]
+    $Triggers = @($Task.Triggers)
+    $HasLogonTrigger = @($Triggers | Where-Object {
+        $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger'
+    }).Count -eq 1
+    $HasRecoveryTrigger = @($Triggers | Where-Object {
+        $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' -and
+        [int][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Interval).TotalSeconds -eq
+            [int]$Policy.task_settings.recovery_interval_seconds -and
+        [long][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Duration).TotalSeconds -eq
+            ([long]$Policy.task_settings.recovery_duration_days * 86400)
+    }).Count -eq 1
     $TaskPassed = (
         [string]$Action.Execute -eq [string]$Plan.execute -and
         [string]$Action.Arguments -eq [string]$Plan.arguments -and
         [string]$Action.WorkingDirectory -eq [string]$Plan.working_directory -and
         [string]$Task.Principal.RunLevel -eq 'Limited' -and
         [string]$Task.Settings.MultipleInstances -eq 'IgnoreNew' -and
-        [bool]$Task.Settings.Hidden
+        [bool]$Task.Settings.Hidden -and
+        $HasLogonTrigger -and
+        $HasRecoveryTrigger
     )
     if (-not $TaskPassed) {
         throw "Registered task failed exact-action or least-privilege verification: $($Plan.task_name)"
@@ -133,6 +151,7 @@ foreach ($Plan in $TaskPlans) {
         enabled = [bool]$Task.Settings.Enabled
         exact_action_verified = $true
         least_privilege_verified = $true
+        dual_trigger_recovery_verified = $true
     }
 }
 

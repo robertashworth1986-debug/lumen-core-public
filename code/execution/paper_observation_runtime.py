@@ -199,30 +199,59 @@ def run_cycle(timeout_sec: float = 180.0) -> dict[str, Any]:
     return heartbeat
 
 
-def acquire_lock() -> None:
+def process_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        return ctypes.get_last_error() == 5
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def acquire_lock(*, exit_if_active: bool = False) -> bool:
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     if LOCK_FILE.exists():
         try:
             payload = load_object(LOCK_FILE)
             pid = int(payload.get("pid") or 0)
-            if pid > 0 and pid != os.getpid():
-                os.kill(pid, 0)
+            if pid > 0 and pid != os.getpid() and process_is_running(pid):
+                if exit_if_active:
+                    return False
                 raise RuntimeError(f"paper observation runtime already active as PID {pid}")
-        except ProcessLookupError:
-            pass
-        except PermissionError as exc:
-            raise RuntimeError("paper observation lock owner cannot be verified") from exc
         except (ValueError, json.JSONDecodeError):
             pass
-    write_json(
-        LOCK_FILE,
-        {
-            "pid": os.getpid(),
-            "created_utc": iso_utc(now_utc()),
-            "mode": "OBSERVATION_ONLY_NO_ORDERS",
-        },
-    )
+        LOCK_FILE.unlink(missing_ok=True)
+    descriptor = os.open(str(LOCK_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    try:
+        payload = json.dumps(
+            {
+                "pid": os.getpid(),
+                "created_utc": iso_utc(now_utc()),
+                "mode": "OBSERVATION_ONLY_NO_ORDERS",
+            }
+        ).encode("ascii")
+        os.write(descriptor, payload)
+    finally:
+        os.close(descriptor)
     atexit.register(lambda: LOCK_FILE.unlink(missing_ok=True))
+    return True
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -230,12 +259,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--interval-sec", type=float, default=300.0)
     parser.add_argument("--timeout-sec", type=float, default=180.0)
+    parser.add_argument("--exit-if-active", action="store_true")
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
-    acquire_lock()
+    if not acquire_lock(exit_if_active=args.exit_if_active):
+        print(json.dumps({"status": "ALREADY_ACTIVE", "execution_authorized": False}))
+        return 0
     while True:
         heartbeat = run_cycle(timeout_sec=args.timeout_sec)
         print(json.dumps(heartbeat, indent=2))

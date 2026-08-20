@@ -236,3 +236,20 @@ def test_summary_requires_full_window_and_zero_unsafe_observations():
     summary = module.summarize(rows, {"chain_valid": True}, policy)
     assert summary["paper_history_gate_pass"] is False
     assert summary["production_history_gate_pass"] is False
+
+
+def test_scheduled_launch_can_exit_cleanly_when_collector_owner_is_active(tmp_path, monkeypatch):
+    module = load_module()
+    lock = tmp_path / "collector.lock"
+    write_json(lock, {"pid": 42})
+    monkeypatch.setattr(module, "LOCK_FILE", lock)
+    monkeypatch.setattr(module, "process_is_running", lambda pid: pid == 42)
+
+    assert module.acquire_lock(exit_if_active=True) is False
+
+    try:
+        module.acquire_lock()
+    except RuntimeError as exc:
+        assert "already active" in str(exc)
+    else:
+        raise AssertionError("active SLO collector owner was not rejected")

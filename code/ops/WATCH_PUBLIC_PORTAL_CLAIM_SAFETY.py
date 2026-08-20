@@ -103,6 +103,20 @@ def write_status(path: Path, payload: dict[str, object]) -> None:
 def process_is_running(pid: int) -> bool:
     if pid <= 0:
         return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        return ctypes.get_last_error() == 5
     try:
         os.kill(pid, 0)
         return True
@@ -110,10 +124,6 @@ def process_is_running(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except SystemError:
-        return True
-    except OSError:
-        return False
 
 
 def legacy_writer_status() -> dict[str, object]:
@@ -144,12 +154,14 @@ def legacy_writer_status() -> dict[str, object]:
     }
 
 
-def acquire_lock(path: Path = LOCK_PATH) -> None:
+def acquire_lock(path: Path = LOCK_PATH, *, exit_if_active: bool = False) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         existing = load_object(path)
         owner_pid = int(existing.get("pid") or 0)
         if process_is_running(owner_pid):
+            if exit_if_active:
+                return False
             raise RuntimeError(f"claim-safety watchdog already active as PID {owner_pid}")
         path.unlink(missing_ok=True)
     descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -159,6 +171,7 @@ def acquire_lock(path: Path = LOCK_PATH) -> None:
     finally:
         os.close(descriptor)
     atexit.register(lambda: path.unlink(missing_ok=True))
+    return True
 
 
 def repair_if_needed(status_path: Path) -> bool:
@@ -244,12 +257,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interval-seconds", type=float, default=2.0)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--status-path", type=Path, default=DEFAULT_STATUS_PATH)
+    parser.add_argument("--exit-if-active", action="store_true")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    acquire_lock()
+    if not acquire_lock(exit_if_active=args.exit_if_active):
+        print(json.dumps({"status": "ALREADY_ACTIVE", "execution_authorized": False}))
+        return 0
     while True:
         repair_if_needed(args.status_path)
         if args.once:

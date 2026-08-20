@@ -107,7 +107,21 @@ $rows = foreach ($name in $names) {{
     continue
   }}
   $action = @($task.Actions)[0]
-  $trigger = @($task.Triggers)[0]
+  $triggers = @($task.Triggers | ForEach-Object {{
+    [pscustomobject]@{{
+      type = [string]$_.CimClass.CimClassName
+      repetition_interval_seconds = if ([string]::IsNullOrWhiteSpace([string]$_.Repetition.Interval)) {{
+        0
+      }} else {{
+        [int][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Interval).TotalSeconds
+      }}
+      repetition_duration_seconds = if ([string]::IsNullOrWhiteSpace([string]$_.Repetition.Duration)) {{
+        0
+      }} else {{
+        [long][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Duration).TotalSeconds
+      }}
+    }}
+  }})
   [pscustomobject]@{{
     task_name = $name
     registered = $true
@@ -122,8 +136,10 @@ $rows = foreach ($name in $names) {{
     hidden = [bool]$task.Settings.Hidden
     multiple_instances = [string]$task.Settings.MultipleInstances
     restart_count = [int]$task.Settings.RestartCount
-    restart_interval = [string]$task.Settings.RestartInterval
-    trigger_type = [string]$trigger.CimClass.CimClassName
+    restart_interval_seconds = [int][System.Xml.XmlConvert]::ToTimeSpan([string]$task.Settings.RestartInterval).TotalSeconds
+    execution_time_limit_seconds = [long][System.Xml.XmlConvert]::ToTimeSpan([string]$task.Settings.ExecutionTimeLimit).TotalSeconds
+    start_when_available = [bool]$task.Settings.StartWhenAvailable
+    triggers = $triggers
   }}
 }}
 @($rows) | ConvertTo-Json -Depth 8 -Compress
@@ -188,7 +204,12 @@ def verify(
         task_name = str(spec.get("task_name") or "")
         script = ROOT / str(spec.get("script") or "")
         expected_arguments = quoted_arguments(script, [str(value) for value in spec.get("arguments") or []])
+        process_arguments = [str(value) for value in spec.get("process_arguments") or spec.get("arguments") or []]
         actual = actual_tasks.get(task_name, {"registered": False})
+        triggers = list(actual.get("triggers") or [])
+        trigger_types = [str(row.get("type") or "").lower() for row in triggers]
+        recovery_intervals = [int(row.get("repetition_interval_seconds") or 0) for row in triggers]
+        recovery_durations = [int(row.get("repetition_duration_seconds") or 0) for row in triggers]
         command_text = f"{actual.get('execute') or ''} {actual.get('arguments') or ''}".lower()
         task_checks = {
             "registered": actual.get("registered") is True,
@@ -199,10 +220,21 @@ def verify(
             "working_directory": Path(str(actual.get("working_directory") or "")).resolve() == ROOT,
             "least_privilege": str(actual.get("run_level") or "").lower() == "limited",
             "interactive_logon": "interactive" in str(actual.get("logon_type") or "").lower(),
-            "logon_trigger": "logontrigger" in str(actual.get("trigger_type") or "").lower(),
+            "logon_trigger": sum("logontrigger" in value for value in trigger_types) == 1,
+            "periodic_recovery_trigger": (
+                sum("timetrigger" in value for value in trigger_types) == 1
+                and int(settings.get("recovery_interval_seconds") or 0) in recovery_intervals
+                and int(settings.get("recovery_duration_days") or 0) * 86400 in recovery_durations
+            ),
             "hidden": actual.get("hidden") is bool(settings.get("hidden")),
             "singleton_task_policy": str(actual.get("multiple_instances") or "") == str(settings.get("multiple_instances") or ""),
             "restart_policy": int(actual.get("restart_count") or 0) >= int(settings.get("restart_count") or 0),
+            "restart_interval": int(actual.get("restart_interval_seconds") or 0)
+            == int(settings.get("restart_interval_seconds") or 0),
+            "unlimited_execution_time": actual.get("execution_time_limit_seconds") is not None
+            and int(actual.get("execution_time_limit_seconds"))
+            == int(settings.get("execution_time_limit_seconds") or 0),
+            "start_when_available": actual.get("start_when_available") is True,
             "forbidden_markers_absent": not any(marker in command_text for marker in forbidden),
         }
         matching_processes = [
@@ -212,7 +244,7 @@ def verify(
             and all(
                 f'"{argument}"'.lower() in str(row.get("command_line") or "").lower()
                 or f" {argument.lower()}" in str(row.get("command_line") or "").lower()
-                for argument in spec.get("arguments") or []
+                for argument in process_arguments
             )
         ]
         receipt_path = ROOT / str(spec.get("receipt") or "")
