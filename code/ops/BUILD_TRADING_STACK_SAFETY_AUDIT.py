@@ -69,6 +69,7 @@ PROSPECTIVE_ALPHA_RECEIPT_FILE = OUT_OPS / "trading_prospective_after_cost_alpha
 SECURITY_REVIEW_FILE = OUT_OPS / "trading_security_review_latest.json"
 INCIDENT_DRILL_FILE = OUT_OPS / "trading_incident_drill_latest.json"
 PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
+PRODUCTION_SLO_EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 CONTROL_PLANE_MONITOR_FILE = OUT_OPS / "trading_control_plane_monitor_verification_latest.json"
 OPERATIONAL_REVIEW_KIT_FILE = OUT_OPS / "trading_operational_review_kit_latest.json"
 
@@ -90,6 +91,7 @@ INCIDENT_DRILL_REQUIRED_SOURCES = (
 PRODUCTION_SLO_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "COLLECT_TRADING_PRODUCTION_SLO.py",
     ROOT / "config" / "trading_production_slo_policy_v1.json",
+    PRODUCTION_SLO_EPOCH_FILE,
 )
 CONTROL_PLANE_MONITOR_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
@@ -100,6 +102,7 @@ OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     ROOT / "config" / "trading_operational_review_policy_v1.json",
+    PRODUCTION_SLO_EPOCH_FILE,
 )
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"

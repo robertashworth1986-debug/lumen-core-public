@@ -278,6 +278,13 @@ def test_receipt_binding_requires_fresh_matching_source_hashes(monkeypatch, tmp_
     assert "source hash mismatch" in detail
 
 
+def test_epoch_registry_is_required_by_slo_and_review_receipts():
+    module = load_module()
+
+    assert module.PRODUCTION_SLO_EPOCH_FILE in module.PRODUCTION_SLO_REQUIRED_SOURCES
+    assert module.PRODUCTION_SLO_EPOCH_FILE in module.OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES
+
+
 def seed_current_reconciliation(module, paths: dict[str, Path], paper_rows: list[dict], real_rows: list[dict]) -> None:
     write_jsonl(paths["paper_ledger"], paper_rows)
     write_jsonl(paths["real_ledger"], real_rows)
