@@ -27,6 +27,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
         "policy": root / "config" / "policy.json",
         "runtime": root / "config" / "runtime.json",
         "paper": root / "out" / "paper.json",
+        "paper_state": root / "out" / "paper_state.json",
         "watchdog": root / "out" / "watchdog.json",
         "queue": root / "out" / "queue.json",
         "security": root / "out" / "security.json",
@@ -79,6 +80,16 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
         "child_args": ["--no-orders"],
         "execution_authorized": False,
     })
+    write_json(paths["paper_state"], {
+        "generated_utc": reference.isoformat(),
+        "symbols_source": "paper_runtime.symbols+requested_intersect_alpaca_active_assets",
+        "symbol_universe_gate_pass": True,
+        "symbol_universe_rejected_count": 1,
+        "symbol_universe_rejected_sha256": "a" * 64,
+        "provider_symbol_count": 100,
+        "provider_symbols_sha256": "b" * 64,
+        "symbol_count": 3,
+    })
     write_json(paths["watchdog"], {
         "checked_utc": reference.isoformat(),
         "claim_safe": True,
@@ -116,6 +127,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
     monkeypatch.setattr(module, "POLICY_FILE", paths["policy"])
     monkeypatch.setattr(module, "RUNTIME_FILE", paths["runtime"])
     monkeypatch.setattr(module, "PAPER_OBSERVATION_FILE", paths["paper"])
+    monkeypatch.setattr(module, "PAPER_STATE_FILE", paths["paper_state"])
     monkeypatch.setattr(module, "CLAIM_WATCHDOG_FILE", paths["watchdog"])
     monkeypatch.setattr(module, "QUEUE_FILE", paths["queue"])
     monkeypatch.setattr(module, "SECURITY_REVIEW_FILE", paths["security"])
@@ -132,6 +144,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
         (
             paths["runtime"],
             paths["paper"],
+            paths["paper_state"],
             paths["watchdog"],
             paths["queue"],
             paths["security"],
@@ -157,7 +170,7 @@ def test_collect_appends_hash_bound_healthy_sample_but_keeps_production_closed(m
     assert result["execution_authorized"] is False
     assert result["metrics"]["sample_count"] == 1
     assert rows[0]["healthy"] is True
-    assert len(rows[0]["source_receipt_sha256"]) == 7
+    assert len(rows[0]["source_receipt_sha256"]) == 8
     assert verification["chain_valid"] is True
 
 
@@ -173,6 +186,25 @@ def test_collect_is_idempotent_within_same_bucket(monkeypatch, tmp_path):
     assert first["sample_appended"] is True
     assert second["sample_appended"] is False
     assert len(rows) == 1
+    assert verification["chain_valid"] is True
+
+
+def test_collect_marks_unverified_symbol_universe_unhealthy(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 19, 23, 45, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    paper_state = json.loads(paths["paper_state"].read_text(encoding="utf-8"))
+    paper_state["symbol_universe_gate_pass"] = False
+    paper_state["provider_symbol_count"] = 0
+    write_json(paths["paper_state"], paper_state)
+
+    result = module.collect(reference)
+    rows, verification = module.read_history(paths["history"])
+
+    checks = {row["id"]: row for row in rows[0]["checks"]}
+    assert result["metrics"]["healthy_sample_count"] == 0
+    assert rows[0]["healthy"] is False
+    assert checks["provider_backed_symbol_universe_current"]["passed"] is False
     assert verification["chain_valid"] is True
 
 

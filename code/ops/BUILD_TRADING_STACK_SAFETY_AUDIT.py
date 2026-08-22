@@ -42,6 +42,7 @@ REAL_PAPER_LEDGER_FILE = ROOT / "out" / "paper_trade_real_api_ledger.jsonl"
 PAPER_CANONICAL_LEDGER_FILE = OUT_EXEC / "paper_trade_ledger_canonical.jsonl"
 REAL_PAPER_CANONICAL_LEDGER_FILE = OUT_EXEC / "paper_trade_real_api_ledger_canonical.jsonl"
 PAPER_RECONCILIATION_FILE = OUT_EXEC / "paper_ledger_reconciliation.json"
+PAPER_STATE_FILE = ROOT / "out" / "paper_trade_state.json"
 STATE_WRITER_SCAN_ROOTS = [
     ROOT / "code",
     ROOT / "code" / "execution",
@@ -462,6 +463,11 @@ def add_blocker(blockers: list[str], condition: bool, message: str) -> None:
         blockers.append(message)
 
 
+def is_sha256(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return len(text) == 64 and all(character in "0123456789abcdef" for character in text)
+
+
 def readiness_stage(stage_id: str, requirements: list[tuple[str, bool, str]]) -> dict[str, Any]:
     rows = [
         {"id": requirement_id, "passed": bool(passed), "evidence": evidence}
@@ -484,6 +490,7 @@ def build_audit() -> dict[str, Any]:
     queue = load_json(QUEUE_FILE, {})
     queue_archive = verify_archive(QUEUE_ARCHIVE_FILE)
     paper_observation = load_json(PAPER_OBSERVATION_HEARTBEAT, {})
+    paper_state = load_json(PAPER_STATE_FILE, {})
     claim_watchdog = load_json(CLAIM_WATCHDOG_FILE, {})
     code_risk = load_json(CODE_RISK_AUDIT_FILE, {})
     frequency_review = load_json(FREQUENCY_REVIEW_FILE, {})
@@ -546,6 +553,7 @@ def build_audit() -> dict[str, Any]:
     paper_observation_age_min = age_minutes(
         paper_observation.get("generated_utc") or paper_observation.get("timestamp_utc")
     )
+    paper_state_age_min = age_minutes(paper_state.get("generated_utc"))
     claim_watchdog_age_min = age_minutes(claim_watchdog.get("checked_utc"))
     growth_guard = growth.get("guard") if isinstance(growth.get("guard"), dict) else {}
     growth_summary = growth.get("summary") if isinstance(growth.get("summary"), dict) else {}
@@ -641,10 +649,25 @@ def build_audit() -> dict[str, Any]:
         and paper_observation_age_min is not None
         and paper_observation_age_min <= 20.0
     )
+    symbol_universe_ready = bool(
+        paper_state_age_min is not None
+        and paper_state_age_min <= 20.0
+        and paper_state.get("symbol_universe_gate_pass") is True
+        and int(safe_float(paper_state.get("provider_symbol_count"), 0.0)) > 0
+        and int(safe_float(paper_state.get("symbol_count"), 0.0)) > 0
+        and "alpaca_active_assets" in str(paper_state.get("symbols_source") or "")
+        and is_sha256(paper_state.get("provider_symbols_sha256"))
+        and is_sha256(paper_state.get("symbol_universe_rejected_sha256"))
+    )
     add_blocker(
         operational_readiness_blockers,
         not paper_observation_ready,
         f"paper observation heartbeat stale, blocked, or missing: {paper_observation_age_min}",
+    )
+    add_blocker(
+        operational_readiness_blockers,
+        not symbol_universe_ready,
+        f"provider-backed symbol universe stale, blocked, or missing: {paper_state_age_min}",
     )
     for ledger_key, ledger in (
         ("paper_ledger", paper_ledger),
@@ -697,6 +720,11 @@ def build_audit() -> dict[str, Any]:
         warnings.append(f"legacy live service remains offline under paper authority: {blocker}")
     if int(growth_summary.get("actionable_candidates") or 0) <= 0:
         warnings.append("no actionable candidates in latest growth controller run; this is a research result, not a safety failure")
+    if int(safe_float(paper_state.get("symbol_universe_rejected_count"), 0.0)) > 0:
+        warnings.append(
+            "configured symbols rejected by the current Alpaca inventory gate: "
+            f"{int(safe_float(paper_state.get('symbol_universe_rejected_count'), 0.0))}"
+        )
     if real_paper_ledger["external_target"]:
         warnings.append("real-API paper ledger is an external symlink; custody depends on the external target")
     if (
@@ -841,6 +869,11 @@ def build_audit() -> dict[str, Any]:
                 "paper_observation_heartbeat_fresh",
                 paper_observation_ready,
                 rel(PAPER_OBSERVATION_HEARTBEAT),
+            ),
+            (
+                "provider_backed_symbol_universe_current",
+                symbol_universe_ready,
+                f"{rel(PAPER_STATE_FILE)} age_min={paper_state_age_min}",
             ),
             (
                 "operator_queue_lifecycle_reconciled",
@@ -988,6 +1021,19 @@ def build_audit() -> dict[str, Any]:
             "paper_observation_heartbeat_age_min": paper_observation_age_min,
             "paper_observation_status": paper_observation.get("status"),
             "paper_observation_ready": paper_observation_ready,
+            "paper_state_age_min": paper_state_age_min,
+            "symbol_universe_ready": symbol_universe_ready,
+            "symbol_universe_source": paper_state.get("symbols_source"),
+            "symbol_universe_requested_count": int(
+                safe_float(paper_state.get("symbol_universe_requested_count"), 0.0)
+            ),
+            "symbol_universe_accepted_count": int(safe_float(paper_state.get("symbol_count"), 0.0)),
+            "symbol_universe_rejected_count": int(
+                safe_float(paper_state.get("symbol_universe_rejected_count"), 0.0)
+            ),
+            "provider_symbol_count": int(safe_float(paper_state.get("provider_symbol_count"), 0.0)),
+            "provider_symbols_sha256": paper_state.get("provider_symbols_sha256"),
+            "symbol_universe_rejected_sha256": paper_state.get("symbol_universe_rejected_sha256"),
             "claim_watchdog_age_min": claim_watchdog_age_min,
             "claim_watchdog_ready": claim_watchdog_ready,
             "claim_watchdog_temporary_guard": claim_watchdog.get("temporary_guard") is True,

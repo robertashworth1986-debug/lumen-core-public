@@ -54,6 +54,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
         "queue": out_execution / "live_operator_approval_queue.json",
         "queue_archive": out_execution / "live_operator_approval_queue_archive.jsonl",
         "paper_observation": out_execution / "paper_observation_runtime_heartbeat.json",
+        "paper_state": root / "out" / "paper_trade_state.json",
         "claim_watchdog": root / "out" / "runtime" / "public_portal_claim_safety_watchdog.json",
         "code_risk": root / "out" / "ops" / "trading_code_risk_audit_latest.json",
         "frequency_review": root / "out" / "ops" / "frequency_cluster_reviewer_decision_latest.json",
@@ -95,6 +96,7 @@ def configure_fixture(monkeypatch, module, tmp_path: Path) -> dict[str, Path]:
     monkeypatch.setattr(module, "QUEUE_FILE", paths["queue"])
     monkeypatch.setattr(module, "QUEUE_ARCHIVE_FILE", paths["queue_archive"])
     monkeypatch.setattr(module, "PAPER_OBSERVATION_HEARTBEAT", paths["paper_observation"])
+    monkeypatch.setattr(module, "PAPER_STATE_FILE", paths["paper_state"])
     monkeypatch.setattr(module, "CLAIM_WATCHDOG_FILE", paths["claim_watchdog"])
     monkeypatch.setattr(module, "CODE_RISK_AUDIT_FILE", paths["code_risk"])
     monkeypatch.setattr(module, "FREQUENCY_REVIEW_FILE", paths["frequency_review"])
@@ -156,6 +158,20 @@ def seed_safe_runtime_inputs(paths: dict[str, Path]) -> None:
             "child_args": ["--no-orders"],
             "order_submission_authorized": False,
             "execution_authorized": False,
+        },
+    )
+    write_json(
+        paths["paper_state"],
+        {
+            "generated_utc": now,
+            "symbols_source": "paper_runtime.symbols+requested_intersect_alpaca_active_assets",
+            "symbol_universe_gate_pass": True,
+            "symbol_universe_requested_count": 4,
+            "symbol_universe_rejected_count": 1,
+            "symbol_universe_rejected_sha256": "a" * 64,
+            "provider_symbol_count": 100,
+            "provider_symbols_sha256": "b" * 64,
+            "symbol_count": 3,
         },
     )
     write_json(
@@ -527,6 +543,34 @@ def test_stale_paper_observation_heartbeat_blocks_paper_operations(monkeypatch, 
 
     assert audit["operational_posture"] == "OFFLINE_SAFE"
     assert "paper_observation_heartbeat_fresh" in stages["PAPER_OPERATIONS"]["blockers"]
+
+
+def test_unverified_provider_universe_blocks_paper_operations(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    seed_state_writer(paths["code"] / "canonical_writer.py")
+    paper_state = json.loads(paths["paper_state"].read_text(encoding="utf-8"))
+    paper_state["symbol_universe_gate_pass"] = False
+    paper_state["provider_symbol_count"] = 0
+    paper_state["symbol_count"] = 0
+    write_json(paths["paper_state"], paper_state)
+    fill = {
+        "timestamp": "2026-07-19T12:00:00+00:00",
+        "event_type": "alpaca_fill",
+        "mode": "ALPACA_PAPER",
+        "source": "alpaca_api",
+        "fill_id": "fill-1",
+    }
+    seed_current_reconciliation(module, paths, [fill], [fill])
+
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+
+    assert audit["posture"] == "BLOCK_LIVE"
+    assert audit["operational_posture"] == "OFFLINE_SAFE"
+    assert audit["evidence"]["symbol_universe_ready"] is False
+    assert "provider_backed_symbol_universe_current" in stages["PAPER_OPERATIONS"]["blockers"]
     assert audit["execution_authorized"] is False
 
 

@@ -7,6 +7,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
@@ -16,6 +17,11 @@ if str(CODE) not in sys.path:
     sys.path.insert(0, str(CODE))
 
 from execution.adaptive_regime_router import route_equity_signal
+from execution.symbol_universe_guard import (
+    alpaca_tradable_equity_symbols,
+    normalize_symbols,
+    reconcile_requested_symbols,
+)
 CONFIG = ROOT / "config"
 OUT = ROOT / "out"
 EXEC_OUT = OUT / "execution"
@@ -31,6 +37,9 @@ STATUS_FILE = EXEC_OUT / "alpaca_paper_status.json"
 ADAPTIVE_UNIVERSE_FILE = OUT / "adaptive_universe.json"
 INSTITUTIONAL_DAILY_REPORT_SCRIPT = ROOT / "code" / "institutional_daily_report.py"
 INVESTOR_EVIDENCE_PACK_SCRIPT = ROOT / "code" / "build_investor_evidence_pack.py"
+
+ALPACA_PAPER_TRADING_BASE_URL = "https://paper-api.alpaca.markets"
+ALPACA_DATA_BASE_URL = "https://data.alpaca.markets"
 
 
 def now_utc() -> str:
@@ -65,6 +74,30 @@ def _pick_first(*values):
         if text:
             return text
     return ""
+
+
+def _validated_alpaca_base_url(raw: str | None, *, expected_url: str, label: str) -> str:
+    candidate = str(raw or "").strip().rstrip("/") or expected_url
+    parsed = urlparse(candidate)
+    expected = urlparse(expected_url)
+    has_extra_components = bool(
+        parsed.username
+        or parsed.password
+        or parsed.port
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    )
+    if (
+        parsed.scheme.lower() != "https"
+        or (parsed.hostname or "").lower() != (expected.hostname or "").lower()
+        or has_extra_components
+    ):
+        raise ValueError(
+            f"{label} must be exactly {expected_url}; refusing a non-canonical endpoint"
+        )
+    return expected_url
 
 
 def load_api_keys() -> dict:
@@ -121,8 +154,16 @@ class AlpacaPaperClient:
     ):
         self.api_key = api_key or ""
         self.api_secret = api_secret or ""
-        self.trading_base = str(trading_base).strip().rstrip("/") or "https://paper-api.alpaca.markets"
-        self.data_base = str(data_base).strip().rstrip("/") or "https://data.alpaca.markets"
+        self.trading_base = _validated_alpaca_base_url(
+            trading_base,
+            expected_url=ALPACA_PAPER_TRADING_BASE_URL,
+            label="Alpaca paper trading base URL",
+        )
+        self.data_base = _validated_alpaca_base_url(
+            data_base,
+            expected_url=ALPACA_DATA_BASE_URL,
+            label="Alpaca data base URL",
+        )
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -168,6 +209,13 @@ class AlpacaPaperClient:
 
     def list_positions(self) -> list[dict]:
         return self._get(f"{self.trading_base}/v2/positions")
+
+    def list_active_us_equity_assets(self) -> list[dict]:
+        payload = self._get(
+            f"{self.trading_base}/v2/assets",
+            params={"status": "active", "asset_class": "us_equity"},
+        )
+        return payload if isinstance(payload, list) else []
 
     def get_snapshots(self, symbols: list[str]) -> dict:
         if not symbols:
@@ -389,54 +437,44 @@ def choose_candidate(symbols: list[str], snapshots: dict, selection: dict, held_
 
 
 def _normalize_symbols(raw_symbols: list[str]) -> list[str]:
-    out = []
-    seen = set()
-    for raw in raw_symbols:
-        sym = str(raw or "").upper().strip()
-        if not sym:
-            continue
-        if sym in seen:
-            continue
-        seen.add(sym)
-        out.append(sym)
-    return out
+    return normalize_symbols(raw_symbols)
 
 
-def resolve_symbols_for_scan(client: AlpacaPaperClient, paper_runtime: dict) -> tuple[list[str], str, int]:
+def resolve_symbol_universe(client: AlpacaPaperClient, paper_runtime: dict) -> dict:
     configured = _normalize_symbols(paper_runtime.get("symbols", []) or [])
     symbol_mode = str(paper_runtime.get("symbol_mode", "ADAPTIVE_UNIVERSE") or "ADAPTIVE_UNIVERSE").upper()
     scan_limit = max(10, int(paper_runtime.get("snapshot_scan_limit", 300) or 300))
 
-    if configured:
-        return configured[:scan_limit], "paper_runtime.symbols", len(configured)
-
-    if symbol_mode in {"ADAPTIVE_UNIVERSE", "UNIVERSE", "AUTO"}:
+    requested = configured
+    requested_source = "paper_runtime.symbols"
+    if not requested and symbol_mode in {"ADAPTIVE_UNIVERSE", "UNIVERSE", "AUTO"}:
         adaptive_path = Path(str(paper_runtime.get("adaptive_universe_file", ADAPTIVE_UNIVERSE_FILE)))
         adaptive = load_json(adaptive_path, {})
-        adaptive_symbols = _normalize_symbols(adaptive.get("symbols", []) if isinstance(adaptive, dict) else [])
-        if adaptive_symbols:
-            return adaptive_symbols[:scan_limit], "adaptive_universe_file", len(adaptive_symbols)
+        if isinstance(adaptive, dict):
+            requested = _normalize_symbols(adaptive.get("symbols", []) or [])
+            if not requested and isinstance(adaptive.get("rows"), list):
+                requested = _normalize_symbols(
+                    row.get("symbol", "")
+                    for row in adaptive["rows"]
+                    if isinstance(row, dict) and row.get("execution_eligible", True)
+                )
+        requested_source = "adaptive_universe_file"
 
-    # Fallback: discover active tradable Alpaca US equities when upstream universe is empty.
-    assets = client._get(
-        f"{client.trading_base}/v2/assets",
-        params={"status": "active", "asset_class": "us_equity"},
+    assets = client.list_active_us_equity_assets()
+    provider_symbols = alpaca_tradable_equity_symbols(assets, require_fractionable=True)
+    resolution = reconcile_requested_symbols(requested, provider_symbols, scan_limit=scan_limit)
+    resolution["requested_source"] = requested_source if requested else "none"
+    resolution["source"] = f"{requested_source}+{resolution['source']}" if requested else resolution["source"]
+    return resolution
+
+
+def resolve_symbols_for_scan(client: AlpacaPaperClient, paper_runtime: dict) -> tuple[list[str], str, int]:
+    resolution = resolve_symbol_universe(client, paper_runtime)
+    return (
+        resolution["symbols"],
+        resolution["source"],
+        int(resolution["accepted_count_before_limit"]),
     )
-    discovered = []
-    if isinstance(assets, list):
-        for row in assets:
-            if not isinstance(row, dict):
-                continue
-            if not bool(row.get("tradable", False)):
-                continue
-            if not bool(row.get("fractionable", False)):
-                continue
-            sym = str(row.get("symbol", "")).upper().strip()
-            if not sym:
-                continue
-            discovered.append(sym)
-    discovered = _normalize_symbols(discovered)
-    return discovered[:scan_limit], "alpaca_assets_fallback", len(discovered)
 
 
 def resolve_entry_notional_policy(paper_runtime: dict, equity: float, buying_power: float, cash: float) -> dict:
@@ -671,14 +709,23 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
     entry_pause_until_ts = float(state.get("entry_pause_until_ts", 0.0) or 0.0)
     reentry_cooldown_minutes = float(paper_runtime.get("reentry_cooldown_minutes", 10.0) or 10.0)
     reentry_cooldown_seconds = max(0.0, reentry_cooldown_minutes * 60.0)
-    symbols, symbols_source, universe_total_count = resolve_symbols_for_scan(client, paper_runtime)
+    symbol_resolution = resolve_symbol_universe(client, paper_runtime)
+    symbols = symbol_resolution["symbols"]
+    symbols_source = symbol_resolution["source"]
+    universe_total_count = int(symbol_resolution["accepted_count_before_limit"])
     snapshots = client.get_snapshots(symbols)
 
     now_ts = time.time()
     utc_weekday = datetime.now(timezone.utc).weekday()
     weekend_closed = utc_weekday >= 5
     closures = evaluate_closures(positions, tracked_positions, now_ts, paper_runtime)
-    note_parts = []
+    note_parts = [
+        "symbol_universe_gate=pass"
+        if symbol_resolution["gate_pass"]
+        else "symbol_universe_gate=blocked"
+    ]
+    if symbol_resolution["rejected_count"]:
+        note_parts.append(f"symbol_rejections={symbol_resolution['rejected_count']}")
 
     if closures and not args.status_only and not args.no_orders:
         for item in closures:
@@ -886,6 +933,7 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
         and paper_runtime_enabled
         and runtime_paper_enabled
         and capital_gate_pass
+        and bool(symbol_resolution["gate_pass"])
     )
 
     if candidate and effective_open_count < max_positions and can_submit_orders and not args.status_only and not args.no_orders:
@@ -1029,6 +1077,12 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
         "symbol_mode": paper_runtime.get("symbol_mode", "ADAPTIVE_UNIVERSE"),
         "runtime_symbol": runtime.get("symbol", "UNIVERSE"),
         "symbols_source": symbols_source,
+        "symbol_universe_gate_pass": bool(symbol_resolution["gate_pass"]),
+        "symbol_universe_requested_count": int(symbol_resolution["requested_count"]),
+        "symbol_universe_rejected_count": int(symbol_resolution["rejected_count"]),
+        "symbol_universe_rejected_sha256": symbol_resolution["rejected_symbols_sha256"],
+        "provider_symbol_count": int(symbol_resolution["provider_symbol_count"]),
+        "provider_symbols_sha256": symbol_resolution["provider_symbols_sha256"],
         "symbol_count": len(symbols),
         "symbol_universe_total": int(universe_total_count),
         "symbols_preview": symbols[:25],

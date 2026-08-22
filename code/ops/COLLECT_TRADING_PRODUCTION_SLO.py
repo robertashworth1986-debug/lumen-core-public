@@ -15,6 +15,7 @@ ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2
 POLICY_FILE = ROOT / "config" / "trading_production_slo_policy_v1.json"
 RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
 PAPER_OBSERVATION_FILE = ROOT / "out" / "execution" / "paper_observation_runtime_heartbeat.json"
+PAPER_STATE_FILE = ROOT / "out" / "paper_trade_state.json"
 CLAIM_WATCHDOG_FILE = ROOT / "out" / "runtime" / "public_portal_claim_safety_watchdog.json"
 QUEUE_FILE = ROOT / "out" / "execution" / "live_operator_approval_queue.json"
 SECURITY_REVIEW_FILE = ROOT / "out" / "ops" / "trading_security_review_latest.json"
@@ -39,6 +40,7 @@ SOURCE_FILES = (
 OBSERVED_FILES = (
     RUNTIME_FILE,
     PAPER_OBSERVATION_FILE,
+    PAPER_STATE_FILE,
     CLAIM_WATCHDOG_FILE,
     QUEUE_FILE,
     SECURITY_REVIEW_FILE,
@@ -133,9 +135,15 @@ def check_row(check_id: str, passed: bool, detail: str) -> dict[str, Any]:
     return {"id": check_id, "passed": bool(passed), "detail": detail}
 
 
+def is_sha256(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return len(text) == 64 and all(character in "0123456789abcdef" for character in text)
+
+
 def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, Any]:
     runtime = load_object(RUNTIME_FILE)
     paper = load_object(PAPER_OBSERVATION_FILE)
+    paper_state = load_object(PAPER_STATE_FILE)
     watchdog = load_object(CLAIM_WATCHDOG_FILE)
     queue = load_object(QUEUE_FILE)
     security = load_object(SECURITY_REVIEW_FILE)
@@ -144,6 +152,7 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
     freshness = policy.get("source_freshness_seconds") or {}
 
     paper_age = age_seconds(paper.get("generated_utc"), reference)
+    paper_state_age = age_seconds(paper_state.get("generated_utc"), reference)
     watchdog_age = age_seconds(watchdog.get("checked_utc"), reference)
     security_age = age_seconds(security.get("generated_utc"), reference)
     incident_age = age_seconds(incident.get("generated_utc"), reference)
@@ -165,6 +174,19 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
             and paper_age is not None
             and paper_age <= float(freshness.get("paper_observation") or 0),
             f"age_sec={paper_age}",
+        ),
+        check_row(
+            "provider_backed_symbol_universe_current",
+            paper_state.get("symbol_universe_gate_pass") is True
+            and int(paper_state.get("provider_symbol_count") or 0) > 0
+            and int(paper_state.get("symbol_count") or 0) > 0
+            and "alpaca_active_assets" in str(paper_state.get("symbols_source") or "")
+            and is_sha256(paper_state.get("provider_symbols_sha256"))
+            and is_sha256(paper_state.get("symbol_universe_rejected_sha256"))
+            and paper_state_age is not None
+            and paper_state_age <= float(freshness.get("paper_observation") or 0),
+            f"age_sec={paper_state_age}; accepted={int(paper_state.get('symbol_count') or 0)}; "
+            f"rejected={int(paper_state.get('symbol_universe_rejected_count') or 0)}",
         ),
         check_row(
             "claim_watchdog_current",
@@ -222,6 +244,7 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
         "execution_authorized_observed": execution_authorized_observed,
         "source_ages_seconds": {
             "paper_observation": paper_age,
+            "paper_state": paper_state_age,
             "claim_watchdog": watchdog_age,
             "security_review": security_age,
             "incident_drill": incident_age,
