@@ -13,6 +13,7 @@ from typing import Any
 
 ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
 POLICY_FILE = ROOT / "config" / "trading_production_slo_policy_v1.json"
+EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
 PAPER_OBSERVATION_FILE = ROOT / "out" / "execution" / "paper_observation_runtime_heartbeat.json"
 PAPER_STATE_FILE = ROOT / "out" / "paper_trade_state.json"
@@ -29,6 +30,7 @@ INDEPENDENT_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     ROOT / "config" / "trading_operational_review_policy_v1.json",
+    EPOCH_FILE,
 )
 
 SCHEMA = "trading_production_slo_sample_v1"
@@ -36,6 +38,7 @@ ZERO_HASH = "0" * 64
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "COLLECT_TRADING_PRODUCTION_SLO.py",
     POLICY_FILE,
+    EPOCH_FILE,
 )
 OBSERVED_FILES = (
     RUNTIME_FILE,
@@ -100,6 +103,20 @@ def relative(path: Path) -> str:
         return path.relative_to(ROOT).as_posix()
     except ValueError:
         return str(path)
+
+
+def safe_root_path(value: Any, *, required_parent: Path | None = None) -> Path:
+    raw = Path(str(value or "").strip())
+    if not str(raw) or raw.is_absolute() or ".." in raw.parts:
+        raise ValueError("path must be a non-empty root-relative path")
+    resolved = (ROOT / raw).resolve()
+    if ROOT not in resolved.parents:
+        raise ValueError("path escapes stack root")
+    if required_parent is not None:
+        parent = required_parent.resolve()
+        if resolved != parent and parent not in resolved.parents:
+            raise ValueError(f"path must remain under {relative(parent)}")
+    return resolved
 
 
 def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -257,9 +274,14 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
     }
 
 
-def read_history(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def read_history(
+    path: Path,
+    genesis_previous_sha256: str = ZERO_HASH,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    previous = ZERO_HASH
+    previous = str(genesis_previous_sha256 or "").strip().lower()
+    if not is_sha256(previous):
+        raise ValueError("genesis previous terminal must be SHA-256")
     errors: list[str] = []
     if not path.exists():
         return rows, {
@@ -267,7 +289,9 @@ def read_history(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
             "chain_valid": True,
             "row_count": 0,
             "invalid_rows": 0,
-            "terminal_sha256": ZERO_HASH,
+            "terminal_sha256": previous,
+            "genesis_previous_terminal_sha256": previous,
+            "history_path": relative(path),
             "errors": [],
         }
     with path.open("r", encoding="utf-8") as handle:
@@ -297,8 +321,136 @@ def read_history(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         "row_count": len(rows) + len(errors),
         "invalid_rows": len(errors),
         "terminal_sha256": previous,
+        "genesis_previous_terminal_sha256": genesis_previous_sha256,
+        "history_path": relative(path),
         "errors": errors,
     }
+
+
+def resolve_epoch() -> tuple[dict[str, Any], Path]:
+    if not EPOCH_FILE.is_file():
+        return {
+            "schema": "trading_production_slo_epoch_v1",
+            "epoch_id": "legacy_lifetime_v1",
+            "status": "LEGACY_UNANCHORED",
+            "started_utc": None,
+            "active_history_path": relative(HISTORY_FILE),
+            "genesis_previous_terminal_sha256": ZERO_HASH,
+            "prior_history": None,
+            "transition_reason": "No explicit epoch registry is present.",
+            "config_sha256": None,
+            "valid": True,
+            "errors": [],
+        }, HISTORY_FILE
+
+    try:
+        config = load_object(EPOCH_FILE)
+    except Exception as exc:
+        return {
+            "schema": "trading_production_slo_epoch_v1",
+            "epoch_id": None,
+            "status": "INVALID",
+            "active_history_path": relative(HISTORY_FILE),
+            "genesis_previous_terminal_sha256": ZERO_HASH,
+            "prior_history": None,
+            "config_sha256": sha256_file(EPOCH_FILE),
+            "valid": False,
+            "errors": [f"epoch_config_unreadable:{type(exc).__name__}"],
+        }, HISTORY_FILE
+    errors: list[str] = []
+    epoch_id = str(config.get("epoch_id") or "").strip()
+    if config.get("schema") != "trading_production_slo_epoch_v1":
+        errors.append("schema_invalid")
+    if not epoch_id or not all(character.isalnum() or character in "-_" for character in epoch_id):
+        errors.append("epoch_id_invalid")
+    if parse_utc(config.get("started_utc")) is None:
+        errors.append("started_utc_invalid")
+
+    active_history = HISTORY_FILE
+    prior_history = HISTORY_FILE
+    try:
+        active_history = safe_root_path(
+            config.get("active_history_path"),
+            required_parent=ROOT / "out" / "ops" / "trading_production_slo_epochs",
+        )
+    except ValueError as exc:
+        errors.append(f"active_history_path_invalid:{exc}")
+    try:
+        prior_history = safe_root_path(config.get("prior_history_path"))
+    except ValueError as exc:
+        errors.append(f"prior_history_path_invalid:{exc}")
+    if active_history == prior_history:
+        errors.append("active_history_must_differ_from_prior_history")
+
+    expected_prior_terminal = str(config.get("prior_history_terminal_sha256") or "").lower()
+    expected_prior_file_hash = str(config.get("prior_history_file_sha256") or "").lower()
+    expected_genesis = str(config.get("genesis_previous_terminal_sha256") or "").lower()
+    if not is_sha256(expected_prior_terminal):
+        errors.append("prior_history_terminal_sha256_invalid")
+    if not is_sha256(expected_prior_file_hash):
+        errors.append("prior_history_file_sha256_invalid")
+    if expected_genesis != expected_prior_terminal:
+        errors.append("genesis_does_not_match_prior_terminal")
+    try:
+        expected_prior_count = int(config.get("prior_history_sample_count"))
+        if expected_prior_count < 0:
+            raise ValueError("negative count")
+    except (TypeError, ValueError):
+        expected_prior_count = -1
+        errors.append("prior_history_sample_count_invalid")
+
+    prior_verification: dict[str, Any] = {
+        "present": False,
+        "chain_valid": False,
+        "row_count": 0,
+        "terminal_sha256": ZERO_HASH,
+    }
+    prior_rows: list[dict[str, Any]] = []
+    if not prior_history.is_file():
+        errors.append("prior_history_missing")
+    else:
+        try:
+            prior_rows, prior_verification = read_history(prior_history, ZERO_HASH)
+        except ValueError as exc:
+            errors.append(f"prior_history_invalid:{exc}")
+        if prior_verification.get("chain_valid") is not True:
+            errors.append("prior_history_chain_invalid")
+        if prior_verification.get("terminal_sha256") != expected_prior_terminal:
+            errors.append("prior_history_terminal_mismatch")
+        if int(prior_verification.get("row_count") or 0) != expected_prior_count:
+            errors.append("prior_history_sample_count_mismatch")
+        if sha256_file(prior_history) != expected_prior_file_hash:
+            errors.append("prior_history_file_hash_mismatch")
+
+    prior_summary = (
+        summarize(prior_rows, prior_verification, load_object(POLICY_FILE))
+        if prior_verification.get("chain_valid") is True
+        else {}
+    )
+    prior_production_gate = prior_summary.get("production_history_gate_pass") is True
+
+    epoch = {
+        **config,
+        "status": "ACTIVE" if not errors else "INVALID",
+        "config_sha256": sha256_file(EPOCH_FILE),
+        "valid": not errors,
+        "errors": errors,
+        "prior_history": {
+            "path": relative(prior_history),
+            "file_sha256": expected_prior_file_hash,
+            "sample_count": max(expected_prior_count, 0),
+            "terminal_sha256": expected_prior_terminal,
+            "chain_valid": prior_verification.get("chain_valid") is True,
+            "disposition": (
+                "PASSED_PREDECESSOR_ERA_RETAINED"
+                if prior_production_gate
+                else "FAILED_PREDECESSOR_ERA_RETAINED"
+            ),
+            "metrics": prior_summary.get("metrics") or {},
+            "production_history_gate_pass": prior_production_gate,
+        },
+    }
+    return epoch, active_history
 
 
 def append_sample(path: Path, core: dict[str, Any], previous: str) -> dict[str, Any]:
@@ -405,7 +557,35 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
     observed_at = reference or now_utc()
     policy = load_object(POLICY_FILE)
     interval = max(int(policy.get("sample_interval_seconds") or 300), 1)
-    rows, verification = read_history(HISTORY_FILE)
+    epoch, active_history_file = resolve_epoch()
+    if epoch.get("valid") is not True:
+        result = {
+            "generated_utc": iso_utc(observed_at),
+            "schema": "trading_production_slo_receipt_v1",
+            "status": "BLOCKED_EPOCH_CONFIG_INVALID",
+            "gate_pass": False,
+            "independent_review_pass": False,
+            "epoch": epoch,
+            "execution_authorized": False,
+        }
+        atomic_write_json(OUTPUT_FILE, result)
+        return result
+
+    genesis_previous = str(epoch.get("genesis_previous_terminal_sha256") or ZERO_HASH)
+    rows, verification = read_history(active_history_file, genesis_previous)
+    epoch_row_errors = (
+        [
+            f"line {index}: epoch_id mismatch"
+            for index, row in enumerate(rows, start=1)
+            if str(row.get("epoch_id") or "") != str(epoch.get("epoch_id") or "")
+        ]
+        if epoch.get("status") == "ACTIVE"
+        else []
+    )
+    if epoch_row_errors:
+        verification["chain_valid"] = False
+        verification["invalid_rows"] = int(verification.get("invalid_rows") or 0) + len(epoch_row_errors)
+        verification["errors"] = list(verification.get("errors") or []) + epoch_row_errors
     if not verification["chain_valid"]:
         result = {
             "generated_utc": iso_utc(observed_at),
@@ -413,6 +593,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
             "status": "BLOCKED_HISTORY_CHAIN_INVALID",
             "gate_pass": False,
             "independent_review_pass": False,
+            "epoch": epoch,
             "history": verification,
             "execution_authorized": False,
         }
@@ -433,6 +614,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         observation = evaluate_sources(observed_at, policy)
         core = {
             "schema": SCHEMA,
+            "epoch_id": epoch["epoch_id"],
             "observed_utc": iso_utc(observed_at),
             "bucket_utc": bucket_utc,
             "interval_seconds": interval,
@@ -444,9 +626,9 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
             "source_receipt_sha256": observation["source_receipt_sha256"],
             "previous_terminal_sha256": verification["terminal_sha256"],
         }
-        append_sample(HISTORY_FILE, core, verification["terminal_sha256"])
+        append_sample(active_history_file, core, verification["terminal_sha256"])
         appended = True
-        rows, verification = read_history(HISTORY_FILE)
+        rows, verification = read_history(active_history_file, genesis_previous)
 
     summary = summarize(rows, verification, policy)
     history_sealed = bool(
@@ -469,6 +651,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         ),
         "sample_appended": appended,
         "policy": policy,
+        "epoch": epoch,
         "history": verification,
         "history_sealed": history_sealed,
         "sealed_terminal_sha256": (

@@ -1,0 +1,14 @@
+{
+  "schema": "trading_production_slo_epoch_v1",
+  "epoch_id": "provider_backed_symbol_universe_v1_20260822",
+  "started_utc": "2026-08-22T23:45:00Z",
+  "active_history_path": "out/ops/trading_production_slo_epochs/provider_backed_symbol_universe_v1_20260822/history.jsonl",
+  "genesis_previous_terminal_sha256": "457cf2a94753d8e4ef26272e476f9e1390b00283bf1966e617ee4249bf81e14d",
+  "prior_history_path": "out/ops/trading_production_slo_history.jsonl",
+  "prior_history_file_sha256": "baf1b8401b8345c6d9863ee568fcafd3a762edfa52c6e0e4ceae0dc0e662c7de",
+  "prior_history_sample_count": 152,
+  "prior_history_terminal_sha256": "457cf2a94753d8e4ef26272e476f9e1390b00283bf1966e617ee4249bf81e14d",
+  "control_commit": "47ac2d634b72825bf674e638a47868f92232c7b7",
+  "transition_reason": "Current-provider active-asset reconciliation became a mandatory paper-execution and SLO health gate. The prior lifetime history is preserved byte-for-byte and disclosed as a failed predecessor era; this epoch measures only the post-control regime while chaining its genesis to the predecessor terminal.",
+  "claim_boundary": "An epoch boundary isolates a materially changed control regime for measurement. It does not erase predecessor failures, prove production readiness, prove profitability, authorize execution, or constitute independent validation."
+}

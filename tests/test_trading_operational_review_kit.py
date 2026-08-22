@@ -169,3 +169,61 @@ def test_preliminary_history_cannot_produce_passing_review(tmp_path, monkeypatch
     assert preliminary["reviewable_for_production"] is False
     assert result["independent_review_pass"] is False
     assert result["checks"]["kit_is_production_reviewable"] is False
+
+
+def test_epoch_review_kit_carries_and_verifies_predecessor_anchor(tmp_path, monkeypatch):
+    builder, verifier, prior_terminal, review_receipt = configure(tmp_path, monkeypatch)
+    root = builder.ROOT
+    prior_path = root / "out" / "ops" / "trading_production_slo_history.jsonl"
+    active_relative = Path("out/ops/trading_production_slo_epochs/provider_gate_v1/history.jsonl")
+    active_path = root / active_relative
+    active_core = {
+        "schema": "trading_production_slo_sample_v1",
+        "epoch_id": "provider_gate_v1",
+        "observed_utc": "2026-08-22T23:45:00Z",
+        "bucket_utc": "2026-08-22T23:45:00Z",
+        "interval_seconds": 300,
+        "healthy": True,
+        "unsafe_claim_observed": False,
+        "execution_authorized_observed": False,
+        "previous_terminal_sha256": prior_terminal,
+    }
+    sample_hash = verifier.sha256_value(active_core)
+    active_terminal = __import__("hashlib").sha256(
+        f"{prior_terminal}|{sample_hash}".encode("ascii")
+    ).hexdigest()
+    active_path.parent.mkdir(parents=True)
+    active_path.write_text(
+        json.dumps({**active_core, "sample_sha256": sample_hash, "terminal_sha256": active_terminal}) + "\n",
+        encoding="utf-8",
+    )
+    slo = json.loads(builder.SLO_FILE.read_text(encoding="utf-8"))
+    slo["history"]["terminal_sha256"] = active_terminal
+    slo["metrics"] = {"sample_count": 1, "healthy_sample_count": 1}
+    slo["epoch"] = {
+        "schema": "trading_production_slo_epoch_v1",
+        "epoch_id": "provider_gate_v1",
+        "status": "ACTIVE",
+        "valid": True,
+        "active_history_path": active_relative.as_posix(),
+        "genesis_previous_terminal_sha256": prior_terminal,
+        "prior_history": {
+            "path": "out/ops/trading_production_slo_history.jsonl",
+            "file_sha256": verifier.sha256_file(prior_path),
+            "sample_count": 1,
+            "terminal_sha256": prior_terminal,
+            "chain_valid": True,
+        },
+    }
+    write_json(builder.SLO_FILE, slo)
+
+    receipt = builder.build_kit(kit_id="epoch_fixture")
+    result = verifier.verify_return(Path(receipt["kit_dir"]), output_file=review_receipt)
+
+    assert receipt["active_history_path"] == active_relative.as_posix()
+    assert receipt["genesis_previous_terminal_sha256"] == prior_terminal
+    assert result["checks"]["history_chain_valid"] is True
+    assert result["checks"]["history_terminal_matches_manifest"] is True
+    assert result["checks"]["prior_history_chain_valid"] is True
+    assert result["checks"]["prior_history_file_hash_matches"] is True
+    assert result["checks"]["prior_history_anchor_matches"] is True

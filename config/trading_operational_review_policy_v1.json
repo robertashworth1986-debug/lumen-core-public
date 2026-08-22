@@ -12,6 +12,7 @@
     "code/ops/BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     "code/ops/VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     "config/trading_production_slo_policy_v1.json",
+    "config/trading_production_slo_epoch_v1.json",
     "config/trading_control_plane_monitor_policy_v1.json",
     "config/trading_operational_review_policy_v1.json"
   ],
@@ -33,5 +34,5 @@
     "incident_drill_examined",
     "no_material_exceptions"
   ],
-  "claim_boundary": "A passing return verifies one independent review of the sealed paper-control history and supplied source snapshot. It does not prove alpha, profitability, regulatory compliance, customer adoption, live readiness, or permission to deploy capital."
+  "claim_boundary": "A passing return verifies one independent review of the sealed paper-control epoch, its predecessor-chain anchor, and the supplied source snapshot. It does not prove alpha, profitability, regulatory compliance, customer adoption, live readiness, or permission to deploy capital."
 }

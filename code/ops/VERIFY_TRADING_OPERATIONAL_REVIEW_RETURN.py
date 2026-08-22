@@ -11,6 +11,7 @@ from typing import Any
 
 ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
 POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
+EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
 KIT_RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
 OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_latest.json"
@@ -18,6 +19,7 @@ SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     POLICY_FILE,
+    EPOCH_FILE,
 )
 ZERO_HASH = "0" * 64
 
@@ -96,10 +98,15 @@ def verify_manifest(kit_dir: Path, manifest: dict[str, Any]) -> tuple[bool, str,
     return not errors, terminal, errors
 
 
-def verify_history(path: Path) -> tuple[bool, str, int, list[str]]:
-    previous = ZERO_HASH
+def verify_history(
+    path: Path,
+    genesis_previous_sha256: str = ZERO_HASH,
+) -> tuple[bool, str, int, list[str]]:
+    previous = str(genesis_previous_sha256 or "").strip().lower()
     row_count = 0
     errors: list[str] = []
+    if len(previous) != 64 or any(character not in "0123456789abcdef" for character in previous):
+        return False, ZERO_HASH, 0, ["genesis_previous_terminal_invalid"]
     if not path.is_file():
         return False, previous, 0, ["history_missing"]
     for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
@@ -127,13 +134,46 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
     kit_dir = kit_dir.resolve()
     policy = load_object(POLICY_FILE)
     manifest = load_object(kit_dir / "input_manifest.json")
+    context = load_object(kit_dir / "review_context.json")
     attestation_path = kit_dir / "reviewer_attestation.json"
     attestation = load_object(attestation_path)
     slo = load_object(SLO_FILE)
     kit_receipt = load_object(KIT_RECEIPT_FILE)
     manifest_ok, observed_manifest_terminal, manifest_errors = verify_manifest(kit_dir, manifest)
-    history_path = kit_dir / "snapshot" / "out" / "ops" / "trading_production_slo_history.jsonl"
-    history_ok, history_terminal, row_count, history_errors = verify_history(history_path)
+    active_relative = Path(
+        str(manifest.get("active_history_path") or "out/ops/trading_production_slo_history.jsonl")
+    )
+    active_path_safe = not active_relative.is_absolute() and ".." not in active_relative.parts
+    history_path = kit_dir / "snapshot" / active_relative if active_path_safe else kit_dir / "missing"
+    genesis_previous = str(manifest.get("genesis_previous_terminal_sha256") or ZERO_HASH).lower()
+    history_ok, history_terminal, row_count, history_errors = verify_history(
+        history_path,
+        genesis_previous,
+    )
+    epoch = context.get("epoch") or {}
+    prior = epoch.get("prior_history") or {}
+    prior_required = bool(prior)
+    prior_relative = Path(str(prior.get("path") or ""))
+    prior_path_safe = (
+        not prior_required
+        or (not prior_relative.is_absolute() and ".." not in prior_relative.parts and bool(str(prior_relative)))
+    )
+    prior_history_ok = True
+    prior_terminal = ZERO_HASH
+    prior_row_count = 0
+    prior_history_errors: list[str] = []
+    prior_file_hash_matches = True
+    if prior_required and prior_path_safe:
+        prior_path = kit_dir / "snapshot" / prior_relative
+        prior_history_ok, prior_terminal, prior_row_count, prior_history_errors = verify_history(prior_path)
+        prior_file_hash_matches = (
+            prior_path.is_file()
+            and sha256_file(prior_path) == str(prior.get("file_sha256") or "")
+        )
+    elif prior_required:
+        prior_history_ok = False
+        prior_file_hash_matches = False
+        prior_history_errors = ["prior_history_path_unsafe"]
     expected_terminal = str(manifest.get("reviewed_history_terminal_sha256") or "")
     current_terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
     required_true = [str(value) for value in policy.get("required_true_attestations") or []]
@@ -152,8 +192,24 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         ),
         "kit_is_production_reviewable": manifest.get("reviewable_for_production") is True,
         "manifest_valid": manifest_ok,
+        "active_history_path_safe": active_path_safe,
+        "active_history_path_matches_context": (
+            active_relative.as_posix() == str(context.get("active_history_path") or active_relative.as_posix())
+        ),
         "history_chain_valid": history_ok,
         "history_terminal_matches_manifest": history_terminal == expected_terminal,
+        "epoch_registry_valid": not epoch or epoch.get("valid") is True,
+        "prior_history_path_safe": prior_path_safe,
+        "prior_history_chain_valid": prior_history_ok,
+        "prior_history_file_hash_matches": prior_file_hash_matches,
+        "prior_history_anchor_matches": (
+            not prior_required
+            or (
+                prior_terminal == str(prior.get("terminal_sha256") or "")
+                and prior_row_count == int(prior.get("sample_count") or -1)
+                and genesis_previous == prior_terminal
+            )
+        ),
         "current_history_is_sealed": slo.get("history_sealed") is True,
         "current_production_history_gate_pass": slo.get("production_history_gate_pass") is True,
         "current_terminal_matches_reviewed_terminal": current_terminal == expected_terminal,
@@ -205,6 +261,7 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         "failed_checks": failed,
         "manifest_errors": manifest_errors,
         "history_errors": history_errors,
+        "prior_history_errors": prior_history_errors,
         "source_hashes": {
             str(path.relative_to(ROOT)).replace("\\", "/"): sha256_file(path)
             for path in SOURCE_FILES

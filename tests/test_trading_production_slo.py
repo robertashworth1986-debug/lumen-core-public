@@ -25,6 +25,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
     root = tmp_path / "stack"
     paths = {
         "policy": root / "config" / "policy.json",
+        "epoch": root / "config" / "trading_production_slo_epoch_v1.json",
         "runtime": root / "config" / "runtime.json",
         "paper": root / "out" / "paper.json",
         "paper_state": root / "out" / "paper_state.json",
@@ -125,6 +126,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
 
     monkeypatch.setattr(module, "ROOT", root)
     monkeypatch.setattr(module, "POLICY_FILE", paths["policy"])
+    monkeypatch.setattr(module, "EPOCH_FILE", paths["epoch"])
     monkeypatch.setattr(module, "RUNTIME_FILE", paths["runtime"])
     monkeypatch.setattr(module, "PAPER_OBSERVATION_FILE", paths["paper"])
     monkeypatch.setattr(module, "PAPER_STATE_FILE", paths["paper_state"])
@@ -249,6 +251,110 @@ def test_collect_blocks_on_tampered_history(monkeypatch, tmp_path):
     assert result["status"] == "BLOCKED_HISTORY_CHAIN_INVALID"
     assert result["gate_pass"] is False
     assert result["history"]["chain_valid"] is False
+    assert result["execution_authorized"] is False
+
+
+def test_explicit_epoch_anchors_prior_history_without_rewriting_it(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 22, 23, 45, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    prior_core = {
+        "schema": module.SCHEMA,
+        "observed_utc": module.iso_utc(reference - timedelta(minutes=5)),
+        "bucket_utc": module.iso_utc(reference - timedelta(minutes=5)),
+        "interval_seconds": 300,
+        "healthy": False,
+        "unsafe_claim_observed": True,
+        "execution_authorized_observed": False,
+        "previous_terminal_sha256": module.ZERO_HASH,
+    }
+    prior_row = module.append_sample(paths["history"], prior_core, module.ZERO_HASH)
+    prior_bytes = paths["history"].read_bytes()
+    active_relative = "out/ops/trading_production_slo_epochs/provider_gate_v1/history.jsonl"
+    write_json(
+        paths["epoch"],
+        {
+            "schema": "trading_production_slo_epoch_v1",
+            "epoch_id": "provider_gate_v1",
+            "started_utc": module.iso_utc(reference),
+            "active_history_path": active_relative,
+            "genesis_previous_terminal_sha256": prior_row["terminal_sha256"],
+            "prior_history_path": module.relative(paths["history"]),
+            "prior_history_file_sha256": module.sha256_file(paths["history"]),
+            "prior_history_sample_count": 1,
+            "prior_history_terminal_sha256": prior_row["terminal_sha256"],
+            "control_commit": "fixture",
+            "transition_reason": "fixture control boundary",
+        },
+    )
+
+    result = module.collect(reference)
+    active = paths["history"].parents[1] / active_relative
+    rows, verification = module.read_history(active, prior_row["terminal_sha256"])
+
+    assert result["status"] == "ACCUMULATING"
+    assert result["epoch"]["status"] == "ACTIVE"
+    assert result["epoch"]["prior_history"]["disposition"] == "FAILED_PREDECESSOR_ERA_RETAINED"
+    assert result["epoch"]["prior_history"]["metrics"]["unsafe_claim_observation_count"] == 1
+    assert result["metrics"]["sample_count"] == 1
+    assert rows[0]["epoch_id"] == "provider_gate_v1"
+    assert rows[0]["previous_terminal_sha256"] == prior_row["terminal_sha256"]
+    assert verification["chain_valid"] is True
+    assert paths["history"].read_bytes() == prior_bytes
+
+
+def test_explicit_epoch_fails_closed_if_prior_history_changes(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 22, 23, 45, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    prior_core = {
+        "schema": module.SCHEMA,
+        "observed_utc": module.iso_utc(reference - timedelta(minutes=5)),
+        "bucket_utc": module.iso_utc(reference - timedelta(minutes=5)),
+        "interval_seconds": 300,
+        "healthy": False,
+        "unsafe_claim_observed": True,
+        "execution_authorized_observed": False,
+        "previous_terminal_sha256": module.ZERO_HASH,
+    }
+    prior_row = module.append_sample(paths["history"], prior_core, module.ZERO_HASH)
+    write_json(
+        paths["epoch"],
+        {
+            "schema": "trading_production_slo_epoch_v1",
+            "epoch_id": "provider_gate_v1",
+            "started_utc": module.iso_utc(reference),
+            "active_history_path": "out/ops/trading_production_slo_epochs/provider_gate_v1/history.jsonl",
+            "genesis_previous_terminal_sha256": prior_row["terminal_sha256"],
+            "prior_history_path": module.relative(paths["history"]),
+            "prior_history_file_sha256": module.sha256_file(paths["history"]),
+            "prior_history_sample_count": 1,
+            "prior_history_terminal_sha256": prior_row["terminal_sha256"],
+            "control_commit": "fixture",
+            "transition_reason": "fixture control boundary",
+        },
+    )
+    paths["history"].write_bytes(paths["history"].read_bytes() + b"\n")
+
+    result = module.collect(reference)
+
+    assert result["status"] == "BLOCKED_EPOCH_CONFIG_INVALID"
+    assert "prior_history_file_hash_mismatch" in result["epoch"]["errors"]
+    assert result["execution_authorized"] is False
+
+
+def test_malformed_epoch_registry_returns_blocked_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 22, 23, 45, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    paths["epoch"].parent.mkdir(parents=True, exist_ok=True)
+    paths["epoch"].write_text("{not-json", encoding="utf-8")
+
+    result = module.collect(reference)
+
+    assert result["status"] == "BLOCKED_EPOCH_CONFIG_INVALID"
+    assert result["gate_pass"] is False
+    assert result["epoch"]["errors"] == ["epoch_config_unreadable:JSONDecodeError"]
     assert result["execution_authorized"] is False
 
 

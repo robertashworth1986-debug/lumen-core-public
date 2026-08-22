@@ -13,6 +13,7 @@ import zipfile
 
 ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
 POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
+EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
 SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
 OUTPUT_ROOT = ROOT / "out" / "trading_operational_review"
@@ -21,6 +22,7 @@ SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     POLICY_FILE,
+    EPOCH_FILE,
 )
 ZERO_HASH = "0" * 64
 
@@ -152,6 +154,13 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
     history_sealed = slo.get("history_sealed") is True
     production_gate = slo.get("production_history_gate_pass") is True
     terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
+    epoch = slo.get("epoch") or {}
+    active_history_relative = safe_relative(
+        str(epoch.get("active_history_path") or "out/ops/trading_production_slo_history.jsonl")
+    )
+    genesis_previous_terminal = str(
+        epoch.get("genesis_previous_terminal_sha256") or "0" * 64
+    )
     reviewable = history_sealed and production_gate and len(terminal) == 64
     if not reviewable and not allow_preliminary:
         result = {
@@ -181,6 +190,8 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         required.append((safe_relative(str(value)), False))
     for value in policy.get("required_receipts") or []:
         required.append((safe_relative(str(value)), True))
+    if active_history_relative not in {path for path, _ in required}:
+        required.append((active_history_relative, True))
     missing = [path.as_posix() for path, _ in required if not (ROOT / path).is_file()]
     if missing:
         raise FileNotFoundError("required review artifacts missing: " + ", ".join(missing))
@@ -202,6 +213,9 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "history_sealed": history_sealed,
         "production_history_gate_pass": production_gate,
         "reviewed_history_terminal_sha256": terminal,
+        "epoch": epoch,
+        "active_history_path": active_history_relative.as_posix(),
+        "genesis_previous_terminal_sha256": genesis_previous_terminal,
         "metrics": slo.get("metrics") or {},
         "runtime_authority": {
             "mode": runtime.get("mode"),
@@ -250,6 +264,8 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             "kit_id": kit_id,
             "reviewable_for_production": reviewable,
             "reviewed_history_terminal_sha256": terminal,
+            "active_history_path": active_history_relative.as_posix(),
+            "genesis_previous_terminal_sha256": genesis_previous_terminal,
             "mutable_reviewer_files": ["reviewer_attestation.json"],
         }
     )
@@ -272,6 +288,9 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "kit_zip_bytes": zip_path.stat().st_size,
         "manifest_terminal_sha256": manifest["terminal_chain_sha256"],
         "reviewed_history_terminal_sha256": terminal,
+        "epoch_id": epoch.get("epoch_id"),
+        "active_history_path": active_history_relative.as_posix(),
+        "genesis_previous_terminal_sha256": genesis_previous_terminal,
         "reviewable_for_production": reviewable,
         "independently_reviewed": False,
         "source_hashes": {
