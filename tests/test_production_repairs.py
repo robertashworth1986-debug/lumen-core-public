@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -21,7 +23,7 @@ from build_symbol_timing_edge_model import Candle, analyze_symbol
 from collect_kraken_hourly_history import merge_rows
 from ensure_dashboard_command_fabric import ensure_fabric
 from assert_runtime_safety import assert_paper_mode
-from benchmark_beater import _fib_prox, simulate_vs_benchmark
+from benchmark_beater import FBLH_SPEC, _fib_prox, simulate_vs_benchmark
 
 
 class ProductionRepairTests(unittest.TestCase):
@@ -358,6 +360,26 @@ class ProductionRepairTests(unittest.TestCase):
             costed["strategy_return_pct"],
             frictionless["strategy_return_pct"],
         )
+
+    def test_fblh_candidate_manifest_matches_executable_spec(self) -> None:
+        manifest = json.loads(
+            (ROOT / "config" / "trading_fblh_candidate_v1.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(manifest["parameters"], FBLH_SPEC)
+        self.assertEqual(
+            manifest["implementation"]["entrypoint"],
+            "code/execution/benchmark_beater.py",
+        )
+        self.assertEqual(
+            manifest["implementation"]["sha256"],
+            hashlib.sha256(
+                (ROOT / manifest["implementation"]["entrypoint"]).read_bytes()
+            ).hexdigest(),
+        )
+        self.assertFalse(manifest["authority"]["freeze_allowed"])
+        self.assertFalse(manifest["authority"]["live_orders_allowed"])
 
     def test_history_merge_is_deduplicated_and_drops_open_candle(self) -> None:
         now_ts = int(datetime.now(timezone.utc).timestamp())

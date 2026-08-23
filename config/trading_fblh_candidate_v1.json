@@ -1,0 +1,62 @@
+{
+  "schema": "trading_fblh_candidate_v1",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "status": "QUALIFICATION_REQUIRED",
+  "implementation": {
+    "entrypoint": "code/execution/benchmark_beater.py",
+    "sha256": "8e6e7d02a8c8032b0c9ecc5c992daf6758fa11881e91aabb94727feeedf217c3",
+    "callable": "fblh_alpha"
+  },
+  "parameters": {
+    "minimum_history_bars": 90,
+    "sma_fast_bars": 20,
+    "sma_slow_bars": 50,
+    "rsi_bars": 14,
+    "fibonacci_lookback_bars": 55,
+    "bubble_lookback_bars": 50,
+    "fibonacci_ratios": [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.272, 1.618, 2.618],
+    "harmonic_periods": [8, 13, 21, 34, 55, 89],
+    "component_weights": {
+      "fibonacci": 0.2,
+      "rsi": 0.2,
+      "harmonic": 0.25,
+      "bubble": 0.15,
+      "trend": 0.2
+    },
+    "entry_thresholds": {
+      "long_composite_min": 0.35,
+      "short_composite_max": -0.35,
+      "confidence_min": 0.4,
+      "watch_absolute_composite_min": 0.15
+    },
+    "position_map": {
+      "LONG": 1.0,
+      "SHORT": -1.0,
+      "WATCH": 0.5,
+      "FLAT": 0.0
+    }
+  },
+  "signal_timing": {
+    "bar_interval": "1d",
+    "signal_information_cutoff": "t_minus_1_close",
+    "position_applied_from": "t_close_after_signal",
+    "same_bar_return_used_for_signal": false
+  },
+  "candidate_scope": {
+    "target_paper_venue": "ALPACA_PAPER",
+    "provider_aligned_market_data_adapter": null,
+    "provider_backed_universe_snapshot": null,
+    "baseline_manifest": null,
+    "complete_cost_capacity_contract": null,
+    "forward_window": null,
+    "independent_evaluator_commitment": null
+  },
+  "authority": {
+    "freeze_allowed": false,
+    "paper_observation_only": true,
+    "live_orders_allowed": false,
+    "capital_movement_allowed": false,
+    "public_performance_claim_allowed": false
+  },
+  "claim_boundary": "This manifest binds the existing FBLH formula and lagged timing only. It does not establish positive alpha, complete costs, provider alignment, forward evidence, fill quality, capacity, independent validation, or permission to trade."
+}

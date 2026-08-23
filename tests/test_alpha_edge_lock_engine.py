@@ -145,6 +145,25 @@ def test_candidate_queue_is_bounded_and_control_candidate_is_not_financial_alpha
     assert payload["candidate_disposition_control"]["rejected_candidate_count"] == 1
     assert payload["candidate_disposition_control"]["audit_source_hash_valid"] is True
 
+    fblh = next(
+        candidate
+        for candidate in queue
+        if candidate["candidate_id"] == "fblh_lagged_daily_forward_net_alpha_v1"
+    )
+    assert fblh["classification"] == "candidate_qualification_only"
+    assert (
+        fblh["current_status"]
+        == "QUALIFICATION_REQUIRED_PROVIDER_COST_AND_PROTOCOL_LOCK"
+    )
+    assert fblh["qualification"]["gate_pass"] is False
+    assert fblh["source_observations"]["chronological_no_lookahead"] is True
+    assert fblh["source_observations"]["historical_verdict"] == "NO_ROBUST_EDGE"
+    assert fblh["source_observations"]["retrospective_result_is_promotion_evidence"] is False
+    assert fblh["qualification"]["checks"]["parameter_manifest_hash_bound"] is True
+    assert "parameter_manifest_hash_bound" not in fblh["qualification"]["missing_checks"]
+    assert "provider_aligned_market_data_adapter" in fblh["qualification"]["missing_checks"]
+    assert "complete_venue_cost_and_capacity_contract" in fblh["qualification"]["missing_checks"]
+
     control = next(
         candidate
         for candidate in queue

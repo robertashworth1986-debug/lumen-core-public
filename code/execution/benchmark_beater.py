@@ -54,8 +54,33 @@ except ImportError:
 
 # ─── Inlined FBLH engine (no circular import) ─────────────────────────────────
 
-FIB_RATIOS = [0.0, 0.236, 0.382, 0.500, 0.618, 0.786, 1.000, 1.272, 1.618, 2.618]
-HARMONIC_PERIODS = [8, 13, 21, 34, 55, 89]
+FBLH_SPEC = {
+    "minimum_history_bars": 90,
+    "sma_fast_bars": 20,
+    "sma_slow_bars": 50,
+    "rsi_bars": 14,
+    "fibonacci_lookback_bars": 55,
+    "bubble_lookback_bars": 50,
+    "fibonacci_ratios": [0.0, 0.236, 0.382, 0.500, 0.618, 0.786, 1.000, 1.272, 1.618, 2.618],
+    "harmonic_periods": [8, 13, 21, 34, 55, 89],
+    "component_weights": {
+        "fibonacci": 0.20,
+        "rsi": 0.20,
+        "harmonic": 0.25,
+        "bubble": 0.15,
+        "trend": 0.20,
+    },
+    "entry_thresholds": {
+        "long_composite_min": 0.35,
+        "short_composite_max": -0.35,
+        "confidence_min": 0.4,
+        "watch_absolute_composite_min": 0.15,
+    },
+    "position_map": {"LONG": 1.0, "SHORT": -1.0, "WATCH": 0.5, "FLAT": 0.0},
+}
+
+FIB_RATIOS = FBLH_SPEC["fibonacci_ratios"]
+HARMONIC_PERIODS = FBLH_SPEC["harmonic_periods"]
 
 
 def _mean(v: List[float]) -> float:
@@ -121,17 +146,17 @@ def _harmonic(prices: List[float]) -> Tuple[float, float]:
 
 def fblh_alpha(prices: List[float]) -> Dict[str, float]:
     """Compute FBLH composite alpha from price series. Returns dict of signal components."""
-    if len(prices) < 90:
+    if len(prices) < FBLH_SPEC["minimum_history_bars"]:
         return {"composite": 0.0, "confidence": 0.0, "regime": "INSUFFICIENT_DATA"}
 
-    sma20 = _sma(prices, 20)[-1]
-    sma50 = _sma(prices, 50)[-1]
+    sma20 = _sma(prices, FBLH_SPEC["sma_fast_bars"])[-1]
+    sma50 = _sma(prices, FBLH_SPEC["sma_slow_bars"])[-1]
     sma20 = prices[-1] if math.isnan(sma20) else sma20
     sma50 = prices[-1] if math.isnan(sma50) else sma50
 
-    rsi = _rsi(prices, 14)
-    fib = _fib_prox(prices, 55)
-    bz = _bubble_z(prices, 50)
+    rsi = _rsi(prices, FBLH_SPEC["rsi_bars"])
+    fib = _fib_prox(prices, FBLH_SPEC["fibonacci_lookback_bars"])
+    bz = _bubble_z(prices, FBLH_SPEC["bubble_lookback_bars"])
     h_phase, h_coh = _harmonic(prices)
     lattice = abs((sma20 - sma50) / (sma50 + 1e-8))
 
@@ -141,9 +166,18 @@ def fblh_alpha(prices: List[float]) -> Dict[str, float]:
     c_bubble = -bz / 3.0
     c_trend = (sma20 - sma50) / (sma50 + 1e-8) * 10.0
 
-    composite = max(-1.0, min(1.0,
-        0.20 * c_fib + 0.20 * c_rsi + 0.25 * c_harmonic + 0.15 * c_bubble + 0.20 * c_trend
-    ))
+    weights = FBLH_SPEC["component_weights"]
+    composite = max(
+        -1.0,
+        min(
+            1.0,
+            weights["fibonacci"] * c_fib
+            + weights["rsi"] * c_rsi
+            + weights["harmonic"] * c_harmonic
+            + weights["bubble"] * c_bubble
+            + weights["trend"] * c_trend,
+        ),
+    )
 
     fib_score = 1.0 - min(fib, 1.0)
     rsi_extreme = abs(rsi - 50) / 50.0
@@ -160,11 +194,18 @@ def fblh_alpha(prices: List[float]) -> Dict[str, float]:
     else:
         regime = "MEAN_REVERT"
 
-    if composite > 0.35 and confidence > 0.4:
+    thresholds = FBLH_SPEC["entry_thresholds"]
+    if (
+        composite > thresholds["long_composite_min"]
+        and confidence > thresholds["confidence_min"]
+    ):
         entry = "LONG"
-    elif composite < -0.35 and confidence > 0.4:
+    elif (
+        composite < thresholds["short_composite_max"]
+        and confidence > thresholds["confidence_min"]
+    ):
         entry = "SHORT"
-    elif abs(composite) > 0.15:
+    elif abs(composite) > thresholds["watch_absolute_composite_min"]:
         entry = "WATCH"
     else:
         entry = "FLAT"
@@ -227,7 +268,7 @@ def simulate_vs_benchmark(
     for i in range(start_index, len(prices)):
         # Signal sees only data through i-1; position changes after bar i closes.
         sig = fblh_alpha(prices[:i])
-        new_pos = {"LONG": 1.0, "SHORT": -1.0, "WATCH": 0.5, "FLAT": 0.0}.get(sig["entry"], 0.0)
+        new_pos = FBLH_SPEC["position_map"].get(sig["entry"], 0.0)
         bar_ret = (prices[i] - prices[i - 1]) / (prices[i - 1] + 1e-8)
         turnover = abs(new_pos - position)
         execution_cost = turnover * one_side_cost

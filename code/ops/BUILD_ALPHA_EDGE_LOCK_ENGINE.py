@@ -21,6 +21,8 @@ BRANCHING_LIVE_BREADTH_PATH = ROOT / "out" / "ops" / "branching_live_breadth_rep
 GEOMETRY_CONFIRMATORY_PATH = ROOT / "out" / "ops" / "geometry_confirmatory_promotion_audit_latest.json"
 CANDIDATE_DISPOSITION_PATH = ROOT / "config" / "trading_candidate_disposition_v1.json"
 ALPHA_EVIDENCE_AUDIT_PATH = ROOT / "docs" / "ALPHA_EDGE_EVIDENCE_AUDIT_2026-07-29.md"
+FBLH_IMPLEMENTATION_PATH = ROOT / "code" / "execution" / "benchmark_beater.py"
+FBLH_CANDIDATE_MANIFEST_PATH = ROOT / "config" / "trading_fblh_candidate_v1.json"
 
 HEARTBEAT_LATEST_PATH = OUT_DIR / "alpha_edge_lock_engine_heartbeat_latest.json"
 
@@ -545,8 +547,35 @@ def build_candidate_queue(
     symbol_timing: dict[str, Any],
     brachistochrone: dict[str, Any],
     candidate_dispositions: dict[str, Any],
+    fblh_candidate_manifest: dict[str, Any],
 ) -> list[dict[str, Any]]:
     top_candidate = as_dict(top_system.get("candidate"))
+    fblh_manifest_implementation = as_dict(fblh_candidate_manifest.get("implementation"))
+    fblh_implementation_sha256 = (
+        sha256_file(FBLH_IMPLEMENTATION_PATH) if FBLH_IMPLEMENTATION_PATH.exists() else None
+    )
+    fblh_manifest_bound = (
+        fblh_candidate_manifest.get("schema") == "trading_fblh_candidate_v1"
+        and fblh_candidate_manifest.get("candidate_id")
+        == "fblh_lagged_daily_forward_net_alpha_v1"
+        and fblh_manifest_implementation.get("entrypoint")
+        == "code/execution/benchmark_beater.py"
+        and fblh_manifest_implementation.get("sha256") == fblh_implementation_sha256
+    )
+    fblh_qualification_checks = {
+        "strictly_lagged_signal_timing": benchmark.get("chronological_no_lookahead") is True,
+        "negative_retrospective_result_retained": benchmark.get("overall_verdict")
+        == "NO_ROBUST_EDGE",
+        "implementation_source_hash_bound": fblh_implementation_sha256 is not None,
+        "parameter_manifest_hash_bound": fblh_manifest_bound,
+        "provider_aligned_market_data_adapter": False,
+        "provider_backed_universe_snapshot": False,
+        "complete_venue_cost_and_capacity_contract": False,
+        "passive_baseline_hash_bound": False,
+        "forward_dates_and_statistics_locked": False,
+        "independent_evaluator_committed_before_outcomes": False,
+    }
+    fblh_qualified = all(fblh_qualification_checks.values())
     queue: list[dict[str, Any]] = [
         {
             "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
@@ -594,6 +623,77 @@ def build_candidate_queue(
                 "next_test": (
                     "Freeze one candidate and one baseline before the next forward window, collect "
                     "paper-only fills with venue-realistic costs, and publish the full null-inclusive result."
+                ),
+            },
+            "live_trading_allowed": False,
+            "capital_deployment_allowed": False,
+            "public_performance_claim_allowed": False,
+        },
+        {
+            "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+            "domain": "financial_alpha_research",
+            "classification": "candidate_qualification_only",
+            "current_status": (
+                "QUALIFIED_FOR_PROSPECTIVE_FREEZE"
+                if fblh_qualified
+                else "QUALIFICATION_REQUIRED_PROVIDER_COST_AND_PROTOCOL_LOCK"
+            ),
+            "current_alpha_proven": False,
+            "hypothesis": (
+                "The exact lagged FBLH rule will produce positive net excess return versus a "
+                "preregistered passive baseline on a future date-locked provider-aligned daily "
+                "panel after complete venue, spread, slippage, impact, funding/borrow, and capacity costs."
+            ),
+            "source_observations": {
+                "implementation_entrypoint": "code/execution/benchmark_beater.py",
+                "implementation_sha256": fblh_implementation_sha256,
+                "parameter_manifest_path": "config/trading_fblh_candidate_v1.json",
+                "parameter_manifest_sha256": (
+                    sha256_file(FBLH_CANDIDATE_MANIFEST_PATH)
+                    if FBLH_CANDIDATE_MANIFEST_PATH.exists()
+                    else None
+                ),
+                "chronological_no_lookahead": benchmark.get("chronological_no_lookahead"),
+                "historical_verdict": benchmark.get("overall_verdict"),
+                "historical_median_alpha_edge_pct": benchmark.get("median_alpha_edge_pct"),
+                "historical_positive_sharpe_rate_pct": benchmark.get(
+                    "positive_sharpe_rate_pct"
+                ),
+                "retrospective_roundtrip_cost_bps": benchmark.get("roundtrip_cost_bps"),
+                "retrospective_slippage_bps_per_side": benchmark.get(
+                    "slippage_bps_per_side"
+                ),
+                "retrospective_result_is_promotion_evidence": False,
+            },
+            "qualification": {
+                "gate_pass": fblh_qualified,
+                "checks": fblh_qualification_checks,
+                "missing_checks": [
+                    check_id
+                    for check_id, passed in fblh_qualification_checks.items()
+                    if not passed
+                ],
+                "claim": (
+                    "Causal retrospective software candidate with a retained negative result; "
+                    "not yet eligible for protocol freeze or promotion."
+                ),
+            },
+            "preregistration": {
+                "freeze_before_first_forward_bar": [
+                    "exact FBLH code and parameter manifest",
+                    "one provider-aligned venue and provider-backed asset universe",
+                    "one passive baseline per asset class",
+                    "forward start and end timestamps",
+                    "fee, spread, slippage, impact, borrow/funding, and capacity model",
+                    "primary metric, risk-adjusted lower bound, and multiplicity correction",
+                    "code, environment, parameter, data, universe, and baseline hashes",
+                    "independent evaluator commitment before outcomes exist",
+                ],
+                "next_test": (
+                    "Bind the existing lagged FBLH implementation to one provider-aligned paper venue, "
+                    "a provider-backed universe, a complete cost/capacity contract, and one hash-bound "
+                    "parameter manifest. Freeze only after every qualification check passes; retain the "
+                    "current negative retrospective result."
                 ),
             },
             "live_trading_allowed": False,
@@ -735,6 +835,7 @@ def build_payload(
     branching_replay: dict[str, Any] | None = None,
     geometry_confirmatory: dict[str, Any] | None = None,
     candidate_dispositions: dict[str, Any] | None = None,
+    fblh_candidate_manifest: dict[str, Any] | None = None,
     sim_runs: int = 5000,
     alpha_threshold: float = 78.0,
     edge_threshold: float = 72.0,
@@ -782,6 +883,11 @@ def build_payload(
         load_json(CANDIDATE_DISPOSITION_PATH, {})
         if candidate_dispositions is None
         else as_dict(candidate_dispositions)
+    )
+    fblh_candidate_manifest = (
+        load_json(FBLH_CANDIDATE_MANIFEST_PATH, {})
+        if fblh_candidate_manifest is None
+        else as_dict(fblh_candidate_manifest)
     )
 
     normalized = {
@@ -867,6 +973,7 @@ def build_payload(
         symbol_timing=timing,
         brachistochrone=brachistochrone,
         candidate_dispositions=candidate_dispositions,
+        fblh_candidate_manifest=fblh_candidate_manifest,
     )
 
     rejected_candidates = [
