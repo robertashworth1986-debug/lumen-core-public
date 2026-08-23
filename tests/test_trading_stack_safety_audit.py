@@ -285,6 +285,48 @@ def test_epoch_registry_is_required_by_slo_and_review_receipts():
     assert module.PRODUCTION_SLO_EPOCH_FILE in module.OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES
 
 
+def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch, tmp_path):
+    module = load_module()
+    root = tmp_path / "stack"
+    builder = root / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py"
+    policy = root / "config" / "trading_prospective_after_cost_policy_v1.json"
+    protocol = root / "config" / "trading_prospective_after_cost_protocol_v1.json"
+    for path in (builder, policy, protocol):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(path.name, encoding="utf-8")
+    monkeypatch.setattr(module, "ROOT", root)
+    monkeypatch.setattr(module, "PROSPECTIVE_ALPHA_REQUIRED_SOURCES", (builder, policy, protocol))
+
+    bare = {"gate_pass": True, "after_cost": True, "prospective": True}
+    passed, current, detail = module.prospective_alpha_gate_status(bare)
+    assert passed is False
+    assert current is False
+    assert "timestamp" in detail
+
+    receipt = {
+        "schema": "trading_prospective_after_cost_alpha_receipt_v1",
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "protocol_frozen": True,
+        "evaluation_complete": True,
+        "gate_pass": True,
+        "after_cost": True,
+        "prospective": True,
+        "execution_authorized": False,
+        "capital_movement_allowed": False,
+        "source_hashes": {module.rel(path): module.sha256_file(path) for path in (builder, policy, protocol)},
+    }
+    passed, current, detail = module.prospective_alpha_gate_status(receipt)
+    assert passed is True
+    assert current is True
+    assert "hash-bound" in detail
+
+    protocol.write_text("tampered", encoding="utf-8")
+    passed, current, detail = module.prospective_alpha_gate_status(receipt)
+    assert passed is False
+    assert current is False
+    assert "source hash mismatch" in detail
+
+
 def seed_current_reconciliation(module, paths: dict[str, Path], paper_rows: list[dict], real_rows: list[dict]) -> None:
     write_jsonl(paths["paper_ledger"], paper_rows)
     write_jsonl(paths["real_ledger"], real_rows)

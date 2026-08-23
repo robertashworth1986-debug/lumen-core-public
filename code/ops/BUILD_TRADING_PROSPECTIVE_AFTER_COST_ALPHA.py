@@ -1,0 +1,444 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
+POLICY_FILE = ROOT / "config" / "trading_prospective_after_cost_policy_v1.json"
+PROTOCOL_FILE = ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json"
+ALPHA_LOCK_FILE = ROOT / "out" / "ops" / "alpha_edge_lock" / "alpha_edge_lock_engine_latest.json"
+RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
+PAPER_STATE_FILE = ROOT / "out" / "paper_trade_state.json"
+CANONICAL_LEDGER_FILE = ROOT / "out" / "execution" / "paper_trade_real_api_ledger_canonical.jsonl"
+RECONCILIATION_FILE = ROOT / "out" / "execution" / "paper_ledger_reconciliation.json"
+OUTPUT_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json"
+
+SCHEMA = "trading_prospective_after_cost_alpha_receipt_v1"
+SOURCE_FILES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    POLICY_FILE,
+    PROTOCOL_FILE,
+)
+OBSERVED_FILES = (
+    ALPHA_LOCK_FILE,
+    RUNTIME_FILE,
+    PAPER_STATE_FILE,
+    CANONICAL_LEDGER_FILE,
+    RECONCILIATION_FILE,
+)
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_utc(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def load_object(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected JSON object: {path}")
+    return payload
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def relative(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def safe_root_path(value: Any) -> Path | None:
+    raw_text = str(value or "").strip()
+    if not raw_text:
+        return None
+    raw = Path(raw_text)
+    if raw.is_absolute() or ".." in raw.parts:
+        return None
+    resolved = (ROOT / raw).resolve()
+    if resolved != ROOT and ROOT not in resolved.parents:
+        return None
+    return resolved
+
+
+def is_sha256(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return len(text) == 64 and all(character in "0123456789abcdef" for character in text)
+
+
+def is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def check(check_id: str, passed: bool, detail: str) -> dict[str, Any]:
+    return {"id": check_id, "passed": bool(passed), "detail": detail}
+
+
+def file_hashes(paths: tuple[Path, ...]) -> dict[str, str | None]:
+    return {relative(path): sha256_file(path) if path.exists() and path.is_file() else None for path in paths}
+
+
+def ledger_summary(path: Path, forward_start: datetime | None) -> dict[str, Any]:
+    summary: dict[str, Any] = {
+        "exists": path.exists(),
+        "venue": None,
+        "row_count": 0,
+        "fill_count": 0,
+        "legacy_fill_count": 0,
+        "forward_fill_count": 0,
+        "first_timestamp_utc": None,
+        "last_timestamp_utc": None,
+    }
+    if not path.exists():
+        return summary
+    timestamps: list[datetime] = []
+    venues: set[str] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            raw = line.strip()
+            if not raw:
+                continue
+            summary["row_count"] += 1
+            try:
+                row = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            venue = str(row.get("mode") or "").strip()
+            if venue:
+                venues.add(venue)
+            timestamp = parse_utc(row.get("timestamp") or row.get("timestamp_utc"))
+            if timestamp is not None:
+                timestamps.append(timestamp)
+            if str(row.get("event_type") or "") not in {"alpaca_fill", "kraken_fill", "fill"}:
+                continue
+            summary["fill_count"] += 1
+            if forward_start is None or timestamp is None or timestamp < forward_start:
+                summary["legacy_fill_count"] += 1
+            else:
+                summary["forward_fill_count"] += 1
+    summary["venue"] = next(iter(venues)) if len(venues) == 1 else sorted(venues)
+    if timestamps:
+        summary["first_timestamp_utc"] = iso_utc(min(timestamps))
+        summary["last_timestamp_utc"] = iso_utc(max(timestamps))
+    return summary
+
+
+def candidate_from_lock(alpha_lock: dict[str, Any], candidate_id: str) -> dict[str, Any]:
+    queue = alpha_lock.get("preregistered_candidate_queue")
+    if not isinstance(queue, list):
+        return {}
+    for candidate in queue:
+        if isinstance(candidate, dict) and str(candidate.get("candidate_id") or "") == candidate_id:
+            return candidate
+    return {}
+
+
+def validate_hash_bound_path(path_value: Any, hash_value: Any) -> tuple[bool, str]:
+    path = safe_root_path(path_value)
+    if path is None:
+        return False, "root-relative path missing or invalid"
+    if not path.exists() or not path.is_file():
+        return False, f"file missing: {relative(path)}"
+    if not is_sha256(hash_value):
+        return False, "expected SHA-256 missing or invalid"
+    actual = sha256_file(path)
+    if actual != str(hash_value).lower():
+        return False, f"SHA-256 mismatch: {relative(path)}"
+    return True, f"hash-bound: {relative(path)}"
+
+
+def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
+    reference = reference or now_utc()
+    policy = load_object(POLICY_FILE)
+    protocol = load_object(PROTOCOL_FILE)
+    alpha_lock = load_object(ALPHA_LOCK_FILE)
+    runtime = load_object(RUNTIME_FILE)
+    paper_state = load_object(PAPER_STATE_FILE)
+    reconciliation = load_object(RECONCILIATION_FILE)
+
+    candidate_spec = protocol.get("candidate") if isinstance(protocol.get("candidate"), dict) else {}
+    candidate_id = str(candidate_spec.get("candidate_id") or "")
+    candidate = candidate_from_lock(alpha_lock, candidate_id)
+    frozen_utc = parse_utc(protocol.get("frozen_utc"))
+    window = protocol.get("forward_window") if isinstance(protocol.get("forward_window"), dict) else {}
+    forward_start = parse_utc(window.get("start_utc"))
+    forward_end = parse_utc(window.get("end_utc"))
+    ledger = ledger_summary(CANONICAL_LEDGER_FILE, forward_start)
+
+    protocol_checks: list[dict[str, Any]] = [
+        check("policy_schema", policy.get("schema") == "trading_prospective_after_cost_policy_v1", str(policy.get("schema"))),
+        check("protocol_schema", protocol.get("schema") == policy.get("protocol_schema"), str(protocol.get("schema"))),
+        check("protocol_status_frozen", protocol.get("status") == policy.get("required_protocol_status"), str(protocol.get("status"))),
+        check("freeze_explicitly_approved", protocol.get("freeze_approved") is True, str(protocol.get("freeze_approved"))),
+        check("freeze_timestamp_valid", frozen_utc is not None, str(protocol.get("frozen_utc"))),
+        check("candidate_registered", bool(candidate), candidate_id or "candidate id missing"),
+        check("candidate_financial_domain", candidate.get("domain") == policy.get("required_candidate_domain"), str(candidate.get("domain"))),
+        check("candidate_not_previously_proven", candidate.get("current_alpha_proven") is False, str(candidate.get("current_alpha_proven"))),
+    ]
+
+    parameter_ok, parameter_detail = validate_hash_bound_path(
+        candidate_spec.get("parameter_manifest_path"), candidate_spec.get("parameter_manifest_sha256")
+    )
+    protocol_checks.append(check("parameter_manifest_hash_bound", parameter_ok, parameter_detail))
+    source_hashes = candidate_spec.get("source_hashes")
+    source_hash_checks: list[dict[str, Any]] = []
+    if isinstance(source_hashes, dict) and source_hashes:
+        for path_value, expected_hash in sorted(source_hashes.items()):
+            source_ok, source_detail = validate_hash_bound_path(path_value, expected_hash)
+            source_hash_checks.append(check(f"candidate_source:{path_value}", source_ok, source_detail))
+    else:
+        source_hash_checks.append(check("candidate_sources_hash_bound", False, "no candidate source hashes locked"))
+    protocol_checks.extend(source_hash_checks)
+    entrypoint = str(candidate_spec.get("implementation_entrypoint") or "").strip()
+    protocol_checks.append(
+        check(
+            "candidate_entrypoint_hash_bound",
+            bool(entrypoint) and isinstance(source_hashes, dict) and entrypoint in source_hashes,
+            entrypoint or "implementation entrypoint missing",
+        )
+    )
+
+    universe = protocol.get("universe") if isinstance(protocol.get("universe"), dict) else {}
+    symbols = universe.get("symbols") if isinstance(universe.get("symbols"), list) else []
+    universe_ok, universe_detail = validate_hash_bound_path(
+        universe.get("provider_backed_snapshot_path"), universe.get("provider_backed_snapshot_sha256")
+    )
+    protocol_checks.extend(
+        [
+            check("universe_nonempty", bool(symbols) and all(str(symbol).strip() for symbol in symbols), f"symbol_count={len(symbols)}"),
+            check("universe_provider_snapshot_hash_bound", universe_ok, universe_detail),
+        ]
+    )
+
+    baseline = protocol.get("baseline") if isinstance(protocol.get("baseline"), dict) else {}
+    baseline_ok, baseline_detail = validate_hash_bound_path(baseline.get("source_path"), baseline.get("source_sha256"))
+    protocol_checks.extend(
+        [
+            check("baseline_id_locked", bool(str(baseline.get("baseline_id") or "").strip()), str(baseline.get("baseline_id"))),
+            check("baseline_method_locked", bool(str(baseline.get("method") or "").strip()), str(baseline.get("method"))),
+            check("baseline_source_hash_bound", baseline_ok, baseline_detail),
+        ]
+    )
+
+    costs = protocol.get("cost_model") if isinstance(protocol.get("cost_model"), dict) else {}
+    for component in policy.get("required_cost_components") or []:
+        value = costs.get(component)
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) >= 0.0
+        protocol_checks.append(check(f"cost_locked:{component}", valid, str(value)))
+    cost_floor = costs.get("roundtrip_floor_bps")
+    component_roundtrip = 2.0 * sum(
+        float(costs.get(name) or 0.0)
+        for name in ("fee_bps_per_side", "spread_bps_per_side", "slippage_bps_per_side", "impact_bps_per_side")
+    )
+    floor_valid = isinstance(cost_floor, (int, float)) and not isinstance(cost_floor, bool)
+    protocol_checks.append(
+        check(
+            "roundtrip_cost_floor_conservative",
+            floor_valid and float(cost_floor) >= component_roundtrip,
+            f"floor_bps={cost_floor}; component_roundtrip_bps={component_roundtrip}",
+        )
+    )
+
+    minimum_weeks = int(policy.get("minimum_forward_weeks") or 0)
+    minimum_round_trips = int(policy.get("minimum_completed_round_trips") or 0)
+    window_duration_weeks = None
+    if forward_start is not None and forward_end is not None:
+        window_duration_weeks = (forward_end - forward_start).total_seconds() / (7 * 24 * 3600)
+    protocol_checks.extend(
+        [
+            check("forward_start_after_freeze", frozen_utc is not None and forward_start is not None and forward_start > frozen_utc, f"freeze={protocol.get('frozen_utc')}; start={window.get('start_utc')}"),
+            check("forward_window_ordered", forward_start is not None and forward_end is not None and forward_end > forward_start, f"start={window.get('start_utc')}; end={window.get('end_utc')}"),
+            check("forward_window_minimum_duration", window_duration_weeks is not None and window_duration_weeks >= minimum_weeks, f"weeks={window_duration_weeks}; required={minimum_weeks}"),
+            check("never_before_scored_attested", window.get("never_before_scored") is True, str(window.get("never_before_scored"))),
+            check("minimum_round_trips_locked", int(window.get("minimum_completed_round_trips") or 0) >= minimum_round_trips, str(window.get("minimum_completed_round_trips"))),
+        ]
+    )
+
+    statistics = protocol.get("statistics") if isinstance(protocol.get("statistics"), dict) else {}
+    for field in policy.get("required_statistical_controls") or []:
+        value = statistics.get(field)
+        if field == "confidence_level":
+            valid = isinstance(value, (int, float)) and float(value) >= float(policy.get("minimum_confidence_level") or 0.0)
+        elif field == "rejection_threshold":
+            valid = isinstance(value, (int, float)) and 0.0 < float(value) < 1.0
+        else:
+            valid = bool(str(value or "").strip())
+        protocol_checks.append(check(f"statistic_locked:{field}", valid, str(value)))
+
+    configured_venue = str(candidate_spec.get("venue") or "")
+    observed_venue = ledger.get("venue")
+    runtime_paper_safe = (
+        str(runtime.get("mode") or runtime.get("runtime_mode") or "").lower() == "paper"
+        and runtime.get("allow_live_orders") is False
+        and runtime.get("kill_switch") is True
+    )
+    custody_checks = [
+        check("paper_runtime_fail_closed", runtime_paper_safe, "paper mode; live orders false; kill switch true"),
+        check("canonical_ledger_present", CANONICAL_LEDGER_FILE.exists(), relative(CANONICAL_LEDGER_FILE)),
+        check("ledger_reconciliation_pass", reconciliation.get("status") == "PASS" and reconciliation.get("raw_evidence_preserved") is True, str(reconciliation.get("status"))),
+        check("provider_symbol_gate_pass", paper_state.get("symbol_universe_gate_pass") is True, str(paper_state.get("symbol_universe_gate_pass"))),
+        check("protocol_venue_matches_observed_ledger", isinstance(observed_venue, str) and configured_venue == observed_venue, f"protocol={configured_venue}; observed={observed_venue}"),
+    ]
+
+    protocol_frozen = all(row["passed"] for row in protocol_checks)
+    custody_current = all(row["passed"] for row in custody_checks)
+    window_started = protocol_frozen and forward_start is not None and reference >= forward_start
+    prospective = bool(window_started and custody_current and int(ledger.get("forward_fill_count") or 0) > 0)
+
+    settlement_config = protocol.get("settlement") if isinstance(protocol.get("settlement"), dict) else {}
+    settlement_path = safe_root_path(settlement_config.get("receipt_path"))
+    settlement = load_object(settlement_path) if settlement_path and settlement_path.exists() else {}
+    protocol_sha256 = sha256_file(PROTOCOL_FILE) if PROTOCOL_FILE.exists() else None
+    settlement_generated = parse_utc(settlement.get("generated_utc"))
+    settlement_checks = [
+        check("settlement_receipt_present", bool(settlement), relative(settlement_path) if settlement_path else "settlement path missing"),
+        check("settlement_schema", settlement.get("schema") == policy.get("settlement_schema"), str(settlement.get("schema"))),
+        check("settlement_protocol_hash", settlement.get("protocol_sha256") == protocol_sha256, str(settlement.get("protocol_sha256"))),
+        check("settlement_candidate_match", settlement.get("candidate_id") == candidate_id, str(settlement.get("candidate_id"))),
+        check("settlement_venue_match", settlement.get("venue") == configured_venue, str(settlement.get("venue"))),
+        check("settlement_after_cost", settlement.get("after_cost") is True, str(settlement.get("after_cost"))),
+        check("settlement_prospective", settlement.get("prospective") is True, str(settlement.get("prospective"))),
+        check("settlement_start_match", settlement.get("forward_start_utc") == window.get("start_utc"), str(settlement.get("forward_start_utc"))),
+        check("settlement_end_match", settlement.get("forward_end_utc") == window.get("end_utc"), str(settlement.get("forward_end_utc"))),
+        check("settlement_after_window_end", forward_end is not None and settlement_generated is not None and settlement_generated >= forward_end, str(settlement.get("generated_utc"))),
+        check("settlement_minimum_duration", is_number(settlement.get("forward_weeks")) and float(settlement.get("forward_weeks")) >= minimum_weeks, str(settlement.get("forward_weeks"))),
+        check("settlement_minimum_round_trips", is_number(settlement.get("completed_round_trips")) and int(settlement.get("completed_round_trips")) >= minimum_round_trips, str(settlement.get("completed_round_trips"))),
+        check("settlement_net_excess_recorded", is_number(settlement.get("net_excess_return")), str(settlement.get("net_excess_return"))),
+        check("settlement_lower_bound_recorded", is_number(settlement.get("risk_adjusted_lower_confidence_bound")), str(settlement.get("risk_adjusted_lower_confidence_bound"))),
+        check("settlement_multiplicity_result_recorded", isinstance(settlement.get("multiplicity_correction_passed"), bool), str(settlement.get("multiplicity_correction_passed"))),
+        check("settlement_capacity_result_recorded", isinstance(settlement.get("capacity_and_liquidity_passed"), bool), str(settlement.get("capacity_and_liquidity_passed"))),
+        check("settlement_independent_replay_recorded", isinstance(settlement.get("independent_replay_complete"), bool), str(settlement.get("independent_replay_complete"))),
+        check("settlement_nulls_retained", settlement.get("null_and_failed_results_retained") is True, str(settlement.get("null_and_failed_results_retained"))),
+        check("settlement_execution_not_authorized", settlement.get("execution_authorized") is False, str(settlement.get("execution_authorized"))),
+    ]
+    settlement_source_hashes = settlement.get("source_hashes")
+    if not isinstance(settlement_source_hashes, dict) or not settlement_source_hashes:
+        settlement_checks.append(check("settlement_sources_hash_bound", False, "source hash binding missing"))
+    else:
+        for path_value, expected_hash in sorted(settlement_source_hashes.items()):
+            source_ok, source_detail = validate_hash_bound_path(path_value, expected_hash)
+            settlement_checks.append(check(f"settlement_source:{path_value}", source_ok, source_detail))
+
+    ledger_key = relative(CANONICAL_LEDGER_FILE)
+    baseline_key = str(baseline.get("source_path") or "")
+    required_settlement_hashes = {ledger_key, baseline_key}
+    if isinstance(source_hashes, dict):
+        required_settlement_hashes.update(str(path) for path in source_hashes)
+    for required_path in sorted(path for path in required_settlement_hashes if path):
+        expected_hash = settlement_source_hashes.get(required_path) if isinstance(settlement_source_hashes, dict) else None
+        required_ok, required_detail = validate_hash_bound_path(required_path, expected_hash)
+        settlement_checks.append(check(f"settlement_required_source:{required_path}", required_ok, required_detail))
+
+    promotion_checks = [
+        check("promotion_gate_declared", settlement.get("gate_pass") is True, str(settlement.get("gate_pass"))),
+        check("promotion_positive_net_excess", is_number(settlement.get("net_excess_return")) and float(settlement.get("net_excess_return")) > 0.0, str(settlement.get("net_excess_return"))),
+        check("promotion_positive_lower_bound", is_number(settlement.get("risk_adjusted_lower_confidence_bound")) and float(settlement.get("risk_adjusted_lower_confidence_bound")) > 0.0, str(settlement.get("risk_adjusted_lower_confidence_bound"))),
+        check("promotion_multiplicity_pass", settlement.get("multiplicity_correction_passed") is True, str(settlement.get("multiplicity_correction_passed"))),
+        check("promotion_capacity_pass", settlement.get("capacity_and_liquidity_passed") is True, str(settlement.get("capacity_and_liquidity_passed"))),
+        check("promotion_independent_replay", settlement.get("independent_replay_complete") is True, str(settlement.get("independent_replay_complete"))),
+    ]
+
+    evaluation_complete = bool(protocol_frozen and custody_current and prospective and all(row["passed"] for row in settlement_checks))
+    after_cost = bool(evaluation_complete and settlement.get("after_cost") is True)
+    gate_pass = bool(evaluation_complete and after_cost and all(row["passed"] for row in promotion_checks))
+    all_checks = protocol_checks + custody_checks + settlement_checks + promotion_checks
+    missing_gates = [row for row in all_checks if not row["passed"]]
+
+    if not protocol_frozen:
+        status = "BLOCKED_PROTOCOL_NOT_FROZEN"
+    elif not custody_current:
+        status = "BLOCKED_CUSTODY_OR_VENUE_MISMATCH"
+    elif not prospective:
+        status = "COLLECTING_FORWARD_PAPER_EVIDENCE"
+    elif not evaluation_complete:
+        status = "AWAITING_HASH_BOUND_SETTLEMENT"
+    elif gate_pass:
+        status = "PROSPECTIVE_AFTER_COST_GATE_PASS"
+    else:
+        status = "PROSPECTIVE_AFTER_COST_GATE_FAIL"
+
+    return {
+        "schema": SCHEMA,
+        "generated_utc": iso_utc(reference),
+        "status": status,
+        "gate_pass": gate_pass,
+        "after_cost": after_cost,
+        "prospective": prospective,
+        "evaluation_complete": evaluation_complete,
+        "protocol_frozen": protocol_frozen,
+        "protocol_id": protocol.get("protocol_id"),
+        "protocol_sha256": protocol_sha256,
+        "candidate_id": candidate_id,
+        "configured_venue": configured_venue,
+        "observed_venue": observed_venue,
+        "legacy_evidence_boundary": {
+            "legacy_fill_count": ledger.get("legacy_fill_count"),
+            "forward_fill_count": ledger.get("forward_fill_count"),
+            "legacy_fills_counted_as_prospective": False,
+            "statement": "Rows before the locked forward start are retained for custody but excluded from prospective evaluation.",
+        },
+        "ledger_observation": ledger,
+        "protocol_checks": protocol_checks,
+        "custody_checks": custody_checks,
+        "settlement_checks": settlement_checks,
+        "promotion_checks": promotion_checks,
+        "missing_gate_count": len(missing_gates),
+        "missing_gates": missing_gates,
+        "source_hashes": file_hashes(SOURCE_FILES),
+        "observed_artifact_hashes": file_hashes(OBSERVED_FILES),
+        "execution_authorized": False,
+        "capital_movement_allowed": False,
+        "public_performance_claim_allowed": False,
+        "claim_boundary": policy.get("claim_boundary"),
+        "safest_next_action": "Freeze one executable candidate, one provider-backed venue/universe, one passive baseline, the complete cost model, forward dates, and statistical controls before the first forward bar. Do not reuse legacy fills or start live trading.",
+    }
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def main() -> int:
+    receipt = build_receipt()
+    atomic_write_json(OUTPUT_FILE, receipt)
+    print(json.dumps({key: receipt[key] for key in ("status", "gate_pass", "after_cost", "prospective", "missing_gate_count")}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

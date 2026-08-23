@@ -1,0 +1,240 @@
+import importlib.util
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py"
+
+
+def load_module(monkeypatch, root: Path):
+    monkeypatch.setenv("LUMA_STACK_ROOT", str(root))
+    spec = importlib.util.spec_from_file_location("trading_prospective_after_cost_alpha", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_json(path: Path, payload) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def seed_blocked_workspace(root: Path) -> None:
+    policy = json.loads((ROOT / "config" / "trading_prospective_after_cost_policy_v1.json").read_text(encoding="utf-8"))
+    protocol = json.loads((ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json").read_text(encoding="utf-8"))
+    write_json(root / "config" / "trading_prospective_after_cost_policy_v1.json", policy)
+    write_json(root / "config" / "trading_prospective_after_cost_protocol_v1.json", protocol)
+    write_json(
+        root / "out" / "ops" / "alpha_edge_lock" / "alpha_edge_lock_engine_latest.json",
+        {
+            "preregistered_candidate_queue": [
+                {
+                    "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+                    "domain": "financial_alpha_research",
+                    "current_alpha_proven": False,
+                }
+            ]
+        },
+    )
+    write_json(
+        root / "config" / "runtime_control.json",
+        {"mode": "paper", "allow_live_orders": False, "kill_switch": True},
+    )
+    write_json(root / "out" / "paper_trade_state.json", {"symbol_universe_gate_pass": True})
+    write_json(
+        root / "out" / "execution" / "paper_ledger_reconciliation.json",
+        {"status": "PASS", "raw_evidence_preserved": True},
+    )
+    ledger = root / "out" / "execution" / "paper_trade_real_api_ledger_canonical.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(
+        json.dumps(
+            {
+                "event_type": "alpaca_fill",
+                "mode": "ALPACA_PAPER",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "side": "buy",
+                "symbol": "TEST",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_draft_protocol_excludes_legacy_fills_and_fails_closed(monkeypatch, tmp_path):
+    root = tmp_path / "stack"
+    seed_blocked_workspace(root)
+    module = load_module(monkeypatch, root)
+
+    receipt = module.build_receipt(datetime(2026, 8, 23, tzinfo=timezone.utc))
+
+    assert receipt["status"] == "BLOCKED_PROTOCOL_NOT_FROZEN"
+    assert receipt["gate_pass"] is False
+    assert receipt["after_cost"] is False
+    assert receipt["prospective"] is False
+    assert receipt["evaluation_complete"] is False
+    assert receipt["execution_authorized"] is False
+    assert receipt["capital_movement_allowed"] is False
+    assert receipt["legacy_evidence_boundary"]["legacy_fill_count"] == 1
+    assert receipt["legacy_evidence_boundary"]["forward_fill_count"] == 0
+    assert receipt["legacy_evidence_boundary"]["legacy_fills_counted_as_prospective"] is False
+    failed_ids = {row["id"] for row in receipt["missing_gates"]}
+    assert "protocol_status_frozen" in failed_ids
+    assert "protocol_venue_matches_observed_ledger" in failed_ids
+
+
+def test_ledger_summary_uses_locked_forward_start(monkeypatch, tmp_path):
+    root = tmp_path / "stack"
+    module = load_module(monkeypatch, root)
+    ledger = root / "ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"event_type": "alpaca_fill", "mode": "ALPACA_PAPER", "timestamp": "2026-01-01T00:00:00Z"},
+        {"event_type": "alpaca_fill", "mode": "ALPACA_PAPER", "timestamp": "2026-02-01T00:00:00Z"},
+    ]
+    ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    summary = module.ledger_summary(ledger, datetime(2026, 1, 15, tzinfo=timezone.utc))
+
+    assert summary["fill_count"] == 2
+    assert summary["legacy_fill_count"] == 1
+    assert summary["forward_fill_count"] == 1
+
+
+def test_path_validation_rejects_escape(monkeypatch, tmp_path):
+    module = load_module(monkeypatch, tmp_path / "stack")
+
+    passed, detail = module.validate_hash_bound_path("../outside.json", "0" * 64)
+
+    assert passed is False
+    assert "invalid" in detail
+
+
+def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch, tmp_path):
+    root = tmp_path / "stack"
+    seed_blocked_workspace(root)
+    module = load_module(monkeypatch, root)
+    candidate = root / "code" / "candidate.py"
+    parameters = root / "config" / "candidate_parameters.json"
+    universe = root / "out" / "provider_universe.json"
+    baseline = root / "out" / "passive_baseline.json"
+    for path, content in (
+        (candidate, "CANDIDATE = 'locked'\n"),
+        (parameters, "{}\n"),
+        (universe, '{"symbols":["TEST"]}\n'),
+        (baseline, '{"baseline":"passive"}\n'),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    ledger = root / "out" / "execution" / "paper_trade_real_api_ledger_canonical.jsonl"
+    ledger.write_text(
+        json.dumps(
+            {
+                "event_type": "alpaca_fill",
+                "mode": "ALPACA_PAPER",
+                "timestamp": "2026-01-03T00:00:00Z",
+                "side": "buy",
+                "symbol": "TEST",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    protocol_path = root / "config" / "trading_prospective_after_cost_protocol_v1.json"
+    protocol = json.loads(protocol_path.read_text(encoding="utf-8"))
+    protocol.update(
+        {
+            "status": "FROZEN",
+            "freeze_approved": True,
+            "frozen_utc": "2026-01-01T00:00:00Z",
+            "candidate": {
+                "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+                "domain": "financial_alpha_research",
+                "venue": "ALPACA_PAPER",
+                "implementation_entrypoint": "code/candidate.py",
+                "parameter_manifest_path": "config/candidate_parameters.json",
+                "parameter_manifest_sha256": module.sha256_file(parameters),
+                "source_hashes": {"code/candidate.py": module.sha256_file(candidate)},
+            },
+            "universe": {
+                "symbols": ["TEST"],
+                "provider_backed_snapshot_path": "out/provider_universe.json",
+                "provider_backed_snapshot_sha256": module.sha256_file(universe),
+            },
+            "baseline": {
+                "baseline_id": "passive_test",
+                "method": "buy_and_hold",
+                "source_path": "out/passive_baseline.json",
+                "source_sha256": module.sha256_file(baseline),
+            },
+            "cost_model": {
+                "fee_bps_per_side": 1.0,
+                "spread_bps_per_side": 1.0,
+                "slippage_bps_per_side": 1.0,
+                "impact_bps_per_side": 1.0,
+                "roundtrip_floor_bps": 10.0,
+            },
+            "forward_window": {
+                "start_utc": "2026-01-02T00:00:00Z",
+                "end_utc": "2026-07-03T00:00:00Z",
+                "never_before_scored": True,
+                "minimum_forward_weeks": 26,
+                "minimum_completed_round_trips": 100,
+            },
+            "statistics": {
+                "primary_metric": "net_excess_return",
+                "risk_adjusted_metric": "deflated_sharpe",
+                "confidence_level": 0.95,
+                "multiplicity_method": "white_reality_check",
+                "rejection_threshold": 0.05,
+            },
+            "settlement": {
+                "receipt_path": "out/ops/negative_settlement.json",
+                "independent_replay_required": True,
+            },
+        }
+    )
+    write_json(protocol_path, protocol)
+    settlement_path = root / "out" / "ops" / "negative_settlement.json"
+    settlement = {
+        "schema": "trading_prospective_after_cost_settlement_v1",
+        "generated_utc": "2026-07-04T00:00:00Z",
+        "protocol_sha256": module.sha256_file(protocol_path),
+        "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+        "venue": "ALPACA_PAPER",
+        "forward_start_utc": "2026-01-02T00:00:00Z",
+        "forward_end_utc": "2026-07-03T00:00:00Z",
+        "forward_weeks": 26.0,
+        "completed_round_trips": 100,
+        "net_excess_return": -0.01,
+        "risk_adjusted_lower_confidence_bound": -0.02,
+        "after_cost": True,
+        "prospective": True,
+        "multiplicity_correction_passed": False,
+        "capacity_and_liquidity_passed": False,
+        "independent_replay_complete": False,
+        "null_and_failed_results_retained": True,
+        "gate_pass": False,
+        "execution_authorized": False,
+        "source_hashes": {
+            "code/candidate.py": module.sha256_file(candidate),
+            "out/execution/paper_trade_real_api_ledger_canonical.jsonl": module.sha256_file(ledger),
+            "out/passive_baseline.json": module.sha256_file(baseline),
+        },
+    }
+    write_json(settlement_path, settlement)
+
+    receipt = module.build_receipt(datetime(2026, 7, 4, tzinfo=timezone.utc))
+
+    assert receipt["protocol_frozen"] is True
+    assert receipt["prospective"] is True
+    assert receipt["evaluation_complete"] is True
+    assert receipt["after_cost"] is True
+    assert receipt["gate_pass"] is False
+    assert receipt["status"] == "PROSPECTIVE_AFTER_COST_GATE_FAIL"
+    assert receipt["public_performance_claim_allowed"] is False

@@ -1,0 +1,53 @@
+{
+  "schema": "trading_prospective_after_cost_protocol_v1",
+  "protocol_id": "geom_regime_switch_forward_net_alpha_v1",
+  "status": "DRAFT_NOT_FROZEN",
+  "freeze_approved": false,
+  "frozen_utc": null,
+  "candidate": {
+    "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+    "domain": "financial_alpha_research",
+    "venue": "KRAKEN_PAPER",
+    "implementation_entrypoint": null,
+    "parameter_manifest_path": null,
+    "parameter_manifest_sha256": null,
+    "source_hashes": {}
+  },
+  "universe": {
+    "symbols": [],
+    "provider_backed_snapshot_path": null,
+    "provider_backed_snapshot_sha256": null
+  },
+  "baseline": {
+    "baseline_id": null,
+    "method": null,
+    "source_path": null,
+    "source_sha256": null
+  },
+  "cost_model": {
+    "fee_bps_per_side": null,
+    "spread_bps_per_side": null,
+    "slippage_bps_per_side": null,
+    "impact_bps_per_side": null,
+    "roundtrip_floor_bps": null
+  },
+  "forward_window": {
+    "start_utc": null,
+    "end_utc": null,
+    "never_before_scored": false,
+    "minimum_forward_weeks": 26,
+    "minimum_completed_round_trips": 100
+  },
+  "statistics": {
+    "primary_metric": null,
+    "risk_adjusted_metric": null,
+    "confidence_level": 0.95,
+    "multiplicity_method": null,
+    "rejection_threshold": null
+  },
+  "settlement": {
+    "receipt_path": null,
+    "independent_replay_required": true
+  },
+  "claim_boundary": "Draft only. No forward window has started, no legacy fill is prospective evidence, and no trading or performance claim is authorized."
+}

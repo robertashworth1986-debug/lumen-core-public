@@ -1,0 +1,39 @@
+{
+  "schema": "trading_prospective_after_cost_policy_v1",
+  "protocol_schema": "trading_prospective_after_cost_protocol_v1",
+  "settlement_schema": "trading_prospective_after_cost_settlement_v1",
+  "minimum_forward_weeks": 26,
+  "minimum_completed_round_trips": 100,
+  "minimum_confidence_level": 0.95,
+  "required_candidate_domain": "financial_alpha_research",
+  "required_protocol_status": "FROZEN",
+  "required_cost_components": [
+    "fee_bps_per_side",
+    "spread_bps_per_side",
+    "slippage_bps_per_side",
+    "impact_bps_per_side",
+    "roundtrip_floor_bps"
+  ],
+  "required_statistical_controls": [
+    "primary_metric",
+    "risk_adjusted_metric",
+    "confidence_level",
+    "multiplicity_method",
+    "rejection_threshold"
+  ],
+  "promotion_requirements": {
+    "positive_net_excess_return": true,
+    "positive_risk_adjusted_lower_confidence_bound": true,
+    "multiplicity_correction_passed": true,
+    "capacity_and_liquidity_passed": true,
+    "independent_replay_complete": true,
+    "null_and_failed_results_retained": true
+  },
+  "authority": {
+    "paper_only": true,
+    "allow_live_orders": false,
+    "allow_capital_movement": false,
+    "allow_public_performance_claims_before_gate": false
+  },
+  "claim_boundary": "This policy governs one preregistered paper-only forward evaluation. Historical paper fills, development backtests, internal scores, and a passing control-plane audit do not prove alpha, fill quality, profitability, adoption, or permission to trade."
+}

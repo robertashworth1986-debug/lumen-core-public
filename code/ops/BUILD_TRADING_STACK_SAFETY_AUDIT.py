@@ -66,6 +66,8 @@ EXTERNAL_VALIDATION_FILE = OUT_OPS / "external_validation_500_sprint_latest.json
 REVIEWER_FRONT_DOOR_FILE = OUT_OPS / "current_reviewer_front_door_latest.json"
 ROLLING_PERFORMANCE_FILE = ROOT / "out" / "rolling_performance.json"
 PROSPECTIVE_ALPHA_RECEIPT_FILE = OUT_OPS / "trading_prospective_after_cost_alpha_latest.json"
+PROSPECTIVE_ALPHA_POLICY_FILE = CONFIG / "trading_prospective_after_cost_policy_v1.json"
+PROSPECTIVE_ALPHA_PROTOCOL_FILE = CONFIG / "trading_prospective_after_cost_protocol_v1.json"
 SECURITY_REVIEW_FILE = OUT_OPS / "trading_security_review_latest.json"
 INCIDENT_DRILL_FILE = OUT_OPS / "trading_incident_drill_latest.json"
 PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
@@ -103,6 +105,11 @@ OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     ROOT / "config" / "trading_operational_review_policy_v1.json",
     PRODUCTION_SLO_EPOCH_FILE,
+)
+PROSPECTIVE_ALPHA_REQUIRED_SOURCES = (
+    ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    PROSPECTIVE_ALPHA_POLICY_FILE,
+    PROSPECTIVE_ALPHA_PROTOCOL_FILE,
 )
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
@@ -159,6 +166,26 @@ def receipt_binding_status(
         if str(source_hashes.get(key) or "") != sha256_file(path):
             return False, f"source hash mismatch: {key}"
     return True, f"fresh and hash-bound across {len(required_sources)} required sources"
+
+
+def prospective_alpha_gate_status(receipt: dict[str, Any]) -> tuple[bool, bool, str]:
+    current, detail = receipt_binding_status(
+        receipt,
+        PROSPECTIVE_ALPHA_REQUIRED_SOURCES,
+        max_age_hours=24.0,
+    )
+    passed = bool(
+        current
+        and receipt.get("schema") == "trading_prospective_after_cost_alpha_receipt_v1"
+        and receipt.get("protocol_frozen") is True
+        and receipt.get("evaluation_complete") is True
+        and receipt.get("gate_pass") is True
+        and receipt.get("after_cost") is True
+        and receipt.get("prospective") is True
+        and receipt.get("execution_authorized") is False
+        and receipt.get("capital_movement_allowed") is False
+    )
+    return passed, current, detail
 
 
 def parse_dt(value: Any) -> datetime | None:
@@ -533,6 +560,9 @@ def build_audit() -> dict[str, Any]:
         OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES,
         max_age_hours=24.0,
     )
+    prospective_alpha_passed, prospective_alpha_current, prospective_alpha_detail = (
+        prospective_alpha_gate_status(prospective_alpha)
+    )
 
     canonical_runtime = runtime_summary(RUNTIME_FILE)
     legacy_runtime = runtime_summary(LEGACY_RUNTIME_FILE)
@@ -825,11 +855,6 @@ def build_audit() -> dict[str, Any]:
         and frequency_review.get("independently_validated") is True
         and str(frequency_review.get("decision") or "").upper().startswith("PROMOTE")
     )
-    prospective_alpha_passed = bool(
-        prospective_alpha.get("gate_pass") is True
-        and prospective_alpha.get("after_cost") is True
-        and prospective_alpha.get("prospective") is True
-    )
     public_release_current = bool(
         reviewer_summary.get("public_release_allowed") is True
         and int(safe_float(reviewer_summary.get("public_endpoint_passed_count"), 0.0))
@@ -1088,6 +1113,12 @@ def build_audit() -> dict[str, Any]:
                 "frequency_decision": frequency_review.get("decision"),
                 "robust_edge_passed": robust_edge_passed,
                 "prospective_after_cost_gate_passed": prospective_alpha_passed,
+                "prospective_after_cost_receipt_current": prospective_alpha_current,
+                "prospective_after_cost_receipt_detail": prospective_alpha_detail,
+                "prospective_after_cost_status": prospective_alpha.get("status"),
+                "prospective_after_cost_missing_gate_count": int(
+                    safe_float(prospective_alpha.get("missing_gate_count"), 0.0)
+                ),
             },
             "independent_validation": {
                 "attestation_complete": attestation_complete,
