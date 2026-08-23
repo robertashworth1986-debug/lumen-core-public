@@ -1,0 +1,34 @@
+{
+  "schema": "trading_candidate_disposition_v1",
+  "generated_from_audit": {
+    "path": "docs/ALPHA_EDGE_EVIDENCE_AUDIT_2026-07-29.md",
+    "sha256": "b2edfaebae170f3b93dedc77a065ffc8d053fdff21ca73a5df65f5ef84ca4981"
+  },
+  "candidates": [
+    {
+      "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+      "disposition": "REJECTED_KNOWN_INVALID",
+      "effective_utc": "2026-07-29T00:00:00Z",
+      "evidence_source": "top_system_strategy_baseline",
+      "reasons": [
+        "same_bar_feature_and_return_leakage",
+        "winner_selected_on_reported_test_sample_across_364_candidates",
+        "no_defensible_transaction_cost_or_capacity_model",
+        "insufficient_single_day_721_row_sample",
+        "incorrect_one_minute_crypto_annualization"
+      ],
+      "requalification_requirements": [
+        "replace_same_bar_features_with_strictly_lagged_executable_features",
+        "freeze_one_candidate_before_an_untouched_holdout",
+        "lock_venue_realistic_cost_and_capacity_contract",
+        "apply_multiple_testing_correction",
+        "bind_code_parameters_data_and_environment_hashes",
+        "pass_independent_or_prospective_replication"
+      ],
+      "forward_budget_allowed": false,
+      "live_trading_allowed": false,
+      "public_performance_claim_allowed": false
+    }
+  ],
+  "claim_boundary": "A rejected candidate may remain in historical custody records but cannot enter a preregistration, promotion, live-trading, capital, or public-performance-claim queue until a new receipt satisfies every requalification requirement."
+}

@@ -6,6 +6,7 @@
   "minimum_completed_round_trips": 100,
   "minimum_confidence_level": 0.95,
   "required_candidate_domain": "financial_alpha_research",
+  "required_candidate_status": "QUALIFIED_FOR_PROSPECTIVE_FREEZE",
   "required_protocol_status": "FROZEN",
   "required_cost_components": [
     "fee_bps_per_side",

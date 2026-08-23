@@ -205,6 +205,11 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         check("freeze_timestamp_valid", frozen_utc is not None, str(protocol.get("frozen_utc"))),
         check("candidate_registered", bool(candidate), candidate_id or "candidate id missing"),
         check("candidate_financial_domain", candidate.get("domain") == policy.get("required_candidate_domain"), str(candidate.get("domain"))),
+        check(
+            "candidate_qualified_for_freeze",
+            candidate.get("current_status") == policy.get("required_candidate_status"),
+            str(candidate.get("current_status")),
+        ),
         check("candidate_not_previously_proven", candidate.get("current_alpha_proven") is False, str(candidate.get("current_alpha_proven"))),
     ]
 
@@ -376,7 +381,10 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     all_checks = protocol_checks + custody_checks + settlement_checks + promotion_checks
     missing_gates = [row for row in all_checks if not row["passed"]]
 
-    if not protocol_frozen:
+    no_qualified_candidate = protocol.get("status") == "BLOCKED_NO_QUALIFIED_CANDIDATE"
+    if no_qualified_candidate:
+        status = "BLOCKED_NO_QUALIFIED_CANDIDATE"
+    elif not protocol_frozen:
         status = "BLOCKED_PROTOCOL_NOT_FROZEN"
     elif not custody_current:
         status = "BLOCKED_CUSTODY_OR_VENUE_MISMATCH"
@@ -388,6 +396,19 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         status = "PROSPECTIVE_AFTER_COST_GATE_PASS"
     else:
         status = "PROSPECTIVE_AFTER_COST_GATE_FAIL"
+
+    safest_next_action = (
+        "Qualify one strictly causal financial candidate before freezing any protocol: remove leakage, "
+        "lock one executable implementation and provider-backed universe, define realistic costs and "
+        "capacity, and bind code, parameters, data, baseline, dates, and statistical controls. Do not "
+        "reuse the rejected candidate, legacy fills, or start live trading."
+        if no_qualified_candidate
+        else (
+            "Freeze one executable candidate, one provider-backed venue/universe, one passive "
+            "baseline, the complete cost model, forward dates, and statistical controls before the "
+            "first forward bar. Do not reuse legacy fills or start live trading."
+        )
+    )
 
     return {
         "schema": SCHEMA,
@@ -422,7 +443,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "capital_movement_allowed": False,
         "public_performance_claim_allowed": False,
         "claim_boundary": policy.get("claim_boundary"),
-        "safest_next_action": "Freeze one executable candidate, one provider-backed venue/universe, one passive baseline, the complete cost model, forward dates, and statistical controls before the first forward bar. Do not reuse legacy fills or start live trading.",
+        "safest_next_action": safest_next_action,
     }
 
 

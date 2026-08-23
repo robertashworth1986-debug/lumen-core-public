@@ -32,8 +32,9 @@ def seed_blocked_workspace(root: Path) -> None:
         {
             "preregistered_candidate_queue": [
                 {
-                    "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+                    "candidate_id": "qualified_test_candidate_v1",
                     "domain": "financial_alpha_research",
+                    "current_status": "QUALIFIED_FOR_PROSPECTIVE_FREEZE",
                     "current_alpha_proven": False,
                 }
             ]
@@ -72,7 +73,7 @@ def test_draft_protocol_excludes_legacy_fills_and_fails_closed(monkeypatch, tmp_
 
     receipt = module.build_receipt(datetime(2026, 8, 23, tzinfo=timezone.utc))
 
-    assert receipt["status"] == "BLOCKED_PROTOCOL_NOT_FROZEN"
+    assert receipt["status"] == "BLOCKED_NO_QUALIFIED_CANDIDATE"
     assert receipt["gate_pass"] is False
     assert receipt["after_cost"] is False
     assert receipt["prospective"] is False
@@ -85,6 +86,8 @@ def test_draft_protocol_excludes_legacy_fills_and_fails_closed(monkeypatch, tmp_
     failed_ids = {row["id"] for row in receipt["missing_gates"]}
     assert "protocol_status_frozen" in failed_ids
     assert "protocol_venue_matches_observed_ledger" in failed_ids
+    assert "candidate_qualified_for_freeze" in failed_ids
+    assert "Qualify one strictly causal financial candidate" in receipt["safest_next_action"]
 
 
 def test_ledger_summary_uses_locked_forward_start(monkeypatch, tmp_path):
@@ -153,7 +156,7 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
             "freeze_approved": True,
             "frozen_utc": "2026-01-01T00:00:00Z",
             "candidate": {
-                "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+                "candidate_id": "qualified_test_candidate_v1",
                 "domain": "financial_alpha_research",
                 "venue": "ALPACA_PAPER",
                 "implementation_entrypoint": "code/candidate.py",
@@ -205,7 +208,7 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
         "schema": "trading_prospective_after_cost_settlement_v1",
         "generated_utc": "2026-07-04T00:00:00Z",
         "protocol_sha256": module.sha256_file(protocol_path),
-        "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
+        "candidate_id": "qualified_test_candidate_v1",
         "venue": "ALPACA_PAPER",
         "forward_start_utc": "2026-01-02T00:00:00Z",
         "forward_end_utc": "2026-07-03T00:00:00Z",

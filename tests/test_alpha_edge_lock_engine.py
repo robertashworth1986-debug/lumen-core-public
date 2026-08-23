@@ -129,6 +129,21 @@ def test_candidate_queue_is_bounded_and_control_candidate_is_not_financial_alpha
     assert all(candidate["current_alpha_proven"] is False for candidate in queue)
     assert all(candidate["live_trading_allowed"] is False for candidate in queue)
     assert all(candidate["capital_deployment_allowed"] is False for candidate in queue)
+    assert all(
+        candidate["candidate_id"] != "geom_regime_switch_forward_net_alpha_v1"
+        for candidate in queue
+    )
+
+    rejected = next(
+        candidate
+        for candidate in payload["not_queued_for_promotion"]
+        if candidate["candidate"] == "geom_regime_switch_forward_net_alpha_v1"
+    )
+    assert rejected["disposition"] == "REJECTED_KNOWN_INVALID"
+    assert rejected["forward_budget_allowed"] is False
+    assert "same_bar_feature_and_return_leakage" in rejected["reason"]
+    assert payload["candidate_disposition_control"]["rejected_candidate_count"] == 1
+    assert payload["candidate_disposition_control"]["audit_source_hash_valid"] is True
 
     control = next(
         candidate

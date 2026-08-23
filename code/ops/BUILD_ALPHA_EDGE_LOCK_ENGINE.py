@@ -19,6 +19,8 @@ SYMBOL_TIMING_EDGE_PATH = ROOT / "out" / "ops" / "symbol_timing_edge_latest.json
 KURAMOTO_CROSS_SECTOR_PATH = ROOT / "out" / "ops" / "kuramoto_cross_sector_benchmark_latest.json"
 BRANCHING_LIVE_BREADTH_PATH = ROOT / "out" / "ops" / "branching_live_breadth_replay_latest.json"
 GEOMETRY_CONFIRMATORY_PATH = ROOT / "out" / "ops" / "geometry_confirmatory_promotion_audit_latest.json"
+CANDIDATE_DISPOSITION_PATH = ROOT / "config" / "trading_candidate_disposition_v1.json"
+ALPHA_EVIDENCE_AUDIT_PATH = ROOT / "docs" / "ALPHA_EDGE_EVIDENCE_AUDIT_2026-07-29.md"
 
 HEARTBEAT_LATEST_PATH = OUT_DIR / "alpha_edge_lock_engine_heartbeat_latest.json"
 
@@ -542,6 +544,7 @@ def build_candidate_queue(
     kraken: dict[str, Any],
     symbol_timing: dict[str, Any],
     brachistochrone: dict[str, Any],
+    candidate_dispositions: dict[str, Any],
 ) -> list[dict[str, Any]]:
     top_candidate = as_dict(top_system.get("candidate"))
     queue: list[dict[str, Any]] = [
@@ -706,7 +709,19 @@ def build_candidate_queue(
             "physical_control_deployment_allowed": False,
         },
     ]
-    return queue[:3]
+    disposition_by_id = {
+        str(row.get("candidate_id") or ""): row
+        for row in as_list(candidate_dispositions.get("candidates"))
+        if isinstance(row, dict) and str(row.get("candidate_id") or "")
+    }
+    return [
+        candidate
+        for candidate in queue
+        if as_dict(disposition_by_id.get(str(candidate.get("candidate_id") or ""))).get(
+            "disposition"
+        )
+        != "REJECTED_KNOWN_INVALID"
+    ][:3]
 
 
 def build_payload(
@@ -719,6 +734,7 @@ def build_payload(
     kuramoto: dict[str, Any] | None = None,
     branching_replay: dict[str, Any] | None = None,
     geometry_confirmatory: dict[str, Any] | None = None,
+    candidate_dispositions: dict[str, Any] | None = None,
     sim_runs: int = 5000,
     alpha_threshold: float = 78.0,
     edge_threshold: float = 72.0,
@@ -761,6 +777,11 @@ def build_payload(
         load_json(GEOMETRY_CONFIRMATORY_PATH, {})
         if geometry_confirmatory is None
         else as_dict(geometry_confirmatory)
+    )
+    candidate_dispositions = (
+        load_json(CANDIDATE_DISPOSITION_PATH, {})
+        if candidate_dispositions is None
+        else as_dict(candidate_dispositions)
     )
 
     normalized = {
@@ -845,6 +866,28 @@ def build_payload(
         kraken=kraken,
         symbol_timing=timing,
         brachistochrone=brachistochrone,
+        candidate_dispositions=candidate_dispositions,
+    )
+
+    rejected_candidates = [
+        {
+            "candidate": row.get("candidate_id"),
+            "disposition": row.get("disposition"),
+            "reason": ", ".join(str(reason) for reason in as_list(row.get("reasons"))),
+            "forward_budget_allowed": False,
+            "requalification_requirements": as_list(row.get("requalification_requirements")),
+        }
+        for row in as_list(candidate_dispositions.get("candidates"))
+        if isinstance(row, dict) and row.get("disposition") == "REJECTED_KNOWN_INVALID"
+    ]
+    disposition_audit = as_dict(candidate_dispositions.get("generated_from_audit"))
+    disposition_audit_hash = (
+        sha256_file(ALPHA_EVIDENCE_AUDIT_PATH) if ALPHA_EVIDENCE_AUDIT_PATH.exists() else None
+    )
+    disposition_audit_hash_valid = (
+        disposition_audit.get("path")
+        == str(ALPHA_EVIDENCE_AUDIT_PATH.relative_to(ROOT)).replace("\\", "/")
+        and disposition_audit.get("sha256") == disposition_audit_hash
     )
 
     top_problem = problem_stack[0].get("problem_statement") if problem_stack else None
@@ -919,6 +962,16 @@ def build_payload(
         },
         "evidence_sources": normalized,
         "source_artifact_receipts": receipts,
+        "candidate_disposition_control": {
+            "schema": candidate_dispositions.get("schema"),
+            "path": str(CANDIDATE_DISPOSITION_PATH.relative_to(ROOT)).replace("\\", "/"),
+            "sha256": sha256_file(CANDIDATE_DISPOSITION_PATH),
+            "audit_source": disposition_audit,
+            "audit_source_observed_sha256": disposition_audit_hash,
+            "audit_source_hash_valid": disposition_audit_hash_valid,
+            "rejected_candidate_count": len(rejected_candidates),
+            "claim_boundary": candidate_dispositions.get("claim_boundary"),
+        },
         "negative_results_retained": {
             "benchmark_beater": benchmark.get("overall_verdict"),
             "kraken_institutional_research_candidate_count": kraken.get(
@@ -938,7 +991,7 @@ def build_payload(
             ),
         },
         "preregistered_candidate_queue": candidate_queue,
-        "not_queued_for_promotion": [
+        "not_queued_for_promotion": rejected_candidates + [
             {
                 "candidate": "kuramoto_phase_coupling",
                 "reason": (

@@ -1,13 +1,13 @@
 {
   "schema": "trading_prospective_after_cost_protocol_v1",
-  "protocol_id": "geom_regime_switch_forward_net_alpha_v1",
-  "status": "DRAFT_NOT_FROZEN",
+  "protocol_id": null,
+  "status": "BLOCKED_NO_QUALIFIED_CANDIDATE",
   "freeze_approved": false,
   "frozen_utc": null,
   "candidate": {
-    "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
-    "domain": "financial_alpha_research",
-    "venue": "KRAKEN_PAPER",
+    "candidate_id": null,
+    "domain": null,
+    "venue": null,
     "implementation_entrypoint": null,
     "parameter_manifest_path": null,
     "parameter_manifest_sha256": null,
@@ -49,5 +49,5 @@
     "receipt_path": null,
     "independent_replay_required": true
   },
-  "claim_boundary": "Draft only. No forward window has started, no legacy fill is prospective evidence, and no trading or performance claim is authorized."
+  "claim_boundary": "No candidate is qualified for a prospective freeze. The prior geometry/regime-switch candidate is rejected as known-invalid alpha evidence. No forward window has started, no legacy fill is prospective evidence, and no trading or performance claim is authorized."
 }
