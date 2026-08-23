@@ -44,7 +44,14 @@ def seed_blocked_workspace(root: Path) -> None:
         root / "config" / "runtime_control.json",
         {"mode": "paper", "allow_live_orders": False, "kill_switch": True},
     )
-    write_json(root / "out" / "paper_trade_state.json", {"symbol_universe_gate_pass": True})
+    write_json(
+        root / "out" / "paper_trade_state.json",
+        {
+            "symbol_universe_gate_pass": True,
+            "execution_intent_manifest_valid": True,
+            "execution_intent_gate": "VERIFIED_PAPER_EXECUTION_INTENT",
+        },
+    )
     write_json(
         root / "out" / "execution" / "paper_ledger_reconciliation.json",
         {"status": "PASS", "raw_evidence_preserved": True},
@@ -128,7 +135,21 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     for path, content in (
         (candidate, "CANDIDATE = 'locked'\n"),
         (parameters, "{}\n"),
-        (universe, '{"symbols":["TEST"]}\n'),
+        (
+            universe,
+            json.dumps(
+                {
+                    "schema": "fblh_provider_universe_snapshot_v1",
+                    "candidate_id": "qualified_test_candidate_v1",
+                    "venue": "ALPACA_PAPER",
+                    "expected_symbols": ["TEST"],
+                    "accepted_assets": [{"symbol": "TEST"}],
+                    "rejected_assets": [],
+                    "gate_pass": True,
+                }
+            )
+            + "\n",
+        ),
         (baseline, '{"baseline":"passive"}\n'),
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,3 +262,36 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     assert receipt["gate_pass"] is False
     assert receipt["status"] == "PROSPECTIVE_AFTER_COST_GATE_FAIL"
     assert receipt["public_performance_claim_allowed"] is False
+
+
+def test_frozen_protocol_rejects_provider_snapshot_symbol_drift(monkeypatch, tmp_path):
+    root = tmp_path / "stack"
+    seed_blocked_workspace(root)
+    module = load_module(monkeypatch, root)
+    snapshot = root / "out" / "provider_universe.json"
+    write_json(
+        snapshot,
+        {
+            "candidate_id": "qualified_test_candidate_v1",
+            "venue": "ALPACA_PAPER",
+            "expected_symbols": ["OTHER"],
+            "accepted_assets": [{"symbol": "OTHER"}],
+            "rejected_assets": [],
+            "gate_pass": True,
+        },
+    )
+    protocol_path = root / "config" / "trading_prospective_after_cost_protocol_v1.json"
+    protocol = json.loads(protocol_path.read_text(encoding="utf-8"))
+    protocol["universe"] = {
+        "symbols": ["TEST"],
+        "provider_backed_snapshot_path": "out/provider_universe.json",
+        "provider_backed_snapshot_sha256": module.sha256_file(snapshot),
+    }
+    write_json(protocol_path, protocol)
+
+    receipt = module.build_receipt(datetime(2026, 8, 23, tzinfo=timezone.utc))
+    checks = {row["id"]: row for row in receipt["protocol_checks"]}
+
+    assert checks["universe_provider_snapshot_hash_bound"]["passed"] is True
+    assert checks["universe_matches_provider_snapshot"]["passed"] is False
+    assert receipt["protocol_frozen"] is False

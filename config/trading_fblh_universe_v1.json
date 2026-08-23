@@ -1,0 +1,30 @@
+{
+  "schema": "trading_fblh_universe_v1",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "venue": "ALPACA_PAPER",
+  "status": "INTENDED_UNIVERSE_REVISED_FOR_PROVIDER_ELIGIBILITY_ONLY",
+  "symbols": ["SPY", "QQQ", "IWM", "DIA", "GLD", "TLT"],
+  "qualification_exclusions": [
+    {
+      "symbol": "USO",
+      "reason": "The first read-only provider eligibility check found shortable=false and easy_to_borrow=false. The symbol was excluded before any candidate performance data was fetched or scored.",
+      "performance_examined_for_decision": false
+    }
+  ],
+  "provider_asset_requirements": {
+    "status": "active",
+    "asset_class": "us_equity",
+    "tradable": true,
+    "fractionable": true,
+    "shortable": true,
+    "easy_to_borrow": true
+  },
+  "selection_basis": "A bounded cross-asset ETF panel spanning broad equity, growth equity, small-cap equity, large-cap equity, gold, long-duration Treasury, and oil exposures. The panel is fixed before provider verification and excludes individual-company event risk.",
+  "authority": {
+    "paper_observation_only": true,
+    "live_orders_allowed": false,
+    "capital_movement_allowed": false,
+    "public_performance_claim_allowed": false
+  },
+  "claim_boundary": "This file defines intended research symbols only. It is not provider evidence, a prospective freeze, an alpha result, or authority to trade."
+}

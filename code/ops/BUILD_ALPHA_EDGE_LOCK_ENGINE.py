@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -151,6 +152,190 @@ def sha256_file(path: Path) -> str | None:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def resolve_root_artifact(path_value: Any) -> Path | None:
+    raw = str(path_value or "").strip()
+    if not raw:
+        return None
+    candidate = (ROOT / raw).resolve()
+    try:
+        candidate.relative_to(ROOT.resolve())
+    except ValueError:
+        return None
+    return candidate
+
+
+def bound_artifact(reference: Any, *, json_required: bool = True) -> tuple[Path | None, Any, bool]:
+    entry = as_dict(reference)
+    path = resolve_root_artifact(entry.get("path"))
+    expected_sha256 = str(entry.get("sha256") or "").lower().strip()
+    if (
+        path is None
+        or len(expected_sha256) != 64
+        or sha256_file(path) != expected_sha256
+    ):
+        return path, {} if json_required else None, False
+    if not json_required:
+        return path, None, True
+    payload = load_json(path, {})
+    return path, payload, isinstance(payload, dict) and bool(payload)
+
+
+def validate_fblh_provider_adapter(
+    scope: dict[str, Any], candidate_id: str
+) -> bool:
+    reference = as_dict(scope.get("provider_aligned_market_data_adapter"))
+    source_path = resolve_root_artifact(reference.get("source_path"))
+    receipt_path = resolve_root_artifact(reference.get("qualification_receipt_path"))
+    if (
+        source_path is None
+        or receipt_path is None
+        or sha256_file(source_path) != reference.get("source_sha256")
+        or sha256_file(receipt_path) != reference.get("qualification_receipt_sha256")
+    ):
+        return False
+    receipt = load_json(receipt_path, {})
+    universe_reference = as_dict(scope.get("intended_universe_manifest"))
+    return bool(
+        receipt.get("schema") == "fblh_alpaca_daily_adapter_receipt_v1"
+        and receipt.get("candidate_id") == candidate_id
+        and receipt.get("endpoint") == "https://data.alpaca.markets/v2/stocks/bars"
+        and receipt.get("feed") == "iex"
+        and receipt.get("timeframe") == "1Day"
+        and receipt.get("adjustment") == "all"
+        and receipt.get("provider_alignment_gate_pass") is True
+        and safe_int(receipt.get("minimum_rows_per_symbol")) >= 90
+        and not as_list(receipt.get("missing_symbols"))
+        and receipt.get("adapter_source_path") == relative_path(source_path)
+        and receipt.get("adapter_source_sha256") == sha256_file(source_path)
+        and receipt.get("universe_manifest_path") == universe_reference.get("path")
+        and receipt.get("universe_manifest_sha256") == universe_reference.get("sha256")
+        and receipt.get("credentials_recorded") is False
+        and receipt.get("execution_authorized") is False
+    )
+
+
+def validate_fblh_provider_universe(
+    scope: dict[str, Any], candidate_id: str, venue: str
+) -> bool:
+    universe_path, universe, universe_valid = bound_artifact(
+        scope.get("intended_universe_manifest")
+    )
+    snapshot_path, snapshot, snapshot_valid = bound_artifact(
+        scope.get("provider_backed_universe_snapshot")
+    )
+    if not universe_valid or not snapshot_valid or universe_path is None or snapshot_path is None:
+        return False
+    expected = [str(value).upper().strip() for value in as_list(universe.get("symbols"))]
+    accepted = [
+        str(row.get("symbol") or "").upper().strip()
+        for row in as_list(snapshot.get("accepted_assets"))
+        if isinstance(row, dict)
+    ]
+    requirements = as_dict(universe.get("provider_asset_requirements"))
+    accepted_rows_valid = all(
+        isinstance(row, dict)
+        and str(row.get("status") or "").lower() == "active"
+        and str(row.get("asset_class") or "").lower() in {"us_equity", "equity"}
+        and all(row.get(field) is True for field in ("tradable", "fractionable", "shortable", "easy_to_borrow"))
+        for row in as_list(snapshot.get("accepted_assets"))
+    )
+    return bool(
+        expected
+        and universe.get("schema") == "trading_fblh_universe_v1"
+        and universe.get("candidate_id") == candidate_id
+        and universe.get("venue") == venue
+        and all(requirements.get(field) is True for field in ("tradable", "fractionable", "shortable", "easy_to_borrow"))
+        and snapshot.get("schema") == "fblh_provider_universe_snapshot_v1"
+        and snapshot.get("candidate_id") == candidate_id
+        and snapshot.get("venue") == venue
+        and snapshot.get("intended_universe_path") == relative_path(universe_path)
+        and snapshot.get("intended_universe_sha256") == sha256_file(universe_path)
+        and snapshot.get("expected_symbols") == expected
+        and accepted == expected
+        and accepted_rows_valid
+        and not as_list(snapshot.get("rejected_assets"))
+        and snapshot.get("gate_pass") is True
+        and snapshot.get("execution_authorized") is False
+        and snapshot.get("capital_movement_allowed") is False
+    )
+
+
+def validate_fblh_cost_capacity(
+    scope: dict[str, Any], candidate_id: str, venue: str
+) -> bool:
+    _, contract, valid = bound_artifact(scope.get("complete_cost_capacity_contract"))
+    if not valid:
+        return False
+    costs = as_dict(contract.get("cost_model"))
+    regulatory = as_dict(contract.get("sell_side_regulatory_fees"))
+    borrow = as_dict(contract.get("borrow_model"))
+    capacity = as_dict(contract.get("capacity_model"))
+    component_sum = sum(
+        max(0.0, safe_float(costs.get(field)))
+        for field in (
+            "fee_bps_per_side",
+            "spread_bps_per_side",
+            "slippage_bps_per_side",
+            "impact_bps_per_side",
+        )
+    )
+    allowed_domains = {
+        "docs.alpaca.markets",
+        "files.alpaca.markets",
+        "www.sec.gov",
+        "www.finra.org",
+    }
+    sources = [row for row in as_list(contract.get("official_sources")) if isinstance(row, dict)]
+    sources_valid = len(sources) >= 4 and all(
+        urlparse(str(row.get("url") or "")).scheme == "https"
+        and urlparse(str(row.get("url") or "")).hostname in allowed_domains
+        for row in sources
+    )
+    return bool(
+        contract.get("schema") == "trading_fblh_cost_capacity_v1"
+        and contract.get("candidate_id") == candidate_id
+        and contract.get("venue") == venue
+        and contract.get("complete_for_paper_qualification") is True
+        and contract.get("freeze_time_source_refresh_required") is True
+        and safe_float(costs.get("roundtrip_floor_bps")) >= 2.0 * component_sum > 0.0
+        and safe_float(regulatory.get("sec_section_31_rate_per_dollar")) > 0.0
+        and safe_float(regulatory.get("finra_taf_per_share")) > 0.0
+        and safe_float(regulatory.get("finra_taf_max_per_trade_usd")) > 0.0
+        and borrow.get("shorting_requires_provider_shortable_and_easy_to_borrow") is True
+        and safe_float(borrow.get("borrow_floor_annualized_bps")) >= 500.0
+        and str(borrow.get("unknown_borrow_rate_action") or "").startswith("APPLY_FLOOR_AND_FAIL")
+        and 0.0 < safe_float(capacity.get("maximum_participation_rate_of_trailing_20d_median_daily_share_volume")) <= 0.0025
+        and 0.0 < safe_float(capacity.get("maximum_candidate_notional_usd")) <= 25000.0
+        and safe_float(capacity.get("minimum_trailing_20d_median_dollar_volume_usd")) >= 25000000.0
+        and 0.0 < safe_float(capacity.get("maximum_median_quoted_spread_bps")) <= 10.0
+        and capacity.get("missing_liquidity_measurement_action") == "BLOCK_FREEZE"
+        and sources_valid
+        and as_dict(contract.get("authority")).get("paper_only") is True
+        and as_dict(contract.get("authority")).get("live_orders_allowed") is False
+    )
+
+
+def validate_fblh_passive_baseline(
+    scope: dict[str, Any], candidate_id: str
+) -> bool:
+    _, baseline, valid = bound_artifact(scope.get("baseline_manifest"))
+    authority = as_dict(baseline.get("authority"))
+    return bool(
+        valid
+        and baseline.get("schema") == "trading_fblh_passive_baseline_v1"
+        and baseline.get("candidate_id") == candidate_id
+        and baseline.get("baseline_id") == "same_asset_buy_and_hold_net_v1"
+        and "same provider bars" in str(baseline.get("method") or "").lower()
+        and "same_asset_buy_and_hold" in str(baseline.get("primary_comparison") or "")
+        and "bootstrap_95pct_lower_bound" in str(baseline.get("risk_adjusted_comparison") or "")
+        and baseline.get("null_and_failure_retention") is True
+        and authority.get("paper_only") is True
+        and authority.get("live_orders_allowed") is False
+        and authority.get("capital_movement_allowed") is False
+        and authority.get("public_performance_claim_allowed") is False
+    )
 
 
 def relative_path(path: Path) -> str:
@@ -562,16 +747,27 @@ def build_candidate_queue(
         == "code/execution/benchmark_beater.py"
         and fblh_manifest_implementation.get("sha256") == fblh_implementation_sha256
     )
+    fblh_candidate_id = str(fblh_candidate_manifest.get("candidate_id") or "")
+    fblh_scope = as_dict(fblh_candidate_manifest.get("candidate_scope"))
+    fblh_venue = str(fblh_scope.get("target_paper_venue") or "")
     fblh_qualification_checks = {
         "strictly_lagged_signal_timing": benchmark.get("chronological_no_lookahead") is True,
         "negative_retrospective_result_retained": benchmark.get("overall_verdict")
         == "NO_ROBUST_EDGE",
         "implementation_source_hash_bound": fblh_implementation_sha256 is not None,
         "parameter_manifest_hash_bound": fblh_manifest_bound,
-        "provider_aligned_market_data_adapter": False,
-        "provider_backed_universe_snapshot": False,
-        "complete_venue_cost_and_capacity_contract": False,
-        "passive_baseline_hash_bound": False,
+        "provider_aligned_market_data_adapter": validate_fblh_provider_adapter(
+            fblh_scope, fblh_candidate_id
+        ),
+        "provider_backed_universe_snapshot": validate_fblh_provider_universe(
+            fblh_scope, fblh_candidate_id, fblh_venue
+        ),
+        "complete_venue_cost_and_capacity_contract": validate_fblh_cost_capacity(
+            fblh_scope, fblh_candidate_id, fblh_venue
+        ),
+        "passive_baseline_hash_bound": validate_fblh_passive_baseline(
+            fblh_scope, fblh_candidate_id
+        ),
         "forward_dates_and_statistics_locked": False,
         "independent_evaluator_committed_before_outcomes": False,
     }

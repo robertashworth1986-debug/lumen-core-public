@@ -1,0 +1,84 @@
+{
+  "schema": "fblh_provider_universe_snapshot_v1",
+  "generated_utc": "2026-08-23T00:53:11.741823+00:00",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "venue": "ALPACA_PAPER",
+  "provider": "ALPACA_PAPER_ACTIVE_US_EQUITY_ASSETS",
+  "provider_endpoint": "https://paper-api.alpaca.markets/v2/assets",
+  "intended_universe_path": "config/trading_fblh_universe_v1.json",
+  "intended_universe_sha256": "1f046f3c8604668d3e04be972e6cf3e9c75a36899ab0695864f5725229f7fe62",
+  "expected_symbols": [
+    "SPY",
+    "QQQ",
+    "IWM",
+    "DIA",
+    "GLD",
+    "TLT"
+  ],
+  "accepted_assets": [
+    {
+      "symbol": "SPY",
+      "asset_class": "us_equity",
+      "status": "active",
+      "tradable": true,
+      "fractionable": true,
+      "shortable": true,
+      "easy_to_borrow": true
+    },
+    {
+      "symbol": "QQQ",
+      "asset_class": "us_equity",
+      "status": "active",
+      "tradable": true,
+      "fractionable": true,
+      "shortable": true,
+      "easy_to_borrow": true
+    },
+    {
+      "symbol": "IWM",
+      "asset_class": "us_equity",
+      "status": "active",
+      "tradable": true,
+      "fractionable": true,
+      "shortable": true,
+      "easy_to_borrow": true
+    },
+    {
+      "symbol": "DIA",
+      "asset_class": "us_equity",
+      "status": "active",
+      "tradable": true,
+      "fractionable": true,
+      "shortable": true,
+      "easy_to_borrow": true
+    },
+    {
+      "symbol": "GLD",
+      "asset_class": "us_equity",
+      "status": "active",
+      "tradable": true,
+      "fractionable": true,
+      "shortable": true,
+      "easy_to_borrow": true
+    },
+    {
+      "symbol": "TLT",
+      "asset_class": "us_equity",
+      "status": "active",
+      "tradable": true,
+      "fractionable": true,
+      "shortable": true,
+      "easy_to_borrow": true
+    }
+  ],
+  "rejected_assets": [],
+  "provider_inventory_count": 14203,
+  "provider_symbols_sha256": "64e382723c3832b7f72108499f9de8ef53843e42d91e8160d332dbda4d9134eb",
+  "accepted_assets_sha256": "1d4d6b72e78b9214004be0868dbcb90142fce2250e339f19490566bdf8c5fca4",
+  "gate_pass": true,
+  "credentials_recorded": false,
+  "execution_authorized": false,
+  "capital_movement_allowed": false,
+  "public_performance_claim_allowed": false,
+  "claim_boundary": "Current provider asset eligibility for a bounded paper-research universe only; not data-history validation, alpha evidence, a protocol freeze, or permission to trade."
+}

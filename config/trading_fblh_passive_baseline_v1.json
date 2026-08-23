@@ -1,0 +1,21 @@
+{
+  "schema": "trading_fblh_passive_baseline_v1",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "baseline_id": "same_asset_buy_and_hold_net_v1",
+  "status": "LOCKABLE_PENDING_PROTOCOL_FREEZE",
+  "method": "For each frozen symbol, hold one unit of long exposure from the first eligible forward close through the final eligible forward close. Apply the same provider bars, corporate-action adjustment, fee floor, and sell-side regulatory fee formulas. Compare candidate and baseline at the asset level, then aggregate by the preregistered median across the fixed symbol panel.",
+  "entry_timing": "FIRST_COMPLETE_FORWARD_DAILY_CLOSE",
+  "exit_timing": "FINAL_COMPLETE_FORWARD_DAILY_CLOSE",
+  "rebalancing": "NONE_WITHIN_ASSET; EQUAL_WEIGHT_ONLY_FOR_PANEL_AGGREGATION",
+  "cash_treatment": "ZERO_RETURN_UNINVESTED_CASH_BASELINE_WITH_NO_INTEREST_CREDIT",
+  "primary_comparison": "median_asset_level_candidate_net_return_minus_same_asset_buy_and_hold_net_return",
+  "risk_adjusted_comparison": "median_asset_level_stationary_bootstrap_95pct_lower_bound_of_daily_net_active_return",
+  "null_and_failure_retention": true,
+  "authority": {
+    "paper_only": true,
+    "live_orders_allowed": false,
+    "capital_movement_allowed": false,
+    "public_performance_claim_allowed": false
+  },
+  "claim_boundary": "This baseline definition is not a result. It becomes evaluable only after a valid protocol freeze and a never-before-scored forward window."
+}

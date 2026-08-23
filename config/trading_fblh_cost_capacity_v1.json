@@ -1,0 +1,76 @@
+{
+  "schema": "trading_fblh_cost_capacity_v1",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "venue": "ALPACA_PAPER",
+  "status": "COMPLETE_FOR_PAPER_QUALIFICATION_PENDING_FREEZE_TIME_REFRESH",
+  "as_of_date": "2026-08-22",
+  "complete_for_paper_qualification": true,
+  "freeze_time_source_refresh_required": true,
+  "cost_model": {
+    "fee_bps_per_side": 1.0,
+    "spread_bps_per_side": 2.0,
+    "slippage_bps_per_side": 2.0,
+    "impact_bps_per_side": 1.5,
+    "roundtrip_floor_bps": 13.0,
+    "application_rule": "Apply the greater of the component sum and the roundtrip floor to every completed round trip. Apply documented sell-side regulatory formulas in addition if they exceed the embedded fee floor."
+  },
+  "sell_side_regulatory_fees": {
+    "sec_section_31_rate_per_dollar": 0.00002060,
+    "finra_taf_per_share": 0.000195,
+    "finra_taf_max_per_trade_usd": 9.79,
+    "rounding_rule": "Use broker-recorded fees when available; otherwise round each applicable aggregate fee upward to the nearest cent and retain the 1.0 bps per-side fee floor."
+  },
+  "borrow_model": {
+    "shorting_requires_provider_shortable_and_easy_to_borrow": true,
+    "borrow_floor_annualized_bps": 500.0,
+    "daily_accrual_basis": 365,
+    "hard_to_borrow_action": "EXCLUDE_SYMBOL_BEFORE_FREEZE",
+    "unknown_borrow_rate_action": "APPLY_FLOOR_AND_FAIL_CAPACITY_PROMOTION_UNTIL_INDEPENDENTLY_REVIEWED"
+  },
+  "capacity_model": {
+    "maximum_participation_rate_of_trailing_20d_median_daily_share_volume": 0.0025,
+    "maximum_candidate_notional_usd": 25000.0,
+    "minimum_trailing_20d_median_dollar_volume_usd": 25000000.0,
+    "maximum_median_quoted_spread_bps": 10.0,
+    "capacity_notional_rule": "Use the lesser of the fixed notional cap and 0.25 percent of trailing 20-day median daily dollar volume.",
+    "missing_liquidity_measurement_action": "BLOCK_FREEZE"
+  },
+  "paper_limitations": [
+    "Paper fills do not establish live fill quality, price improvement, market impact, borrow availability, or regulatory fee realization.",
+    "Any fee schedule, market-data entitlement, or provider execution change requires a new hash-bound contract before freeze.",
+    "Passing this contract is qualification evidence only and cannot authorize capital."
+  ],
+  "official_sources": [
+    {
+      "title": "Alpaca Paper Trading",
+      "url": "https://docs.alpaca.markets/us/docs/paper-trading",
+      "supports": "Paper simulation limitations, IEX data availability, and omitted live frictions."
+    },
+    {
+      "title": "Alpaca Regulatory Fees",
+      "url": "https://docs.alpaca.markets/us/docs/regulatory-fees",
+      "supports": "Equity TAF and CAT applicability and fee handling."
+    },
+    {
+      "title": "Alpaca Securities Brokerage Fee Schedule updated May 13 2026",
+      "url": "https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
+      "supports": "Section 31 and FINRA TAF rates and caps."
+    },
+    {
+      "title": "SEC Section 31 Transaction Fee Rate Advisory for Fiscal Year 2026",
+      "url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2",
+      "supports": "Section 31 rate of 20.60 dollars per million beginning April 4 2026."
+    },
+    {
+      "title": "FINRA Fee Adjustment Schedule",
+      "url": "https://www.finra.org/rules-guidance/rule-filings/sr-finra-2024-019/fee-adjustment-schedule",
+      "supports": "2026 covered-equity TAF rate and per-trade cap."
+    }
+  ],
+  "authority": {
+    "paper_only": true,
+    "live_orders_allowed": false,
+    "capital_movement_allowed": false,
+    "public_performance_claim_allowed": false
+  }
+}

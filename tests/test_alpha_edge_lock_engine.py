@@ -161,8 +161,23 @@ def test_candidate_queue_is_bounded_and_control_candidate_is_not_financial_alpha
     assert fblh["source_observations"]["retrospective_result_is_promotion_evidence"] is False
     assert fblh["qualification"]["checks"]["parameter_manifest_hash_bound"] is True
     assert "parameter_manifest_hash_bound" not in fblh["qualification"]["missing_checks"]
-    assert "provider_aligned_market_data_adapter" in fblh["qualification"]["missing_checks"]
-    assert "complete_venue_cost_and_capacity_contract" in fblh["qualification"]["missing_checks"]
+    for check_id in (
+        "provider_aligned_market_data_adapter",
+        "provider_backed_universe_snapshot",
+        "complete_venue_cost_and_capacity_contract",
+        "passive_baseline_hash_bound",
+    ):
+        assert fblh["qualification"]["checks"][check_id] is True
+        assert check_id not in fblh["qualification"]["missing_checks"]
+    assert fblh["qualification"]["checks"]["forward_dates_and_statistics_locked"] is False
+    assert (
+        fblh["qualification"]["checks"]["independent_evaluator_committed_before_outcomes"]
+        is False
+    )
+    assert fblh["qualification"]["missing_checks"] == [
+        "forward_dates_and_statistics_locked",
+        "independent_evaluator_committed_before_outcomes",
+    ]
 
     control = next(
         candidate

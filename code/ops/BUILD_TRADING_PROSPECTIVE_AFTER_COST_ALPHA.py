@@ -240,10 +240,34 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     universe_ok, universe_detail = validate_hash_bound_path(
         universe.get("provider_backed_snapshot_path"), universe.get("provider_backed_snapshot_sha256")
     )
+    provider_snapshot_path = safe_root_path(universe.get("provider_backed_snapshot_path"))
+    provider_snapshot = (
+        load_object(provider_snapshot_path)
+        if universe_ok and provider_snapshot_path is not None
+        else {}
+    )
+    accepted_assets = provider_snapshot.get("accepted_assets")
+    accepted_symbols = [
+        str(row.get("symbol") or "").upper().strip()
+        for row in accepted_assets
+        if isinstance(row, dict)
+    ] if isinstance(accepted_assets, list) else []
+    normalized_protocol_symbols = [str(symbol).upper().strip() for symbol in symbols]
     protocol_checks.extend(
         [
             check("universe_nonempty", bool(symbols) and all(str(symbol).strip() for symbol in symbols), f"symbol_count={len(symbols)}"),
             check("universe_provider_snapshot_hash_bound", universe_ok, universe_detail),
+            check(
+                "universe_matches_provider_snapshot",
+                bool(normalized_protocol_symbols)
+                and provider_snapshot.get("gate_pass") is True
+                and provider_snapshot.get("candidate_id") == candidate_id
+                and provider_snapshot.get("venue") == candidate_spec.get("venue")
+                and provider_snapshot.get("expected_symbols") == normalized_protocol_symbols
+                and accepted_symbols == normalized_protocol_symbols
+                and not provider_snapshot.get("rejected_assets"),
+                f"protocol={normalized_protocol_symbols}; accepted={accepted_symbols}",
+            ),
         ]
     )
 
@@ -314,6 +338,8 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         check("canonical_ledger_present", CANONICAL_LEDGER_FILE.exists(), relative(CANONICAL_LEDGER_FILE)),
         check("ledger_reconciliation_pass", reconciliation.get("status") == "PASS" and reconciliation.get("raw_evidence_preserved") is True, str(reconciliation.get("status"))),
         check("provider_symbol_gate_pass", paper_state.get("symbol_universe_gate_pass") is True, str(paper_state.get("symbol_universe_gate_pass"))),
+        check("paper_execution_intent_manifest_valid", paper_state.get("execution_intent_manifest_valid") is True, str(paper_state.get("execution_intent_manifest_valid"))),
+        check("paper_execution_intent_verified", paper_state.get("execution_intent_gate") == "VERIFIED_PAPER_EXECUTION_INTENT", str(paper_state.get("execution_intent_gate"))),
         check("protocol_venue_matches_observed_ledger", isinstance(observed_venue, str) and configured_venue == observed_venue, f"protocol={configured_venue}; observed={observed_venue}"),
     ]
 

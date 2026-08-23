@@ -44,10 +44,28 @@
   },
   "candidate_scope": {
     "target_paper_venue": "ALPACA_PAPER",
-    "provider_aligned_market_data_adapter": null,
-    "provider_backed_universe_snapshot": null,
-    "baseline_manifest": null,
-    "complete_cost_capacity_contract": null,
+    "provider_aligned_market_data_adapter": {
+      "source_path": "code/execution/fblh_alpaca_daily_adapter.py",
+      "source_sha256": "5f67088cdbde24d5676b0a8332294a38149935cee22fa7ca754d88a746e6f616",
+      "qualification_receipt_path": "docs/receipts/FBLH_ALPACA_DAILY_ADAPTER_QUALIFICATION_2026-08-22.json",
+      "qualification_receipt_sha256": "6bab71a92c3689f3d3690f76f713c91c57ad402ceb0c658cbb7effa18125b0ff"
+    },
+    "intended_universe_manifest": {
+      "path": "config/trading_fblh_universe_v1.json",
+      "sha256": "1f046f3c8604668d3e04be972e6cf3e9c75a36899ab0695864f5725229f7fe62"
+    },
+    "provider_backed_universe_snapshot": {
+      "path": "docs/receipts/FBLH_PROVIDER_UNIVERSE_SNAPSHOT_2026-08-22.json",
+      "sha256": "e1fb03bddb252305de4391086350c7d13789c4882f9ecbe3a134a36320cf9690"
+    },
+    "baseline_manifest": {
+      "path": "config/trading_fblh_passive_baseline_v1.json",
+      "sha256": "a3c2fc5e38a120b5375ee483161c958c0ac04565f122b3e218dc4e51572ac2d4"
+    },
+    "complete_cost_capacity_contract": {
+      "path": "config/trading_fblh_cost_capacity_v1.json",
+      "sha256": "8957ef827d0e156939f8e9d33648b42117483be1f00c4a84c6940098faa7ed6c"
+    },
     "forward_window": null,
     "independent_evaluator_commitment": null
   },
