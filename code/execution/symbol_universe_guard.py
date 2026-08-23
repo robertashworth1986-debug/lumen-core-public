@@ -113,3 +113,46 @@ def reconcile_requested_symbols(
         "provider_symbol_count": len(approved_symbols),
         "provider_symbols_sha256": symbol_set_sha256(approved_symbols),
     }
+
+
+def reconcile_execution_intent_symbols(
+    requested: Iterable[object],
+    intent_symbols: Iterable[object],
+    provider_symbols: Iterable[object],
+    *,
+    scan_limit: int,
+) -> dict:
+    requested_symbols = normalize_symbols(requested)
+    approved_intent_symbols = normalize_symbols(intent_symbols)
+    provider_approved_symbols = normalize_symbols(provider_symbols)
+    intent_set = set(approved_intent_symbols)
+    provider_set = set(provider_approved_symbols)
+
+    intent_candidates = requested_symbols or approved_intent_symbols
+    intent_accepted = [symbol for symbol in intent_candidates if symbol in intent_set]
+    intent_rejected = [symbol for symbol in intent_candidates if symbol not in intent_set]
+    provider_rejected = [symbol for symbol in intent_accepted if symbol not in provider_set]
+    accepted_all = [symbol for symbol in intent_accepted if symbol in provider_set]
+    accepted = accepted_all[: max(1, int(scan_limit))]
+    rejected = normalize_symbols([*intent_rejected, *provider_rejected])
+
+    return {
+        "symbols": accepted,
+        "source": "execution_intent_intersect_alpaca_active_assets",
+        "gate_pass": bool(approved_intent_symbols)
+        and bool(provider_approved_symbols)
+        and bool(accepted),
+        "requested_count": len(requested_symbols),
+        "accepted_count_before_limit": len(accepted_all),
+        "accepted_count": len(accepted),
+        "rejected_count": len(rejected),
+        "rejected_symbols_sha256": symbol_set_sha256(rejected),
+        "intent_approved_count": len(approved_intent_symbols),
+        "intent_approved_symbols_sha256": symbol_set_sha256(approved_intent_symbols),
+        "intent_rejected_count": len(intent_rejected),
+        "intent_rejected_symbols_sha256": symbol_set_sha256(intent_rejected),
+        "provider_rejected_count": len(provider_rejected),
+        "provider_rejected_symbols_sha256": symbol_set_sha256(provider_rejected),
+        "provider_symbol_count": len(provider_approved_symbols),
+        "provider_symbols_sha256": symbol_set_sha256(provider_approved_symbols),
+    }

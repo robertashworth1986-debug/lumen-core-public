@@ -349,12 +349,28 @@ save_json(OUT / "adaptive_universe_summary.json", {
 
 # wire paper runtime to engine logic instead of static basket
 paper_runtime = load_json(CONF / "paper_trader_runtime.json", {})
+execution_intent_manifest = load_json(
+    CONF / "paper_execution_intent_universe_v1.json", {}
+)
+execution_intent_symbols = sorted(
+    {
+        str(row.get("symbol", "")).upper().strip()
+        for row in execution_intent_manifest.get("symbols", [])
+        if isinstance(row, dict)
+        and row.get("execution_intent_approved") is True
+        and str(row.get("symbol", "")).strip()
+    }
+)
 paper_runtime["paper_enabled"] = True
 paper_runtime["runtime_symbol"] = "UNIVERSE"
 paper_runtime["selection_source"] = "engine_logic"
 paper_runtime["symbol_mode"] = "ADAPTIVE_UNIVERSE"
-paper_runtime["symbols"] = adaptive_universe
-paper_runtime["symbol_count"] = len(adaptive_universe)
+paper_runtime["symbols"] = execution_intent_symbols
+paper_runtime["symbol_count"] = len(execution_intent_symbols)
+paper_runtime["symbols_count"] = len(execution_intent_symbols)
+paper_runtime["execution_intent_manifest"] = (
+    "config/paper_execution_intent_universe_v1.json"
+)
 paper_runtime["last_truth_sync_utc"] = now_utc()
 save_json(CONF / "paper_trader_runtime.json", paper_runtime)
 

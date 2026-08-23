@@ -1,6 +1,6 @@
 # Trading Stack Safety Audit
 
-Generated UTC: 2026-08-23T00:14:06.621303+00:00
+Generated UTC: 2026-08-23T00:41:24.574269+00:00
 
 Posture: PAPER_OK
 
@@ -26,7 +26,7 @@ A passed review or paper-operations stage does not authorize capital. Limited-li
 - PAPER_OPERATIONS: PASS; blockers: none
 - INDEPENDENT_REPRODUCTION: FAIL; blockers: independent_attestation_complete, external_validation_complete
 - ECONOMIC_PROMOTION: FAIL; blockers: independent_reproduction_pass, robust_edge_gate_pass, prospective_after_cost_gate_pass
-- LIMITED_LIVE_ELIGIBILITY: FAIL; blockers: economic_promotion_pass, public_release_current
+- LIMITED_LIVE_ELIGIBILITY: FAIL; blockers: economic_promotion_pass, public_release_current, security_review_pass
 - INSTITUTIONAL_PRODUCTION: FAIL; blockers: limited_live_eligibility_pass, production_slo_history_pass, independent_operational_review_pass
 
 ## Secret Handling
@@ -45,10 +45,10 @@ The audit reads control booleans, file metadata, and non-secret ledger fields on
 
 ## Evidence Readout
 
-- executor heartbeat age min: 105722.284
+- executor heartbeat age min: 105749.584
 - executor status/reason: running / scan_cycle_start
 - symbol intel stale: True
-- autofire heartbeat age min: 105721.984
+- autofire heartbeat age min: 105749.284
 - autofire eligible/approved buy: 0 / 0
 - growth mode: SAFE_DRY_RUN
 - growth guard reasons: ['executor_heartbeat_stale', 'engine_heartbeat_stale']
@@ -68,8 +68,8 @@ The audit reads control booleans, file metadata, and non-secret ledger fields on
 ## Paper Evidence Integrity
 
 - local paper ledger rows/fills/unique/duplicates: 2998 / 2998 / 100 / 2898
-- real-API ledger rows/fills/unique/duplicates: 128193 / 91817 / 422 / 91395
-- real-API snapshot rows/max trade_count: 36376 / 422
+- real-API ledger rows/fills/unique/duplicates: 128199 / 91817 / 422 / 91395
+- real-API snapshot rows/max trade_count: 36382 / 422
 - real-API ledger external target: True
 - real-API ledger changed during scan: False
 - reconciliation current: True
@@ -89,11 +89,10 @@ The audit reads control booleans, file metadata, and non-secret ledger fields on
 
 ## Warnings
 
-- legacy live service remains offline under paper authority: executor heartbeat stale or missing: 105722.284
-- legacy live service remains offline under paper authority: autofire heartbeat stale or missing: 105721.984
+- legacy live service remains offline under paper authority: executor heartbeat stale or missing: 105749.584
+- legacy live service remains offline under paper authority: autofire heartbeat stale or missing: 105749.284
 - legacy live service remains offline under paper authority: growth controller heartbeat check is not ok
 - no actionable candidates in latest growth controller run; this is a research result, not a safety failure
-- configured symbols rejected by the current Alpaca inventory gate: 30
 - real-API paper ledger is an external symlink; custody depends on the external target
 - external paper ledger target has a legacy paused basename but recent writes are covered by the current hash-bound reconciliation
 - raw paper_ledger retains 2898 duplicate historical rows; a current canonical reconciliation excludes them without rewriting evidence

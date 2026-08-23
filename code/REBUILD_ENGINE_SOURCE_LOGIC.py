@@ -180,6 +180,9 @@ def patch_runtime():
 
     paper["symbol_mode"] = "ADAPTIVE_UNIVERSE"
     paper["selection_source"] = "engine_logic"
+    paper["execution_intent_manifest"] = (
+        "config/paper_execution_intent_universe_v1.json"
+    )
     paper["loop_seconds"] = int(paper.get("loop_seconds", 5) or 5)
 
     save_json(RUNTIME_CONTROL_FILE, runtime)

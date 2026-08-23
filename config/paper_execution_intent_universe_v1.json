@@ -1,0 +1,34 @@
+{
+  "schema": "paper_execution_intent_universe_v1",
+  "status": "ACTIVE_PAPER_RESEARCH_ONLY",
+  "venue": "ALPACA_PAPER",
+  "selection_policy": "EXPLICIT_INTENT_AND_PROVIDER_LIVE_INTERSECTION",
+  "symbols": [
+    {"symbol": "AAPL", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "AMD", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "AMZN", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "AVGO", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "DIA", "asset_class": "us_equity_etf", "execution_intent_approved": true},
+    {"symbol": "GLD", "asset_class": "us_equity_etf", "execution_intent_approved": true},
+    {"symbol": "GOOGL", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "IWM", "asset_class": "us_equity_etf", "execution_intent_approved": true},
+    {"symbol": "META", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "MSFT", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "NFLX", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "NVDA", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "PLTR", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "QQQ", "asset_class": "us_equity_etf", "execution_intent_approved": true},
+    {"symbol": "SMCI", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "SPY", "asset_class": "us_equity_etf", "execution_intent_approved": true},
+    {"symbol": "TLT", "asset_class": "us_equity_etf", "execution_intent_approved": true},
+    {"symbol": "TSLA", "asset_class": "us_equity", "execution_intent_approved": true},
+    {"symbol": "USO", "asset_class": "us_equity_etf", "execution_intent_approved": true}
+  ],
+  "authority": {
+    "paper_observation_only": true,
+    "live_orders_allowed": false,
+    "capital_movement_allowed": false,
+    "public_performance_claim_allowed": false
+  },
+  "claim_boundary": "This allowlist establishes bounded paper-research execution intent only. Every symbol must also pass a current provider tradable and fractionable inventory check. It does not establish alpha, fill quality, capacity, profitability, live-trading authority, or permission to move capital."
+}

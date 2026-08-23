@@ -444,12 +444,28 @@ if not strict_live_lock:
 paper_runtime = load_json(PAPER_RUNTIME_PATH, {})
 if not isinstance(paper_runtime, dict):
     paper_runtime = {}
+execution_intent_manifest = load_json(
+    CONF / "paper_execution_intent_universe_v1.json", {}
+)
+execution_intent_symbols = sorted(
+    {
+        str(row.get("symbol", "")).upper().strip()
+        for row in execution_intent_manifest.get("symbols", [])
+        if isinstance(row, dict)
+        and row.get("execution_intent_approved") is True
+        and str(row.get("symbol", "")).strip()
+    }
+)
 paper_runtime["mode"] = "paper"
 paper_runtime["paper_enabled"] = True
 paper_runtime["selection_source"] = "engine_logic"
 paper_runtime["symbol_mode"] = "ADAPTIVE_UNIVERSE"
-paper_runtime["symbols"] = [r["symbol"] for r in adaptive_final]
-paper_runtime["symbols_count"] = len(adaptive_final)
+paper_runtime["symbols"] = execution_intent_symbols
+paper_runtime["symbol_count"] = len(execution_intent_symbols)
+paper_runtime["symbols_count"] = len(execution_intent_symbols)
+paper_runtime["execution_intent_manifest"] = (
+    "config/paper_execution_intent_universe_v1.json"
+)
 paper_runtime["last_sync_utc"] = now_utc()
 save_json(PAPER_RUNTIME_PATH, paper_runtime)
 

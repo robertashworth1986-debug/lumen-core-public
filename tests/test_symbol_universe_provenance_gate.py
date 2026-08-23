@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 
 
@@ -46,6 +47,23 @@ class FakeClient:
         return self.assets
 
 
+def intent_manifest(*symbols):
+    return {
+        "schema": "paper_execution_intent_universe_v1",
+        "status": "ACTIVE_PAPER_RESEARCH_ONLY",
+        "venue": "ALPACA_PAPER",
+        "symbols": [
+            {"symbol": symbol, "execution_intent_approved": True}
+            for symbol in symbols
+        ],
+        "authority": {
+            "paper_observation_only": True,
+            "live_orders_allowed": False,
+            "capital_movement_allowed": False,
+        },
+    }
+
+
 def test_executor_intersects_requested_symbols_with_active_alpaca_inventory():
     executor = load_module("alpaca_paper_executor_symbol_gate", EXECUTOR)
     client = FakeClient(
@@ -59,13 +77,39 @@ def test_executor_intersects_requested_symbols_with_active_alpaca_inventory():
     resolution = executor.resolve_symbol_universe(
         client,
         {"symbols": ["AAPL", "CSV", "TANH", "BTCUSD"], "snapshot_scan_limit": 50},
+        intent_manifest("AAPL", "MSFT"),
     )
 
     assert resolution["symbols"] == ["AAPL"]
     assert resolution["gate_pass"] is True
     assert resolution["requested_count"] == 4
     assert resolution["rejected_count"] == 3
+    assert resolution["intent_rejected_count"] == 3
+    assert resolution["provider_rejected_count"] == 0
+    assert resolution["execution_intent_manifest_valid"] is True
     assert resolution["provider_symbol_count"] == 2
+
+
+def test_executor_rejects_provider_symbols_without_explicit_execution_intent():
+    executor = load_module("alpaca_paper_executor_intent_collision", EXECUTOR)
+    provider_symbols = ["SPY", "QQQ", "CSV", "EXP", "TAN"]
+    client = FakeClient(
+        [
+            {"symbol": symbol, "class": "us_equity", "tradable": True, "fractionable": True}
+            for symbol in provider_symbols
+        ]
+    )
+
+    resolution = executor.resolve_symbol_universe(
+        client,
+        {"symbols": provider_symbols, "snapshot_scan_limit": 50},
+        intent_manifest("SPY", "QQQ"),
+    )
+
+    assert resolution["symbols"] == ["SPY", "QQQ"]
+    assert resolution["gate_pass"] is True
+    assert resolution["intent_rejected_count"] == 3
+    assert resolution["provider_rejected_count"] == 0
 
 
 def test_executor_fails_closed_when_provider_inventory_is_unavailable():
@@ -74,6 +118,7 @@ def test_executor_fails_closed_when_provider_inventory_is_unavailable():
     resolution = executor.resolve_symbol_universe(
         FakeClient([]),
         {"symbols": ["AAPL", "MSFT"]},
+        intent_manifest("AAPL", "MSFT"),
     )
 
     assert resolution["symbols"] == []
@@ -82,7 +127,7 @@ def test_executor_fails_closed_when_provider_inventory_is_unavailable():
     assert resolution["provider_symbol_count"] == 0
 
 
-def test_executor_uses_provider_inventory_when_no_universe_is_requested():
+def test_executor_uses_explicit_intent_when_no_universe_is_requested():
     executor = load_module("alpaca_paper_executor_symbol_gate_fallback", EXECUTOR)
 
     resolution = executor.resolve_symbol_universe(
@@ -93,8 +138,51 @@ def test_executor_uses_provider_inventory_when_no_universe_is_requested():
             ]
         ),
         {"symbols": [], "symbol_mode": "STATIC"},
+        intent_manifest("AAPL"),
     )
 
-    assert resolution["symbols"] == ["AAPL", "MSFT"]
+    assert resolution["symbols"] == ["AAPL"]
     assert resolution["gate_pass"] is True
-    assert resolution["source"] == "alpaca_active_assets"
+    assert resolution["source"] == "execution_intent_intersect_alpaca_active_assets"
+
+
+def test_executor_fails_closed_without_valid_execution_intent():
+    executor = load_module("alpaca_paper_executor_missing_intent", EXECUTOR)
+    resolution = executor.resolve_symbol_universe(
+        FakeClient(
+            [
+                {"symbol": "AAPL", "class": "us_equity", "tradable": True, "fractionable": True},
+            ]
+        ),
+        {"symbols": ["AAPL"]},
+        {},
+    )
+
+    assert resolution["symbols"] == []
+    assert resolution["gate_pass"] is False
+    assert resolution["execution_intent_manifest_valid"] is False
+    assert resolution["execution_intent_gate"] == "INVALID_OR_MISSING_EXECUTION_INTENT_MANIFEST"
+
+
+def test_runtime_symbols_match_the_versioned_execution_intent_manifest():
+    runtime = json.loads(
+        (ROOT / "config" / "paper_trader_runtime.json").read_text(encoding="utf-8")
+    )
+    manifest = json.loads(
+        (ROOT / "config" / "paper_execution_intent_universe_v1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    approved = {
+        row["symbol"]
+        for row in manifest["symbols"]
+        if row.get("execution_intent_approved") is True
+    }
+
+    assert set(runtime["symbols"]) == approved
+    assert runtime["symbol_count"] == len(approved)
+    assert runtime["symbols_count"] == len(approved)
+    assert runtime["execution_intent_manifest"] == (
+        "config/paper_execution_intent_universe_v1.json"
+    )
+    assert {"CSV", "EXP", "TAN"}.isdisjoint(approved)

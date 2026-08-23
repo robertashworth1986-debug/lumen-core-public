@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -20,7 +21,7 @@ from execution.adaptive_regime_router import route_equity_signal
 from execution.symbol_universe_guard import (
     alpaca_tradable_equity_symbols,
     normalize_symbols,
-    reconcile_requested_symbols,
+    reconcile_execution_intent_symbols,
 )
 CONFIG = ROOT / "config"
 OUT = ROOT / "out"
@@ -35,6 +36,7 @@ STATE_FILE = OUT / "paper_trade_state.json"
 LEDGER_FILE = OUT / "paper_trade_ledger.jsonl"
 STATUS_FILE = EXEC_OUT / "alpaca_paper_status.json"
 ADAPTIVE_UNIVERSE_FILE = OUT / "adaptive_universe.json"
+EXECUTION_INTENT_FILE = CONFIG / "paper_execution_intent_universe_v1.json"
 INSTITUTIONAL_DAILY_REPORT_SCRIPT = ROOT / "code" / "institutional_daily_report.py"
 INVESTOR_EVIDENCE_PACK_SCRIPT = ROOT / "code" / "build_investor_evidence_pack.py"
 
@@ -440,7 +442,34 @@ def _normalize_symbols(raw_symbols: list[str]) -> list[str]:
     return normalize_symbols(raw_symbols)
 
 
-def resolve_symbol_universe(client: AlpacaPaperClient, paper_runtime: dict) -> dict:
+def _execution_intent_symbols(manifest: dict) -> tuple[list[str], bool, str]:
+    authority = manifest.get("authority") if isinstance(manifest.get("authority"), dict) else {}
+    rows = manifest.get("symbols") if isinstance(manifest.get("symbols"), list) else []
+    valid = bool(
+        manifest.get("schema") == "paper_execution_intent_universe_v1"
+        and manifest.get("venue") == "ALPACA_PAPER"
+        and manifest.get("status") == "ACTIVE_PAPER_RESEARCH_ONLY"
+        and authority.get("paper_observation_only") is True
+        and authority.get("live_orders_allowed") is False
+        and authority.get("capital_movement_allowed") is False
+    )
+    symbols = normalize_symbols(
+        row.get("symbol", "")
+        for row in rows
+        if isinstance(row, dict) and row.get("execution_intent_approved") is True
+    )
+    if not valid:
+        return [], False, "INVALID_OR_MISSING_EXECUTION_INTENT_MANIFEST"
+    if not symbols:
+        return [], False, "EMPTY_EXECUTION_INTENT_UNIVERSE"
+    return symbols, True, "VERIFIED_PAPER_EXECUTION_INTENT"
+
+
+def resolve_symbol_universe(
+    client: AlpacaPaperClient,
+    paper_runtime: dict,
+    execution_intent_manifest: dict | None = None,
+) -> dict:
     configured = _normalize_symbols(paper_runtime.get("symbols", []) or [])
     symbol_mode = str(paper_runtime.get("symbol_mode", "ADAPTIVE_UNIVERSE") or "ADAPTIVE_UNIVERSE").upper()
     scan_limit = max(10, int(paper_runtime.get("snapshot_scan_limit", 300) or 300))
@@ -462,7 +491,26 @@ def resolve_symbol_universe(client: AlpacaPaperClient, paper_runtime: dict) -> d
 
     assets = client.list_active_us_equity_assets()
     provider_symbols = alpaca_tradable_equity_symbols(assets, require_fractionable=True)
-    resolution = reconcile_requested_symbols(requested, provider_symbols, scan_limit=scan_limit)
+    manifest = (
+        load_json(EXECUTION_INTENT_FILE, {})
+        if execution_intent_manifest is None
+        else execution_intent_manifest
+    )
+    intent_symbols, intent_valid, intent_gate = _execution_intent_symbols(manifest)
+    resolution = reconcile_execution_intent_symbols(
+        requested,
+        intent_symbols,
+        provider_symbols,
+        scan_limit=scan_limit,
+    )
+    resolution["execution_intent_manifest_valid"] = intent_valid
+    resolution["execution_intent_gate"] = intent_gate
+    resolution["execution_intent_manifest_path"] = "config/paper_execution_intent_universe_v1.json"
+    resolution["execution_intent_manifest_sha256"] = (
+        hashlib.sha256(EXECUTION_INTENT_FILE.read_bytes()).hexdigest()
+        if execution_intent_manifest is None and EXECUTION_INTENT_FILE.exists()
+        else None
+    )
     resolution["requested_source"] = requested_source if requested else "none"
     resolution["source"] = f"{requested_source}+{resolution['source']}" if requested else resolution["source"]
     return resolution
@@ -1081,6 +1129,32 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
         "symbol_universe_requested_count": int(symbol_resolution["requested_count"]),
         "symbol_universe_rejected_count": int(symbol_resolution["rejected_count"]),
         "symbol_universe_rejected_sha256": symbol_resolution["rejected_symbols_sha256"],
+        "execution_intent_gate": symbol_resolution["execution_intent_gate"],
+        "execution_intent_manifest_valid": bool(
+            symbol_resolution["execution_intent_manifest_valid"]
+        ),
+        "execution_intent_manifest_path": symbol_resolution[
+            "execution_intent_manifest_path"
+        ],
+        "execution_intent_manifest_sha256": symbol_resolution[
+            "execution_intent_manifest_sha256"
+        ],
+        "execution_intent_approved_count": int(
+            symbol_resolution["intent_approved_count"]
+        ),
+        "execution_intent_approved_symbols_sha256": symbol_resolution[
+            "intent_approved_symbols_sha256"
+        ],
+        "execution_intent_rejected_count": int(
+            symbol_resolution["intent_rejected_count"]
+        ),
+        "execution_intent_rejected_symbols_sha256": symbol_resolution[
+            "intent_rejected_symbols_sha256"
+        ],
+        "provider_rejected_count": int(symbol_resolution["provider_rejected_count"]),
+        "provider_rejected_symbols_sha256": symbol_resolution[
+            "provider_rejected_symbols_sha256"
+        ],
         "provider_symbol_count": int(symbol_resolution["provider_symbol_count"]),
         "provider_symbols_sha256": symbol_resolution["provider_symbols_sha256"],
         "symbol_count": len(symbols),
