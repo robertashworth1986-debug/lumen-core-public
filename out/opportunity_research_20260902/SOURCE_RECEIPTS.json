@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0",
+  "verified_at_utc": "2026-09-02T13:45:10.2422907Z",
+  "sources": [
+    {
+      "title": "NIST ITL MSE Grant Application Process",
+      "publisher": "National Institute of Standards and Technology",
+      "url": "https://www.nist.gov/itl/itl-mse-grant-application-process",
+      "supports": ["open status", "deadline", "ITL application route"]
+    },
+    {
+      "title": "FY25 Measurement Science and Engineering NOFO",
+      "publisher": "National Institute of Standards and Technology",
+      "url": "https://www.nist.gov/system/files/documents/2025/05/16/FY25%20MSE%20NOFO.pdf",
+      "supports": ["eligibility", "award ranges", "required application components"]
+    },
+    {
+      "title": "LabStart Apply",
+      "publisher": "LabStart",
+      "url": "https://www.labstart.co/apply",
+      "supports": ["2027 cohort open", "October 9 deadline", "September 9 and October 6 information sessions"]
+    },
+    {
+      "title": "LabStart Program",
+      "publisher": "LabStart",
+      "url": "https://www.labstart.co/program",
+      "supports": ["$100,000 milestone-based funding", "12-month program", "full-time commitment", "licensing guidance"]
+    },
+    {
+      "title": "RFP-IT-26-139 Artificial Intelligence Consulting and Support Services",
+      "publisher": "Universal Service Administrative Company",
+      "url": "https://www.usac.org/about/procurement/rfp-it-26-139-artificial-intelligence-ai-consulting-and-support-services/",
+      "supports": ["active procurement", "official RFP and amendment route"]
+    },
+    {
+      "title": "RFP-IT-26-139 Solicitation PDF",
+      "publisher": "Universal Service Administrative Company",
+      "url": "https://www.usac.org/wp-content/uploads/about/documents/Procurement/RFP-IT-26-139-AI-Consulting-and-Support-Services.pdf",
+      "supports": ["questions and proposal deadlines", "scope", "staffing", "past performance", "submission volumes"]
+    },
+    {
+      "title": "AI-Assisted Classification Management Enterprise Sources Sought",
+      "publisher": "SAM.gov",
+      "url": "https://sam.gov/workspace/contract/opp/4be4c80abcdb496790ad871113880a3b/view",
+      "supports": ["active status", "deadline", "market-research scope"]
+    },
+    {
+      "title": "NAVWAR Open CSO Calls",
+      "publisher": "Naval Information Warfare Systems Command",
+      "url": "https://www.navwar.navy.mil/Work-With-Us/Open-CSO-Calls/",
+      "supports": ["official GenAI EPSS call route", "PIEE channel"]
+    },
+    {
+      "title": "Generative AI Enterprise Productivity Support System",
+      "publisher": "SAM.gov",
+      "url": "https://sam.gov/workspace/contract/opp/e12ecf785bc84bdd8438c40a6035e4e0/view",
+      "supports": ["active status", "deadline", "requirements and submission route"]
+    },
+    {
+      "title": "AFWERX Get Funded",
+      "publisher": "AFWERX",
+      "url": "https://afwerx.com/get-funded/",
+      "supports": ["official Air Force SBIR/STTR program route"]
+    },
+    {
+      "title": "NSF Small Business Innovation Research / Small Business Technology Transfer Programs Phase I",
+      "publisher": "National Science Foundation",
+      "url": "https://www.nsf.gov/funding/opportunities/small-business-innovation-research-small-business-technology/nsf26-510/solicitation",
+      "supports": ["deadline", "Project Pitch invitation requirement", "eligibility", "award ceilings"]
+    },
+    {
+      "title": "Advanced High Performance Computing Systems",
+      "publisher": "SAM.gov",
+      "url": "https://sam.gov/workspace/contract/opp/7a9fdfa4f5e543ea83ca70269162b007/view",
+      "supports": ["deadline", "HPC hardware and support scope", "ERDCWERX route"]
+    },
+    {
+      "title": "MPS Materials Research Programs",
+      "publisher": "National Science Foundation",
+      "url": "https://www.nsf.gov/funding/opportunities/mps-materials-mps-materials-research-programs/nsf26-521/solicitation",
+      "supports": ["open status", "eligible organization types", "submission timing"]
+    },
+    {
+      "title": "DOE Genesis Mission",
+      "publisher": "Grants.gov",
+      "url": "https://www.grants.gov/search-results-detail/361526",
+      "supports": ["opportunity record and restricted remaining Phase II date"]
+    },
+    {
+      "title": "Tradewinds Solutions Marketplace",
+      "publisher": "SAM.gov",
+      "url": "https://sam.gov/opp/3b22374d646240429d4dc754a23c20d0/view",
+      "supports": ["current marketplace call", "Revision 10.0", "deadline"]
+    }
+  ],
+  "mailbox_receipts": {
+    "source": "Connected Gmail account, read-only searches performed 2026-09-02",
+    "retained_details": "Only bounded opportunity and security metadata is summarized. Credentials, access codes, private identifiers, and payment details are excluded.",
+    "actions_performed": []
+  }
+}

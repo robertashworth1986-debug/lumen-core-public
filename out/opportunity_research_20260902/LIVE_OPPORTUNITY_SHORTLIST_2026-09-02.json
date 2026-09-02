@@ -1,0 +1,327 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-09-02T13:45:10.2422907Z",
+  "as_of_date": "2026-09-02",
+  "scope": "Official-source opportunity and deadline check for LumenCore's bounded evaluation, data-governance, forecasting, grid, and evidence workflows.",
+  "evidence_policy": {
+    "performance_claims": "Prohibited unless supported by replayable receipts and the applicable preregistered gate.",
+    "external_actions": "No contact, application, submission, certification, signature, payment, or account change was performed.",
+    "duplicate_control": "Existing submissions and outreach must be checked before any external action. Tradewinds is already queued and must not be duplicated."
+  },
+  "mailbox_check": {
+    "checked_at_utc": "2026-09-02T13:45:10.2422907Z",
+    "new_direct_paid_or_award_response_since_2026_09_01": false,
+    "newest_meaningful_external_response": {
+      "organization": "Siemens",
+      "received_date": "2026-08-31",
+      "status": "ROUTED_TO_PUBLIC_SUPPLIER_CHANNELS_NO_TECHNICAL_CONTACT_NO_MEETING_NO_PAYMENT",
+      "duplicate_send_decision": "DO_NOT_REPEAT_GENERAL_FOLLOWUP",
+      "reason": "A follow-up was already sent on 2026-09-01."
+    },
+    "fastest_small_paid_lane": {
+      "organization": "Qualitate",
+      "received_date": "2026-08-26",
+      "offer": "$125 for a 30-35 minute Data Management and AI/ML research study, subject to the study's qualification and completion terms",
+      "current_receipt_status": "INVITATION_AND_ACKNOWLEDGEMENT_FOUND_NO_COMPLETION_OR_PAYMENT_RECEIPT",
+      "availability": "UNVERIFIED_MAY_HAVE_CLOSED",
+      "safe_next_action": "Robert should open the official survey link from the original email and personally determine whether it remains available. Do not use AI assistance for qualification or research answers."
+    },
+    "security_items": [
+      {
+        "service": "Chime",
+        "signal": "Multiple login notices and a money-sent notice were present.",
+        "safe_next_action": "If any activity is unrecognized, use the official Chime app directly to secure the account and contact official support."
+      },
+      {
+        "service": "Google",
+        "signal": "A notice reported that Google data was shared with MailerLite.",
+        "safe_next_action": "If unrecognized, review and revoke access from the official Google Account security page."
+      }
+    ]
+  },
+  "ranked_opportunities": [
+    {
+      "rank": 1,
+      "title": "Measurement Science and Engineering Research Grant Programs",
+      "id": "2025-NIST-MSE-01",
+      "organization": "National Institute of Standards and Technology",
+      "type": "FEDERAL_GRANT",
+      "status": "OPEN_DIRECT_APPLICANT_POSSIBLE_BUT_NOT_APPLICATION_READY",
+      "deadline_display": "2026-09-15 11:59 PM Eastern",
+      "deadline_utc": "2026-09-16T03:59:00Z",
+      "deadline_user_local": "2026-09-15 10:59 PM America/Chicago",
+      "channel": "Grants.gov",
+      "eligibility_signal": "For-profit entities are eligible; individuals and unincorporated sole proprietors are not eligible. No cost share is required.",
+      "fit": "Strong fit for trustworthy AI evaluation, testing, provenance, software assurance, statistical measurement, uncertainty, and experimental design.",
+      "expected_value_signal": "ITL awards are described in the NOFO as approximately $10,000-$500,000 per year for up to five years, subject to program and award decisions.",
+      "missing_gates": [
+        "Verify the exact incorporated applicant entity and current active SAM/UEI status.",
+        "Verify Grants.gov workspace and Authorized Organization Representative authority.",
+        "Select and confirm the final ITL/SED program fit with a qualified principal investigator and team.",
+        "Freeze hypotheses, protocol, baselines, falsifiers, negative-result policy, data/IP plan, security plan, and reproducibility plan.",
+        "Founder-review the budget and complete all required federal forms and portal validation."
+      ],
+      "existing_repo_state": "A project outline, readiness gate, and source audit exist, but they are explicitly blocked on applicant, research, budget, and portal facts.",
+      "safest_next_action": "Treat this as the primary grant sprint. Perform a same-day entity/AOR/PI gate check before drafting the full application.",
+      "official_urls": [
+        "https://www.nist.gov/itl/itl-mse-grant-application-process",
+        "https://www.nist.gov/system/files/documents/2025/05/16/FY25%20MSE%20NOFO.pdf",
+        "https://grants.gov/search-results-detail/358955"
+      ]
+    },
+    {
+      "rank": 2,
+      "title": "LabStart 2027 Fellowship",
+      "id": "LABSTART-2027",
+      "organization": "LabStart",
+      "type": "CLIMATE_TECH_FELLOWSHIP",
+      "status": "OPEN",
+      "deadline_display": "Apply by 2026-10-09; the official page does not state a deadline time or timezone",
+      "deadline_utc": null,
+      "deadline_user_local": null,
+      "channel": "Official LabStart application route to F6S",
+      "eligibility_signal": "The program seeks climate entrepreneurs with scientific literacy who are willing to work full time on launching a company and attend 6-8 hours per week of programming.",
+      "fit": "Potentially strong if framed around a focused grid/climate decision-workflow venture or commercialization of a selected laboratory technology. It is not a general grant for the existing repository.",
+      "expected_value_signal": "$100,000 milestone-based funding plus training, network access, and licensing/commercialization guidance, according to the official program page.",
+      "missing_gates": [
+        "Choose one climate venture thesis rather than presenting the full LumenCore universe.",
+        "Confirm willingness and ability to commit full time for the program year.",
+        "Confirm whether the application should center on an existing LumenCore product or a selected licensable laboratory technology.",
+        "Verify the action-time deadline timezone in the application portal."
+      ],
+      "safest_next_action": "Register for the September 9 information session and prepare a narrow grid/climate venture application before opening the final submission workflow.",
+      "official_urls": [
+        "https://www.labstart.co/apply",
+        "https://www.labstart.co/program"
+      ]
+    },
+    {
+      "rank": 3,
+      "title": "Artificial Intelligence Consulting and Support Services",
+      "id": "RFP-IT-26-139",
+      "organization": "Universal Service Administrative Company",
+      "type": "PROCUREMENT",
+      "status": "OPEN_TEAMING_FIRST_NOT_CREDIBLE_AS_CURRENT_SOLO_PRIME",
+      "questions_deadline_display": "2026-09-08 11:00 AM Eastern",
+      "questions_deadline_utc": "2026-09-08T15:00:00Z",
+      "questions_deadline_user_local": "2026-09-08 10:00 AM America/Chicago",
+      "proposal_deadline_display": "2026-09-30 11:00 AM Eastern",
+      "proposal_deadline_utc": "2026-09-30T15:00:00Z",
+      "proposal_deadline_user_local": "2026-09-30 10:00 AM America/Chicago",
+      "channel": "USAC procurement channel specified in the RFP",
+      "eligibility_signal": "Active SAM registration and a signed confidentiality agreement are required. The RFP expects an AI subject-matter expert, up to three additional staff, and recent comparable past performance.",
+      "fit": "Excellent scope fit for AI strategy, governance, regulatory readiness, agentic-AI oversight, output validation, monitoring, failure modes, roadmap design, and executive briefing.",
+      "missing_gates": [
+        "Two or three recent similar contracts with references, values, and contact information.",
+        "A qualified delivery team and evidence of enterprise AI strategy/governance work in regulated environments.",
+        "Verified active SAM status, accounting/internal controls, quality assurance, and pricing capacity.",
+        "Potential hybrid delivery capability in Washington, DC."
+      ],
+      "safest_next_action": "Seek a qualified prime contractor or delivery partner before the questions deadline. Do not submit a solo proposal that cannot truthfully satisfy past-performance and staffing gates.",
+      "official_urls": [
+        "https://www.usac.org/about/procurement/rfp-it-26-139-artificial-intelligence-ai-consulting-and-support-services/",
+        "https://www.usac.org/wp-content/uploads/about/documents/Procurement/RFP-IT-26-139-AI-Consulting-and-Support-Services.pdf"
+      ]
+    },
+    {
+      "rank": 4,
+      "title": "AI-Assisted Classification Management Enterprise Sources Sought",
+      "id": "ACME-RFI-001",
+      "organization": "Department of the Air Force",
+      "type": "RFI_SOURCES_SOUGHT",
+      "status": "OPEN_MARKET_RESEARCH_NO_AWARD_FROM_THIS_RESPONSE",
+      "deadline_display": "2026-09-04 5:00 PM Eastern",
+      "deadline_utc": "2026-09-04T21:00:00Z",
+      "deadline_user_local": "2026-09-04 4:00 PM America/Chicago",
+      "channel": "SAM.gov response instructions",
+      "eligibility_signal": "The notice welcomes vendors outside the defense industrial base, but it is market research rather than a funded solicitation.",
+      "fit": "Strong conceptual fit for data governance, provenance, auditability, accountability, human oversight, release determinations, and evidence-backed workflow controls.",
+      "missing_gates": [
+        "Confirm each requested functional area and page limit from the live attachments.",
+        "Map only verified capabilities to classification guidance, derivative classification, release decisions, and audit requirements.",
+        "Remove any unsupported production, clearance, deployment, or performance implication."
+      ],
+      "safest_next_action": "Only prepare a bounded capability response if future Air Force positioning is worth the two-day effort. Do not describe it as a contract application or immediate funding source.",
+      "official_urls": [
+        "https://sam.gov/workspace/contract/opp/4be4c80abcdb496790ad871113880a3b/view"
+      ]
+    },
+    {
+      "rank": 5,
+      "title": "Generative AI Enterprise Productivity Support System",
+      "id": "N0003926R9450",
+      "organization": "NAVWAR",
+      "type": "COMMERCIAL_SOLUTIONS_OPENING_CALL",
+      "status": "OPEN_NOT_SUBMISSION_READY_TEAMING_OR_GAP_ROADMAP_ONLY",
+      "deadline_display": "2026-09-10 2:00 PM Pacific",
+      "deadline_utc": "2026-09-10T21:00:00Z",
+      "deadline_user_local": "2026-09-10 4:00 PM America/Chicago",
+      "channel": "PIEE Solicitation Module",
+      "eligibility_signal": "The official materials require active SAM registration at submission and identify security, operational, and integrated-solution expectations.",
+      "fit": "Strong architecture overlap in grounding, citations, hybrid retrieval, tamper-evident audit, graceful degradation, CPU fallback, and human review.",
+      "missing_gates": [
+        "No verified integrated TRL 6 deployment in a relevant environment.",
+        "No current hardware-footprint evidence against the stated storage, memory, and power targets.",
+        "No complete evidence for FIPS, vulnerability-remediation timelines, incident SLAs, air-gapped updates, or required personnel clearances."
+      ],
+      "safest_next_action": "Do not rush a direct brief. Use the requirements as an evidence roadmap or pursue a qualified teaming role.",
+      "official_urls": [
+        "https://www.navwar.navy.mil/Work-With-Us/Open-CSO-Calls/",
+        "https://sam.gov/workspace/contract/opp/e12ecf785bc84bdd8438c40a6035e4e0/view"
+      ]
+    },
+    {
+      "rank": 6,
+      "title": "Air Force SBIR 26.BZ Release 5 - Integrating Neural Architectures for Brain-Inspired AI with Low SWaP",
+      "id": "DAF26BZ05-NV027",
+      "organization": "Department of the Air Force",
+      "type": "SBIR",
+      "status": "OPEN_TOPIC_TIMEZONE_AND_FULL_TOPIC_GATES_REQUIRE_DSIP_ACTION_TIME_VERIFICATION",
+      "deadline_display": "2026-09-23; exact closing time and timezone must be verified in DSIP",
+      "deadline_utc": null,
+      "deadline_user_local": null,
+      "channel": "Defense SBIR/STTR Innovation Portal",
+      "eligibility_signal": "A qualifying U.S. for-profit small business with no more than 500 employees and the required ownership/control structure is generally required; the live topic documents control.",
+      "fit": "Partial fit with adaptive routing, hybrid architectures, and C/NIC/DPU work, but there is no verified low-SWaP hardware result in the current evidence record.",
+      "missing_gates": [
+        "Verify the complete official topic and closing time in DSIP.",
+        "Verify company eligibility and all cybersecurity representations.",
+        "Produce measured low-SWaP hardware evidence or narrow the proposal to a truthful research milestone."
+      ],
+      "safest_next_action": "Perform a read-only DSIP topic audit before spending proposal effort; do not claim hardware readiness.",
+      "official_urls": [
+        "https://afwerx.com/get-funded/",
+        "https://www.sbir.gov/topics"
+      ]
+    },
+    {
+      "rank": 7,
+      "title": "NSF Small Business Innovation Research / Small Business Technology Transfer Programs Phase I",
+      "id": "NSF-26-510",
+      "organization": "National Science Foundation",
+      "type": "SBIR_STTR",
+      "status": "OPEN_PROJECT_PITCH_INVITATION_REQUIRED",
+      "deadline_display": "2026-11-04 5:00 PM submitting organization's local time",
+      "deadline_utc": null,
+      "deadline_user_local": "2026-11-04 5:00 PM America/Chicago if the submitting organization is in that timezone",
+      "channel": "Research.gov after an official Project Pitch invitation",
+      "eligibility_signal": "A qualifying U.S. small business and the solicitation's principal-investigator employment and citizenship/work-authorization rules apply.",
+      "fit": "Strong for one commercializable, bounded evaluation or data-governance product with customer discovery and measurable technical milestones.",
+      "expected_value_signal": "The solicitation describes Phase I awards up to $305,000, Phase II up to $1.25 million, and Fast Track up to $1.555 million, subject to the solicitation and award process.",
+      "missing_gates": [
+        "Reconcile the status of any prior Project Pitch and invitation.",
+        "Verify current SAM, company, and principal-investigator eligibility.",
+        "Select one product and complete customer discovery and technical milestones."
+      ],
+      "safest_next_action": "Resolve Project Pitch status first; do not begin a full proposal without a current invitation.",
+      "official_urls": [
+        "https://www.nsf.gov/funding/opportunities/small-business-innovation-research-small-business-technology/nsf26-510/solicitation"
+      ]
+    },
+    {
+      "rank": 8,
+      "title": "Advanced High Performance Computing Systems",
+      "id": "W912HZ26SC007",
+      "organization": "ERDC High Performance Computing Modernization Program",
+      "type": "COMMERCIAL_SOLUTIONS_OPENING",
+      "status": "OPEN_TEAMING_ONLY_FOR_CURRENT_CAPABILITY_SET",
+      "deadline_display": "2026-10-23 5:00 PM Eastern",
+      "deadline_utc": "2026-10-23T21:00:00Z",
+      "deadline_user_local": "2026-10-23 4:00 PM America/Chicago",
+      "channel": "ERDCWERX",
+      "eligibility_signal": "The call concerns acquisition and support of on-premises CPU/GPU HPC systems, including delivery, installation, operation, maintenance, and security requirements.",
+      "fit": "LumenCore can contribute evaluation, audit, and workload evidence, but is not verified as a hardware-system prime contractor.",
+      "missing_gates": [
+        "Hardware manufacturing/integration and delivery capability.",
+        "Installation, operations, maintenance, and security past performance.",
+        "A qualified HPC prime and defined subcontract scope."
+      ],
+      "safest_next_action": "Pursue only as an evaluation or evidence subcontractor to a qualified HPC prime.",
+      "official_urls": [
+        "https://sam.gov/workspace/contract/opp/7a9fdfa4f5e543ea83ca70269162b007/view"
+      ]
+    },
+    {
+      "rank": 9,
+      "title": "MPS Materials Research Programs",
+      "id": "NSF-26-521",
+      "organization": "National Science Foundation",
+      "type": "FEDERAL_GRANT_PARTNER_ROUTE",
+      "status": "OPEN_PARTNER_ONLY_LUMENCORE_CANNOT_PRIME",
+      "deadline_display": "Accepted anytime; preferred submission window June 15 through April 15, with 5:00 PM local-time conventions described by NSF",
+      "deadline_utc": null,
+      "deadline_user_local": null,
+      "channel": "Research.gov",
+      "eligibility_signal": "Eligible submitting organizations are U.S. institutions of higher education, nonprofit nonacademic research organizations, and Tribal Nations. A for-profit LumenCore entity cannot submit as prime.",
+      "fit": "Potential research-partner fit for measurement and evaluation work, but only through an eligible academic or nonprofit lead.",
+      "missing_gates": [
+        "Eligible lead institution and principal investigator.",
+        "Specific materials-science research question and partner-owned proposal scope."
+      ],
+      "safest_next_action": "Do not attempt a direct application. Identify an eligible research partner only if there is a genuine materials-science project.",
+      "official_urls": [
+        "https://www.nsf.gov/funding/opportunities/mps-materials-mps-materials-research-programs/nsf26-521/solicitation"
+      ]
+    },
+    {
+      "rank": 10,
+      "title": "Tradewinds Solutions Marketplace",
+      "id": "SAM-3b22374d646240429d4dc754a23c20d0",
+      "organization": "Chief Digital and Artificial Intelligence Office",
+      "type": "OPEN_MARKETPLACE",
+      "status": "OPEN_EXISTING_SUBMISSION_QUEUED_NO_DUPLICATE",
+      "deadline_display": "2027-05-31 12:00 PM Eastern",
+      "deadline_utc": "2027-05-31T16:00:00Z",
+      "deadline_user_local": "2027-05-31 11:00 AM America/Chicago",
+      "channel": "Tradewinds Solutions Marketplace submission portal",
+      "eligibility_signal": "The current marketplace call remains open under Revision 10.0.",
+      "fit": "Relevant marketplace route for bounded AI/evidence capabilities.",
+      "missing_gates": [
+        "Wait for the existing queued submission's official result or request.",
+        "Do not create a duplicate submission."
+      ],
+      "safest_next_action": "Inbound-only monitoring for the existing queued submission.",
+      "official_urls": [
+        "https://sam.gov/opp/3b22374d646240429d4dc754a23c20d0/view"
+      ]
+    }
+  ],
+  "closed_or_not_directly_eligible": [
+    {
+      "title": "DOE Genesis Mission",
+      "id": "DE-FOA-0003612",
+      "status": "NOT_OPEN_TO_NEW_LUMENCORE_APPLICANT",
+      "reason": "The December 17 Phase II deadline is restricted to recipients of FY26 Phase I awards; the applicable Phase I window is closed.",
+      "official_url": "https://www.grants.gov/search-results-detail/361526"
+    },
+    {
+      "title": "NSF State and Regional AI Infrastructure Hubs",
+      "id": "NSF-26-513",
+      "status": "PARTNER_ONLY",
+      "reason": "Coalitions are led by eligible institutions of higher education; LumenCore is not positioned as the lead applicant.",
+      "official_url": "https://www.nsf.gov/funding/opportunities/us-national-science-foundation-state-regional-artificial/nsf26-513/solicitation"
+    }
+  ],
+  "next_72_hours": [
+    {
+      "priority": 1,
+      "action": "Verify NIST applicant entity, SAM status, Grants.gov AOR authority, and PI/team. Stop the sprint immediately if any hard gate fails."
+    },
+    {
+      "priority": 2,
+      "action": "Decide whether the Air Force ACME RFI is worth a bounded market-research response before 2026-09-04 4:00 PM CDT. It is positioning, not immediate revenue."
+    },
+    {
+      "priority": 3,
+      "action": "Check the original Qualitate survey personally for current availability; no completion or payment receipt exists in the mailbox."
+    },
+    {
+      "priority": 4,
+      "action": "Begin a USAC teaming search before the 2026-09-08 10:00 AM CDT question deadline; do not pursue a weak solo prime response."
+    },
+    {
+      "priority": 5,
+      "action": "Register for the official LabStart September 9 information session and narrow the climate venture thesis."
+    }
+  ]
+}
