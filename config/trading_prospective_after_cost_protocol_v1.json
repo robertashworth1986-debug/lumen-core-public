@@ -1,53 +1,104 @@
 {
   "schema": "trading_prospective_after_cost_protocol_v1",
-  "protocol_id": null,
-  "status": "BLOCKED_NO_QUALIFIED_CANDIDATE",
+  "protocol_id": "fblh_alpaca_daily_forward_net_alpha_v1",
+  "status": "DRAFT_AWAITING_HUMAN_FREEZE",
   "freeze_approved": false,
   "frozen_utc": null,
   "candidate": {
-    "candidate_id": null,
-    "domain": null,
-    "venue": null,
-    "implementation_entrypoint": null,
-    "parameter_manifest_path": null,
-    "parameter_manifest_sha256": null,
-    "source_hashes": {}
+    "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+    "domain": "financial_alpha_research",
+    "venue": "ALPACA_PAPER",
+    "implementation_entrypoint": "code/execution/benchmark_beater.py",
+    "parameter_manifest_path": "config/trading_fblh_candidate_v1.json",
+    "parameter_manifest_sha256": "9f9f34da39291b78d914c19ba885a0f9850f48b527d6ff8383252a28c4b76861",
+    "source_hashes": {
+      "code/execution/benchmark_beater.py": "8e6e7d02a8c8032b0c9ecc5c992daf6758fa11881e91aabb94727feeedf217c3",
+      "code/execution/fblh_alpaca_daily_adapter.py": "5f67088cdbde24d5676b0a8332294a38149935cee22fa7ca754d88a746e6f616"
+    }
   },
   "universe": {
-    "symbols": [],
-    "provider_backed_snapshot_path": null,
-    "provider_backed_snapshot_sha256": null
+    "symbols": [
+      "SPY",
+      "QQQ",
+      "IWM",
+      "DIA",
+      "GLD",
+      "TLT"
+    ],
+    "intended_manifest_path": "config/trading_fblh_universe_v1.json",
+    "intended_manifest_sha256": "1f046f3c8604668d3e04be972e6cf3e9c75a36899ab0695864f5725229f7fe62",
+    "provider_backed_snapshot_path": "docs/receipts/FBLH_PROVIDER_UNIVERSE_SNAPSHOT_2026-08-22.json",
+    "provider_backed_snapshot_sha256": "e1fb03bddb252305de4391086350c7d13789c4882f9ecbe3a134a36320cf9690"
   },
   "baseline": {
-    "baseline_id": null,
-    "method": null,
-    "source_path": null,
-    "source_sha256": null
+    "baseline_id": "same_asset_buy_and_hold_net_v1",
+    "method": "Same-asset buy-and-hold net baseline using the same provider bars, adjustment, fee floor, and regulatory-fee formulas; compare at asset level and aggregate by the preregistered median.",
+    "source_path": "config/trading_fblh_passive_baseline_v1.json",
+    "source_sha256": "a3c2fc5e38a120b5375ee483161c958c0ac04565f122b3e218dc4e51572ac2d4"
   },
   "cost_model": {
-    "fee_bps_per_side": null,
-    "spread_bps_per_side": null,
-    "slippage_bps_per_side": null,
-    "impact_bps_per_side": null,
-    "roundtrip_floor_bps": null
+    "fee_bps_per_side": 1.0,
+    "spread_bps_per_side": 2.0,
+    "slippage_bps_per_side": 2.0,
+    "impact_bps_per_side": 1.5,
+    "roundtrip_floor_bps": 13.0,
+    "borrow_floor_annualized_bps": 500.0,
+    "source_path": "config/trading_fblh_cost_capacity_v1.json",
+    "source_sha256": "8957ef827d0e156939f8e9d33648b42117483be1f00c4a84c6940098faa7ed6c",
+    "freeze_time_source_refresh_required": true
   },
   "forward_window": {
     "start_utc": null,
     "end_utc": null,
     "never_before_scored": false,
     "minimum_forward_weeks": 26,
-    "minimum_completed_round_trips": 100
+    "minimum_completed_round_trips": 100,
+    "proposal_rule": "At action time, set start_utc to the first eligible complete market session at least 48 hours after evaluator acceptance and founder-approved freeze; set end_utc after at least 26 full weeks. Neither timestamp is effective until the protocol is hash-refreshed and frozen."
   },
   "statistics": {
-    "primary_metric": null,
-    "risk_adjusted_metric": null,
+    "primary_metric": "median_asset_level_candidate_net_return_minus_same_asset_buy_and_hold_net_return",
+    "risk_adjusted_metric": "median_asset_level_stationary_bootstrap_95pct_lower_bound_of_daily_net_active_return",
     "confidence_level": 0.95,
-    "multiplicity_method": null,
-    "rejection_threshold": null
+    "multiplicity_method": "deflated_sharpe_plus_white_reality_check_with_one_frozen_candidate",
+    "rejection_threshold": 0.05
+  },
+  "independent_evaluator": {
+    "status": "UNASSIGNED_NOT_ACCEPTED",
+    "role": "Outcome-independent protocol custodian and replay evaluator",
+    "identity_recorded_in_public_protocol": false,
+    "acceptance_receipt_path": null,
+    "acceptance_receipt_sha256": null,
+    "accepted_utc": null,
+    "outcome_access_before_acceptance": false,
+    "required_before_freeze": true,
+    "acceptance_receipt_schema": "trading_independent_evaluator_acceptance_v1",
+    "acceptance_requirements": [
+      "Identify the protocol and candidate IDs, venue, accepted UTC timestamp, and frozen source hashes.",
+      "Attest that no forward outcomes were available before acceptance and disclose any conflicts or compensation.",
+      "Hold or independently retrieve the frozen protocol, implementation, universe, baseline, cost, and data-adapter artifacts by SHA-256.",
+      "Verify the start boundary, excluded legacy rows, settlement arithmetic, null-result retention, and independent replay result.",
+      "Acknowledge that acceptance grants no live-order, capital-movement, public-performance-claim, legal, fiduciary, or investment authority."
+    ]
   },
   "settlement": {
-    "receipt_path": null,
+    "receipt_path": "out/ops/fblh_prospective_after_cost_settlement_v1.json",
     "independent_replay_required": true
   },
-  "claim_boundary": "No candidate is qualified for a prospective freeze. The prior geometry/regime-switch candidate is rejected as known-invalid alpha evidence. No forward window has started, no legacy fill is prospective evidence, and no trading or performance claim is authorized."
+  "human_approval_gate": {
+    "status": "REQUIRED_NOT_GRANTED",
+    "required_actions": [
+      "Bind a named outcome-independent evaluator through a hash-bound acceptance receipt before freeze.",
+      "Choose future start and end UTC timestamps after evaluator acceptance with at least 26 weeks between them.",
+      "Refresh provider eligibility, cost sources, and all hashes at action time.",
+      "Set status to FROZEN, freeze_approved to true, and frozen_utc only after explicit founder approval."
+    ],
+    "approval_statement_template": "I approve freezing protocol fblh_alpaca_daily_forward_net_alpha_v1 with the displayed hashes, evaluator receipt, future UTC window, statistics, and paper-only authority."
+  },
+  "authority": {
+    "paper_only": true,
+    "live_orders_allowed": false,
+    "capital_movement_allowed": false,
+    "public_performance_claim_allowed_before_gate": false
+  },
+  "claim_boundary": "This is an approval-ready draft, not a frozen protocol. No evaluator has accepted custody, no forward dates are locked, no forward window has started, no legacy fill is prospective evidence, and no trading or performance claim is authorized."
 }

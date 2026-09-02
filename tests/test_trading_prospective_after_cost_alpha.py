@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 from datetime import datetime, timezone
@@ -25,6 +26,9 @@ def write_json(path: Path, payload) -> None:
 def seed_blocked_workspace(root: Path) -> None:
     policy = json.loads((ROOT / "config" / "trading_prospective_after_cost_policy_v1.json").read_text(encoding="utf-8"))
     protocol = json.loads((ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json").read_text(encoding="utf-8"))
+    protocol["status"] = "BLOCKED_NO_QUALIFIED_CANDIDATE"
+    protocol["protocol_id"] = None
+    protocol["candidate"]["candidate_id"] = None
     write_json(root / "config" / "trading_prospective_after_cost_policy_v1.json", policy)
     write_json(root / "config" / "trading_prospective_after_cost_protocol_v1.json", protocol)
     write_json(
@@ -92,7 +96,6 @@ def test_draft_protocol_excludes_legacy_fills_and_fails_closed(monkeypatch, tmp_
     assert receipt["legacy_evidence_boundary"]["legacy_fills_counted_as_prospective"] is False
     failed_ids = {row["id"] for row in receipt["missing_gates"]}
     assert "protocol_status_frozen" in failed_ids
-    assert "protocol_venue_matches_observed_ledger" in failed_ids
     assert "candidate_qualified_for_freeze" in failed_ids
     assert "Qualify one strictly causal financial candidate" in receipt["safest_next_action"]
 
@@ -131,10 +134,14 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     candidate = root / "code" / "candidate.py"
     parameters = root / "config" / "candidate_parameters.json"
     universe = root / "out" / "provider_universe.json"
+    intended_universe = root / "config" / "intended_universe.json"
     baseline = root / "out" / "passive_baseline.json"
+    cost_contract = root / "config" / "cost_contract.json"
+    evaluator_acceptance = root / "out" / "evaluator_acceptance.json"
     for path, content in (
         (candidate, "CANDIDATE = 'locked'\n"),
         (parameters, "{}\n"),
+        (intended_universe, '{"symbols":["TEST"]}\n'),
         (
             universe,
             json.dumps(
@@ -151,6 +158,7 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
             + "\n",
         ),
         (baseline, '{"baseline":"passive"}\n'),
+        (cost_contract, '{"cost_model":"locked"}\n'),
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -173,6 +181,7 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     protocol = json.loads(protocol_path.read_text(encoding="utf-8"))
     protocol.update(
         {
+            "protocol_id": "qualified_test_protocol_v1",
             "status": "FROZEN",
             "freeze_approved": True,
             "frozen_utc": "2026-01-01T00:00:00Z",
@@ -187,6 +196,8 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
             },
             "universe": {
                 "symbols": ["TEST"],
+                "intended_manifest_path": "config/intended_universe.json",
+                "intended_manifest_sha256": module.sha256_file(intended_universe),
                 "provider_backed_snapshot_path": "out/provider_universe.json",
                 "provider_backed_snapshot_sha256": module.sha256_file(universe),
             },
@@ -202,6 +213,8 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
                 "slippage_bps_per_side": 1.0,
                 "impact_bps_per_side": 1.0,
                 "roundtrip_floor_bps": 10.0,
+                "source_path": "config/cost_contract.json",
+                "source_sha256": module.sha256_file(cost_contract),
             },
             "forward_window": {
                 "start_utc": "2026-01-02T00:00:00Z",
@@ -223,6 +236,25 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
             },
         }
     )
+    write_json(
+        evaluator_acceptance,
+        {
+            "schema": "trading_independent_evaluator_acceptance_v1",
+            "status": "ACCEPTED_BEFORE_FREEZE",
+            "protocol_id": protocol["protocol_id"],
+            "candidate_id": "qualified_test_candidate_v1",
+            "venue": "ALPACA_PAPER",
+            "accepted_utc": "2025-12-31T00:00:00Z",
+            "outcome_access_before_acceptance": False,
+            "evaluation_independence_attested": True,
+        },
+    )
+    protocol["independent_evaluator"] = {
+        "status": "ACCEPTED_BEFORE_FREEZE",
+        "acceptance_receipt_path": "out/evaluator_acceptance.json",
+        "acceptance_receipt_sha256": module.sha256_file(evaluator_acceptance),
+        "accepted_utc": "2025-12-31T00:00:00Z",
+    }
     write_json(protocol_path, protocol)
     settlement_path = root / "out" / "ops" / "negative_settlement.json"
     settlement = {
@@ -262,6 +294,46 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     assert receipt["gate_pass"] is False
     assert receipt["status"] == "PROSPECTIVE_AFTER_COST_GATE_FAIL"
     assert receipt["public_performance_claim_allowed"] is False
+
+
+def test_canonical_protocol_is_machine_bound_but_not_frozen(monkeypatch):
+    protocol_path = ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json"
+    protocol = json.loads(protocol_path.read_text(encoding="utf-8"))
+
+    assert protocol["status"] == "DRAFT_AWAITING_HUMAN_FREEZE"
+    assert protocol["freeze_approved"] is False
+    assert protocol["frozen_utc"] is None
+    assert protocol["candidate"]["candidate_id"] == "fblh_lagged_daily_forward_net_alpha_v1"
+    assert protocol["universe"]["symbols"] == ["SPY", "QQQ", "IWM", "DIA", "GLD", "TLT"]
+    assert protocol["forward_window"]["start_utc"] is None
+    assert protocol["forward_window"]["end_utc"] is None
+    assert protocol["forward_window"]["never_before_scored"] is False
+    assert protocol["independent_evaluator"]["status"] == "UNASSIGNED_NOT_ACCEPTED"
+    assert protocol["independent_evaluator"]["acceptance_receipt_schema"] == (
+        "trading_independent_evaluator_acceptance_v1"
+    )
+    assert len(protocol["independent_evaluator"]["acceptance_requirements"]) == 5
+    assert "48 hours" in protocol["forward_window"]["proposal_rule"]
+    assert protocol["human_approval_gate"]["status"] == "REQUIRED_NOT_GRANTED"
+    for section, path_key, hash_key in (
+        (protocol["candidate"], "parameter_manifest_path", "parameter_manifest_sha256"),
+        (protocol["universe"], "intended_manifest_path", "intended_manifest_sha256"),
+        (protocol["universe"], "provider_backed_snapshot_path", "provider_backed_snapshot_sha256"),
+        (protocol["baseline"], "source_path", "source_sha256"),
+        (protocol["cost_model"], "source_path", "source_sha256"),
+    ):
+        source = ROOT / section[path_key]
+        assert source.exists()
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == section[hash_key]
+
+    module = load_module(monkeypatch, ROOT)
+    receipt = module.build_receipt(datetime(2026, 8, 23, tzinfo=timezone.utc))
+    assert receipt["status"] == "BLOCKED_PROTOCOL_NOT_FROZEN"
+    assert receipt["draft_readiness"]["status"] == "MACHINE_BOUND_AWAITING_HUMAN_GATES"
+    assert receipt["draft_readiness"]["machine_bound_gate_pass"] is True
+    assert receipt["draft_readiness"]["machine_bound_missing"] == []
+    assert receipt["protocol_frozen"] is False
+    assert receipt["prospective"] is False
 
 
 def test_frozen_protocol_rejects_provider_snapshot_symbol_drift(monkeypatch, tmp_path):

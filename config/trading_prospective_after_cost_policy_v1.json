@@ -8,6 +8,7 @@
   "required_candidate_domain": "financial_alpha_research",
   "required_candidate_status": "QUALIFIED_FOR_PROSPECTIVE_FREEZE",
   "required_protocol_status": "FROZEN",
+  "required_evaluator_status": "ACCEPTED_BEFORE_FREEZE",
   "required_cost_components": [
     "fee_bps_per_side",
     "spread_bps_per_side",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -24,6 +24,9 @@ CANDIDATE_DISPOSITION_PATH = ROOT / "config" / "trading_candidate_disposition_v1
 ALPHA_EVIDENCE_AUDIT_PATH = ROOT / "docs" / "ALPHA_EDGE_EVIDENCE_AUDIT_2026-07-29.md"
 FBLH_IMPLEMENTATION_PATH = ROOT / "code" / "execution" / "benchmark_beater.py"
 FBLH_CANDIDATE_MANIFEST_PATH = ROOT / "config" / "trading_fblh_candidate_v1.json"
+FBLH_PROSPECTIVE_PROTOCOL_PATH = (
+    ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json"
+)
 
 HEARTBEAT_LATEST_PATH = OUT_DIR / "alpha_edge_lock_engine_heartbeat_latest.json"
 
@@ -335,6 +338,108 @@ def validate_fblh_passive_baseline(
         and authority.get("live_orders_allowed") is False
         and authority.get("capital_movement_allowed") is False
         and authority.get("public_performance_claim_allowed") is False
+    )
+
+
+def parse_utc(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_fblh_forward_protocol(candidate_id: str, candidate_sha256: str | None) -> bool:
+    protocol = load_json(FBLH_PROSPECTIVE_PROTOCOL_PATH, {})
+    candidate = as_dict(protocol.get("candidate"))
+    window = as_dict(protocol.get("forward_window"))
+    statistics = as_dict(protocol.get("statistics"))
+    authority = as_dict(protocol.get("authority"))
+    evaluator = as_dict(protocol.get("independent_evaluator"))
+    frozen_utc = parse_utc(protocol.get("frozen_utc"))
+    start_utc = parse_utc(window.get("start_utc"))
+    end_utc = parse_utc(window.get("end_utc"))
+    evaluator_accepted_utc = parse_utc(evaluator.get("accepted_utc"))
+    duration_weeks = (
+        (end_utc - start_utc).total_seconds() / (7 * 24 * 3600)
+        if start_utc is not None and end_utc is not None and end_utc > start_utc
+        else 0.0
+    )
+    status = str(protocol.get("status") or "")
+    activation_state_valid = (
+        status == "READY_FOR_FOUNDER_FREEZE"
+        and protocol.get("freeze_approved") is False
+        and frozen_utc is None
+        and evaluator_accepted_utc is not None
+        and start_utc is not None
+        and start_utc >= evaluator_accepted_utc + timedelta(hours=48)
+    ) or (
+        status == "FROZEN"
+        and protocol.get("freeze_approved") is True
+        and frozen_utc is not None
+        and start_utc is not None
+        and start_utc > frozen_utc
+    )
+    return bool(
+        protocol.get("schema") == "trading_prospective_after_cost_protocol_v1"
+        and activation_state_valid
+        and start_utc is not None
+        and end_utc is not None
+        and end_utc > start_utc
+        and duration_weeks >= 26.0
+        and window.get("never_before_scored") is True
+        and safe_int(window.get("minimum_completed_round_trips")) >= 100
+        and candidate.get("candidate_id") == candidate_id
+        and candidate.get("parameter_manifest_path")
+        == relative_path(FBLH_CANDIDATE_MANIFEST_PATH)
+        and candidate.get("parameter_manifest_sha256") == candidate_sha256
+        and all(
+            str(statistics.get(field) or "").strip()
+            for field in (
+                "primary_metric",
+                "risk_adjusted_metric",
+                "multiplicity_method",
+            )
+        )
+        and safe_float(statistics.get("confidence_level")) >= 0.95
+        and 0.0 < safe_float(statistics.get("rejection_threshold")) <= 0.05
+        and authority.get("paper_only") is True
+        and authority.get("live_orders_allowed") is False
+        and authority.get("capital_movement_allowed") is False
+    )
+
+
+def validate_fblh_evaluator_commitment(candidate_id: str) -> bool:
+    protocol = load_json(FBLH_PROSPECTIVE_PROTOCOL_PATH, {})
+    evaluator = as_dict(protocol.get("independent_evaluator"))
+    receipt_reference = {
+        "path": evaluator.get("acceptance_receipt_path"),
+        "sha256": evaluator.get("acceptance_receipt_sha256"),
+    }
+    _, receipt, receipt_valid = bound_artifact(receipt_reference)
+    accepted_utc = parse_utc(evaluator.get("accepted_utc"))
+    receipt_accepted_utc = parse_utc(as_dict(receipt).get("accepted_utc"))
+    frozen_utc = parse_utc(protocol.get("frozen_utc"))
+    temporal_order_valid = accepted_utc is not None and (
+        frozen_utc is None or accepted_utc <= frozen_utc
+    )
+    return bool(
+        receipt_valid
+        and evaluator.get("status") == "ACCEPTED_BEFORE_FREEZE"
+        and temporal_order_valid
+        and receipt_accepted_utc == accepted_utc
+        and receipt.get("schema") == "trading_independent_evaluator_acceptance_v1"
+        and receipt.get("status") == "ACCEPTED_BEFORE_FREEZE"
+        and receipt.get("protocol_id") == protocol.get("protocol_id")
+        and receipt.get("candidate_id") == candidate_id
+        and receipt.get("venue") == as_dict(protocol.get("candidate")).get("venue")
+        and receipt.get("outcome_access_before_acceptance") is False
+        and receipt.get("evaluation_independence_attested") is True
     )
 
 
@@ -748,6 +853,7 @@ def build_candidate_queue(
         and fblh_manifest_implementation.get("sha256") == fblh_implementation_sha256
     )
     fblh_candidate_id = str(fblh_candidate_manifest.get("candidate_id") or "")
+    fblh_candidate_sha256 = sha256_file(FBLH_CANDIDATE_MANIFEST_PATH)
     fblh_scope = as_dict(fblh_candidate_manifest.get("candidate_scope"))
     fblh_venue = str(fblh_scope.get("target_paper_venue") or "")
     fblh_qualification_checks = {
@@ -768,10 +874,23 @@ def build_candidate_queue(
         "passive_baseline_hash_bound": validate_fblh_passive_baseline(
             fblh_scope, fblh_candidate_id
         ),
-        "forward_dates_and_statistics_locked": False,
-        "independent_evaluator_committed_before_outcomes": False,
+        "forward_dates_and_statistics_locked": validate_fblh_forward_protocol(
+            fblh_candidate_id, fblh_candidate_sha256
+        ),
+        "independent_evaluator_committed_before_outcomes": validate_fblh_evaluator_commitment(
+            fblh_candidate_id
+        ),
     }
     fblh_qualified = all(fblh_qualification_checks.values())
+    fblh_machine_ready = all(
+        passed
+        for check_id, passed in fblh_qualification_checks.items()
+        if check_id
+        not in {
+            "forward_dates_and_statistics_locked",
+            "independent_evaluator_committed_before_outcomes",
+        }
+    )
     queue: list[dict[str, Any]] = [
         {
             "candidate_id": "geom_regime_switch_forward_net_alpha_v1",
@@ -832,7 +951,11 @@ def build_candidate_queue(
             "current_status": (
                 "QUALIFIED_FOR_PROSPECTIVE_FREEZE"
                 if fblh_qualified
-                else "QUALIFICATION_REQUIRED_PROVIDER_COST_AND_PROTOCOL_LOCK"
+                else (
+                    "QUALIFICATION_REQUIRED_HUMAN_FREEZE_AND_EVALUATOR"
+                    if fblh_machine_ready
+                    else "QUALIFICATION_REQUIRED_PROVIDER_COST_AND_PROTOCOL_LOCK"
+                )
             ),
             "current_alpha_proven": False,
             "hypothesis": (
@@ -886,10 +1009,10 @@ def build_candidate_queue(
                     "independent evaluator commitment before outcomes exist",
                 ],
                 "next_test": (
-                    "Bind the existing lagged FBLH implementation to one provider-aligned paper venue, "
-                    "a provider-backed universe, a complete cost/capacity contract, and one hash-bound "
-                    "parameter manifest. Freeze only after every qualification check passes; retain the "
-                    "current negative retrospective result."
+                    "The machine-resolvable provider, universe, cost, baseline, implementation, and "
+                    "parameter gates are bound. Obtain a hash-bound outcome-independent evaluator "
+                    "acceptance, choose a future window, refresh action-time sources, and freeze only "
+                    "after explicit founder approval; retain every null or negative result."
                 ),
             },
             "live_trading_allowed": False,

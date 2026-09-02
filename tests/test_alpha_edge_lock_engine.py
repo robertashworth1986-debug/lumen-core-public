@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
 
@@ -153,7 +155,7 @@ def test_candidate_queue_is_bounded_and_control_candidate_is_not_financial_alpha
     assert fblh["classification"] == "candidate_qualification_only"
     assert (
         fblh["current_status"]
-        == "QUALIFICATION_REQUIRED_PROVIDER_COST_AND_PROTOCOL_LOCK"
+        == "QUALIFICATION_REQUIRED_HUMAN_FREEZE_AND_EVALUATOR"
     )
     assert fblh["qualification"]["gate_pass"] is False
     assert fblh["source_observations"]["chronological_no_lookahead"] is True
@@ -178,6 +180,7 @@ def test_candidate_queue_is_bounded_and_control_candidate_is_not_financial_alpha
         "forward_dates_and_statistics_locked",
         "independent_evaluator_committed_before_outcomes",
     ]
+    assert "machine-resolvable" in fblh["preregistration"]["next_test"]
 
     control = next(
         candidate
@@ -217,3 +220,75 @@ def test_markdown_keeps_claim_and_deployment_boundaries_visible():
     assert "capital_deployment_allowed: `false`" in rendered
     assert "public_performance_claim_allowed: `false`" in rendered
     assert "physical_control_deployment_allowed: `false`" in rendered
+
+
+def test_ready_protocol_can_qualify_before_founder_freeze(monkeypatch, tmp_path):
+    module = load_module()
+    root = tmp_path / "stack"
+    candidate_path = root / "config" / "trading_fblh_candidate_v1.json"
+    protocol_path = root / "config" / "trading_prospective_after_cost_protocol_v1.json"
+    evaluator_path = root / "receipts" / "evaluator_acceptance.json"
+    candidate_path.parent.mkdir(parents=True, exist_ok=True)
+    evaluator_path.parent.mkdir(parents=True, exist_ok=True)
+    candidate_path.write_text('{"candidate_id":"fblh_lagged_daily_forward_net_alpha_v1"}\n', encoding="utf-8")
+    candidate_sha256 = hashlib.sha256(candidate_path.read_bytes()).hexdigest()
+    evaluator = {
+        "schema": "trading_independent_evaluator_acceptance_v1",
+        "status": "ACCEPTED_BEFORE_FREEZE",
+        "protocol_id": "fblh_test_protocol_v1",
+        "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+        "venue": "ALPACA_PAPER",
+        "accepted_utc": "2030-01-01T00:00:00Z",
+        "outcome_access_before_acceptance": False,
+        "evaluation_independence_attested": True,
+    }
+    evaluator_path.write_text(json.dumps(evaluator), encoding="utf-8")
+    evaluator_sha256 = hashlib.sha256(evaluator_path.read_bytes()).hexdigest()
+    protocol = {
+        "schema": "trading_prospective_after_cost_protocol_v1",
+        "protocol_id": "fblh_test_protocol_v1",
+        "status": "READY_FOR_FOUNDER_FREEZE",
+        "freeze_approved": False,
+        "frozen_utc": None,
+        "candidate": {
+            "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+            "venue": "ALPACA_PAPER",
+            "parameter_manifest_path": "config/trading_fblh_candidate_v1.json",
+            "parameter_manifest_sha256": candidate_sha256,
+        },
+        "forward_window": {
+            "start_utc": "2030-01-04T00:00:00Z",
+            "end_utc": "2030-07-05T00:00:00Z",
+            "never_before_scored": True,
+            "minimum_completed_round_trips": 100,
+        },
+        "statistics": {
+            "primary_metric": "net_excess_return",
+            "risk_adjusted_metric": "bootstrap_lower_bound",
+            "multiplicity_method": "white_reality_check",
+            "confidence_level": 0.95,
+            "rejection_threshold": 0.05,
+        },
+        "independent_evaluator": {
+            "status": "ACCEPTED_BEFORE_FREEZE",
+            "accepted_utc": "2030-01-01T00:00:00Z",
+            "acceptance_receipt_path": "receipts/evaluator_acceptance.json",
+            "acceptance_receipt_sha256": evaluator_sha256,
+        },
+        "authority": {
+            "paper_only": True,
+            "live_orders_allowed": False,
+            "capital_movement_allowed": False,
+        },
+    }
+    protocol_path.write_text(json.dumps(protocol), encoding="utf-8")
+    monkeypatch.setattr(module, "ROOT", root)
+    monkeypatch.setattr(module, "FBLH_CANDIDATE_MANIFEST_PATH", candidate_path)
+    monkeypatch.setattr(module, "FBLH_PROSPECTIVE_PROTOCOL_PATH", protocol_path)
+
+    assert module.validate_fblh_forward_protocol(
+        "fblh_lagged_daily_forward_net_alpha_v1", candidate_sha256
+    ) is True
+    assert module.validate_fblh_evaluator_commitment(
+        "fblh_lagged_daily_forward_net_alpha_v1"
+    ) is True

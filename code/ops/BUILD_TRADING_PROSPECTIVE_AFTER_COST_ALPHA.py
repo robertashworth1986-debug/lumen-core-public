@@ -200,6 +200,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     protocol_checks: list[dict[str, Any]] = [
         check("policy_schema", policy.get("schema") == "trading_prospective_after_cost_policy_v1", str(policy.get("schema"))),
         check("protocol_schema", protocol.get("schema") == policy.get("protocol_schema"), str(protocol.get("schema"))),
+        check("protocol_id_locked", bool(str(protocol.get("protocol_id") or "").strip()), str(protocol.get("protocol_id"))),
         check("protocol_status_frozen", protocol.get("status") == policy.get("required_protocol_status"), str(protocol.get("status"))),
         check("freeze_explicitly_approved", protocol.get("freeze_approved") is True, str(protocol.get("freeze_approved"))),
         check("freeze_timestamp_valid", frozen_utc is not None, str(protocol.get("frozen_utc"))),
@@ -240,6 +241,9 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     universe_ok, universe_detail = validate_hash_bound_path(
         universe.get("provider_backed_snapshot_path"), universe.get("provider_backed_snapshot_sha256")
     )
+    intended_universe_ok, intended_universe_detail = validate_hash_bound_path(
+        universe.get("intended_manifest_path"), universe.get("intended_manifest_sha256")
+    )
     provider_snapshot_path = safe_root_path(universe.get("provider_backed_snapshot_path"))
     provider_snapshot = (
         load_object(provider_snapshot_path)
@@ -256,6 +260,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     protocol_checks.extend(
         [
             check("universe_nonempty", bool(symbols) and all(str(symbol).strip() for symbol in symbols), f"symbol_count={len(symbols)}"),
+            check("universe_intended_manifest_hash_bound", intended_universe_ok, intended_universe_detail),
             check("universe_provider_snapshot_hash_bound", universe_ok, universe_detail),
             check(
                 "universe_matches_provider_snapshot",
@@ -267,6 +272,38 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
                 and accepted_symbols == normalized_protocol_symbols
                 and not provider_snapshot.get("rejected_assets"),
                 f"protocol={normalized_protocol_symbols}; accepted={accepted_symbols}",
+            ),
+        ]
+    )
+    protocol_authority = (
+        protocol.get("authority") if isinstance(protocol.get("authority"), dict) else {}
+    )
+    protocol_checks.extend(
+        [
+            check(
+                "protocol_authority_paper_only",
+                protocol_authority.get("paper_only") is True,
+                str(protocol_authority.get("paper_only")),
+            ),
+            check(
+                "protocol_authority_live_orders_disabled",
+                protocol_authority.get("live_orders_allowed") is False,
+                str(protocol_authority.get("live_orders_allowed")),
+            ),
+            check(
+                "protocol_authority_capital_movement_disabled",
+                protocol_authority.get("capital_movement_allowed") is False,
+                str(protocol_authority.get("capital_movement_allowed")),
+            ),
+            check(
+                "protocol_authority_public_claims_disabled",
+                protocol_authority.get("public_performance_claim_allowed_before_gate")
+                is False,
+                str(
+                    protocol_authority.get(
+                        "public_performance_claim_allowed_before_gate"
+                    )
+                ),
             ),
         ]
     )
@@ -282,6 +319,12 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     )
 
     costs = protocol.get("cost_model") if isinstance(protocol.get("cost_model"), dict) else {}
+    cost_source_ok, cost_source_detail = validate_hash_bound_path(
+        costs.get("source_path"), costs.get("source_sha256")
+    )
+    protocol_checks.append(
+        check("cost_capacity_source_hash_bound", cost_source_ok, cost_source_detail)
+    )
     for component in policy.get("required_cost_components") or []:
         value = costs.get(component)
         valid = isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) >= 0.0
@@ -325,6 +368,59 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         else:
             valid = bool(str(value or "").strip())
         protocol_checks.append(check(f"statistic_locked:{field}", valid, str(value)))
+
+    evaluator = (
+        protocol.get("independent_evaluator")
+        if isinstance(protocol.get("independent_evaluator"), dict)
+        else {}
+    )
+    evaluator_receipt_ok, evaluator_receipt_detail = validate_hash_bound_path(
+        evaluator.get("acceptance_receipt_path"),
+        evaluator.get("acceptance_receipt_sha256"),
+    )
+    evaluator_receipt_path = safe_root_path(evaluator.get("acceptance_receipt_path"))
+    evaluator_receipt = (
+        load_object(evaluator_receipt_path)
+        if evaluator_receipt_ok and evaluator_receipt_path is not None
+        else {}
+    )
+    evaluator_accepted_utc = parse_utc(evaluator.get("accepted_utc"))
+    receipt_accepted_utc = parse_utc(evaluator_receipt.get("accepted_utc"))
+    protocol_checks.extend(
+        [
+            check(
+                "independent_evaluator_status_accepted",
+                evaluator.get("status") == policy.get("required_evaluator_status"),
+                str(evaluator.get("status")),
+            ),
+            check(
+                "independent_evaluator_acceptance_hash_bound",
+                evaluator_receipt_ok,
+                evaluator_receipt_detail,
+            ),
+            check(
+                "independent_evaluator_receipt_valid",
+                evaluator_receipt.get("schema")
+                == "trading_independent_evaluator_acceptance_v1"
+                and evaluator_receipt.get("status") == "ACCEPTED_BEFORE_FREEZE"
+                and evaluator_receipt.get("protocol_id") == protocol.get("protocol_id")
+                and evaluator_receipt.get("candidate_id") == candidate_id
+                and evaluator_receipt.get("venue") == candidate_spec.get("venue")
+                and evaluator_receipt.get("outcome_access_before_acceptance") is False
+                and evaluator_receipt.get("evaluation_independence_attested") is True
+                and evaluator_accepted_utc is not None
+                and receipt_accepted_utc == evaluator_accepted_utc,
+                str(evaluator_receipt.get("status")),
+            ),
+            check(
+                "independent_evaluator_accepted_before_freeze",
+                evaluator_accepted_utc is not None
+                and frozen_utc is not None
+                and evaluator_accepted_utc <= frozen_utc,
+                f"accepted={evaluator.get('accepted_utc')}; freeze={protocol.get('frozen_utc')}",
+            ),
+        ]
+    )
 
     configured_venue = str(candidate_spec.get("venue") or "")
     observed_venue = ledger.get("venue")
@@ -406,6 +502,29 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     gate_pass = bool(evaluation_complete and after_cost and all(row["passed"] for row in promotion_checks))
     all_checks = protocol_checks + custody_checks + settlement_checks + promotion_checks
     missing_gates = [row for row in all_checks if not row["passed"]]
+    human_activation_check_ids = {
+        "protocol_status_frozen",
+        "freeze_explicitly_approved",
+        "freeze_timestamp_valid",
+        "candidate_qualified_for_freeze",
+        "forward_start_after_freeze",
+        "forward_window_ordered",
+        "forward_window_minimum_duration",
+        "never_before_scored_attested",
+        "independent_evaluator_status_accepted",
+        "independent_evaluator_acceptance_hash_bound",
+        "independent_evaluator_receipt_valid",
+        "independent_evaluator_accepted_before_freeze",
+    }
+    draft_machine_checks = [
+        row for row in protocol_checks if row["id"] not in human_activation_check_ids
+    ]
+    human_activation_checks = [
+        row for row in protocol_checks if row["id"] in human_activation_check_ids
+    ]
+    draft_machine_gate_pass = bool(draft_machine_checks) and all(
+        row["passed"] for row in draft_machine_checks
+    )
 
     no_qualified_candidate = protocol.get("status") == "BLOCKED_NO_QUALIFIED_CANDIDATE"
     if no_qualified_candidate:
@@ -430,9 +549,9 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "reuse the rejected candidate, legacy fills, or start live trading."
         if no_qualified_candidate
         else (
-            "Freeze one executable candidate, one provider-backed venue/universe, one passive "
-            "baseline, the complete cost model, forward dates, and statistical controls before the "
-            "first forward bar. Do not reuse legacy fills or start live trading."
+            "Obtain one outcome-independent evaluator acceptance receipt, choose a future window, "
+            "refresh provider and cost evidence, then obtain explicit founder approval before "
+            "setting the protocol to FROZEN. Do not reuse legacy fills or start live trading."
         )
     )
 
@@ -455,6 +574,24 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
             "forward_fill_count": ledger.get("forward_fill_count"),
             "legacy_fills_counted_as_prospective": False,
             "statement": "Rows before the locked forward start are retained for custody but excluded from prospective evaluation.",
+        },
+        "draft_readiness": {
+            "status": (
+                "MACHINE_BOUND_AWAITING_HUMAN_GATES"
+                if draft_machine_gate_pass
+                else "DRAFT_MACHINE_BINDING_DEFECTS"
+            ),
+            "machine_bound_gate_pass": draft_machine_gate_pass,
+            "machine_bound_check_count": len(draft_machine_checks),
+            "machine_bound_missing": [
+                row for row in draft_machine_checks if not row["passed"]
+            ],
+            "human_activation_checks": human_activation_checks,
+            "settlement_expected_before_window": False,
+            "claim": (
+                "Draft readiness covers protocol preparation only. It is not a freeze, "
+                "prospective evidence, alpha, or execution authority."
+            ),
         },
         "ledger_observation": ledger,
         "protocol_checks": protocol_checks,
