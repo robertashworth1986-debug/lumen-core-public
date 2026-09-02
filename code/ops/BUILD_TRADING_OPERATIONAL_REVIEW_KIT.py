@@ -16,13 +16,18 @@ POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
 EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
 SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+PROSPECTIVE_ALPHA_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json"
 OUTPUT_ROOT = ROOT / "out" / "trading_operational_review"
 RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
     POLICY_FILE,
     EPOCH_FILE,
+    ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json",
+    ROOT / "config" / "trading_independent_evaluator_acceptance_template_v1.json",
 )
 ZERO_HASH = "0" * 64
 
@@ -102,20 +107,35 @@ def manifest_for(kit_dir: Path) -> dict[str, Any]:
     }
 
 
-def readme(reviewable: bool, terminal: str, boundary: str) -> str:
+def readme(
+    reviewable: bool,
+    terminal: str,
+    boundary: str,
+    prospective: dict[str, Any],
+) -> str:
     status = "PRODUCTION_REVIEWABLE" if reviewable else "PRELIMINARY_NOT_PRODUCTION_REVIEWABLE"
+    evaluator = prospective.get("independent_evaluator_validation") or {}
     return f"""# LumenCore Trading Operational Review Kit
 
 Status: `{status}`
 
 Reviewed SLO terminal SHA-256: `{terminal}`
 
+Prospective economic protocol: `{prospective.get('protocol_id') or 'UNSPECIFIED'}`
+
+Prospective economic status: `{prospective.get('status') or 'UNAVAILABLE'}`
+
+Independent evaluator gate: `{evaluator.get('status') or 'UNAVAILABLE'}`
+
 1. Run `python VERIFY_INPUTS.py` before reviewing any content.
 2. Review the source snapshot, paper-only authority context, monitor recovery design, security receipt,
-   incident drill, safety audit, and SLO history.
+   incident drill, safety audit, SLO history, prospective after-cost protocol, and evaluator gate.
 3. Do not add credentials, account identifiers, order identifiers, or private meeting information.
 4. Complete `reviewer_attestation.json` without modifying any manifest-bound file.
 5. Return the completed attestation with this kit to the requester.
+
+This operational kit may be reviewable while the prospective economic gate remains blocked. A review of
+controls does not establish alpha, after-cost profitability, capacity, or permission to trade live capital.
 
 {boundary}
 """
@@ -205,6 +225,33 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         else:
             shutil.copy2(source, target)
 
+    prospective = load_object(PROSPECTIVE_ALPHA_FILE)
+    evaluator = prospective.get("independent_evaluator_validation") or {}
+    prospective_context = {
+        "schema": prospective.get("schema"),
+        "generated_utc": prospective.get("generated_utc"),
+        "status": prospective.get("status"),
+        "protocol_id": prospective.get("protocol_id"),
+        "protocol_sha256": prospective.get("protocol_sha256"),
+        "candidate_id": prospective.get("candidate_id"),
+        "configured_venue": prospective.get("configured_venue"),
+        "protocol_frozen": prospective.get("protocol_frozen") is True,
+        "evaluation_complete": prospective.get("evaluation_complete") is True,
+        "gate_pass": prospective.get("gate_pass") is True,
+        "after_cost": prospective.get("after_cost") is True,
+        "prospective": prospective.get("prospective") is True,
+        "independent_evaluator_validation": {
+            "status": evaluator.get("status"),
+            "gate_pass": evaluator.get("gate_pass") is True,
+            "failed_checks": list(evaluator.get("failed_checks") or []),
+        },
+        "execution_authorized": False,
+        "claim_boundary": (
+            "Included for blocker visibility and independent review. A blocked or incomplete receipt is not "
+            "alpha evidence, and a passing operational review cannot convert it into alpha evidence."
+        ),
+    }
+
     context = {
         "schema": "trading_operational_review_context_v1",
         "generated_utc": iso_utc(now_utc()),
@@ -217,6 +264,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "active_history_path": active_history_relative.as_posix(),
         "genesis_previous_terminal_sha256": genesis_previous_terminal,
         "metrics": slo.get("metrics") or {},
+        "prospective_economic_gate": prospective_context,
         "runtime_authority": {
             "mode": runtime.get("mode"),
             "paper_enabled": runtime.get("paper_enabled"),
@@ -228,7 +276,10 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "claim_boundary": policy.get("claim_boundary"),
     }
     atomic_json(kit_dir / "review_context.json", context)
-    write_text(kit_dir / "README.md", readme(reviewable, terminal, str(policy.get("claim_boundary") or "")))
+    write_text(
+        kit_dir / "README.md",
+        readme(reviewable, terminal, str(policy.get("claim_boundary") or ""), prospective_context),
+    )
     write_text(kit_dir / "VERIFY_INPUTS.py", input_verifier_script())
     atomic_json(
         kit_dir / "reviewer_attestation.json",
@@ -249,6 +300,9 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             "monitor_recovery_reviewed": None,
             "security_review_examined": None,
             "incident_drill_examined": None,
+            "prospective_protocol_examined": None,
+            "prospective_evaluator_gate_examined": None,
+            "no_alpha_claim_inferred_from_operational_review": None,
             "no_material_exceptions": None,
             "material_exceptions": [],
             "reviewed_history_terminal_sha256": terminal,
@@ -293,6 +347,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "genesis_previous_terminal_sha256": genesis_previous_terminal,
         "reviewable_for_production": reviewable,
         "independently_reviewed": False,
+        "prospective_economic_gate": prospective_context,
         "source_hashes": {
             path.relative_to(ROOT).as_posix(): sha256_file(path)
             for path in SOURCE_FILES

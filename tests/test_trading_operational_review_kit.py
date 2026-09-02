@@ -30,6 +30,7 @@ def configure(tmp_path: Path, monkeypatch):
     source = root / "code" / "source.py"
     history = root / "out" / "ops" / "trading_production_slo_history.jsonl"
     slo = root / "out" / "ops" / "slo.json"
+    prospective = root / "out" / "ops" / "prospective.json"
     output_root = root / "out" / "review"
     kit_receipt = root / "out" / "ops" / "kit_receipt.json"
     review_receipt = root / "out" / "ops" / "review_receipt.json"
@@ -61,6 +62,29 @@ def configure(tmp_path: Path, monkeypatch):
             "metrics": {"sample_count": 1, "healthy_sample_count": 1},
         },
     )
+    write_json(
+        prospective,
+        {
+            "schema": "trading_prospective_after_cost_alpha_receipt_v1",
+            "generated_utc": "2026-08-20T00:00:00Z",
+            "status": "BLOCKED_PROTOCOL_NOT_FROZEN",
+            "protocol_id": "fixture_protocol_v1",
+            "protocol_sha256": "1" * 64,
+            "candidate_id": "fixture_candidate_v1",
+            "configured_venue": "ALPACA_PAPER",
+            "protocol_frozen": False,
+            "evaluation_complete": False,
+            "gate_pass": False,
+            "after_cost": False,
+            "prospective": False,
+            "independent_evaluator_validation": {
+                "status": "TRADING_EVALUATOR_ACCEPTANCE_FAIL_CLOSED",
+                "gate_pass": False,
+                "failed_checks": ["acceptance_receipt_hash_bound"],
+            },
+            "execution_authorized": False,
+        },
+    )
     required_true = [
         "independence_declared",
         "input_manifest_verified",
@@ -69,6 +93,9 @@ def configure(tmp_path: Path, monkeypatch):
         "monitor_recovery_reviewed",
         "security_review_examined",
         "incident_drill_examined",
+        "prospective_protocol_examined",
+        "prospective_evaluator_gate_examined",
+        "no_alpha_claim_inferred_from_operational_review",
         "no_material_exceptions",
     ]
     write_json(
@@ -85,6 +112,7 @@ def configure(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(builder, "POLICY_FILE", policy)
     monkeypatch.setattr(builder, "RUNTIME_FILE", runtime)
     monkeypatch.setattr(builder, "SLO_FILE", slo)
+    monkeypatch.setattr(builder, "PROSPECTIVE_ALPHA_FILE", prospective)
     monkeypatch.setattr(builder, "OUTPUT_ROOT", output_root)
     monkeypatch.setattr(builder, "RECEIPT_FILE", kit_receipt)
     monkeypatch.setattr(builder, "SOURCE_FILES", (source,))
@@ -104,6 +132,12 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
 
     assert receipt["reviewable_for_production"] is True
     assert receipt["execution_authorized"] is False
+    assert receipt["prospective_economic_gate"]["gate_pass"] is False
+    assert receipt["prospective_economic_gate"]["independent_evaluator_validation"]["gate_pass"] is False
+    context = json.loads((kit / "review_context.json").read_text(encoding="utf-8"))
+    assert context["prospective_economic_gate"]["protocol_id"] == "fixture_protocol_v1"
+    assert context["prospective_economic_gate"]["execution_authorized"] is False
+    assert "does not establish alpha" in (kit / "README.md").read_text(encoding="utf-8")
     blank = verifier.verify_return(kit, output_file=review_receipt)
     assert blank["independent_review_pass"] is False
 

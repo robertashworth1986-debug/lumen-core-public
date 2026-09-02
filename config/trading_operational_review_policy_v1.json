@@ -9,11 +9,16 @@
     "code/ops/BUILD_TRADING_SECURITY_REVIEW.py",
     "code/ops/RUN_TRADING_PAPER_INCIDENT_DRILL.py",
     "code/ops/BUILD_TRADING_STACK_SAFETY_AUDIT.py",
+    "code/ops/BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    "code/ops/VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
     "code/ops/BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     "code/ops/VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     "config/trading_production_slo_policy_v1.json",
     "config/trading_production_slo_epoch_v1.json",
     "config/trading_control_plane_monitor_policy_v1.json",
+    "config/trading_prospective_after_cost_policy_v1.json",
+    "config/trading_prospective_after_cost_protocol_v1.json",
+    "config/trading_independent_evaluator_acceptance_template_v1.json",
     "config/trading_operational_review_policy_v1.json"
   ],
   "required_receipts": [
@@ -22,7 +27,8 @@
     "out/ops/trading_control_plane_monitor_verification_latest.json",
     "out/ops/trading_security_review_latest.json",
     "out/ops/trading_incident_drill_latest.json",
-    "out/ops/trading_stack_safety_audit_latest.json"
+    "out/ops/trading_stack_safety_audit_latest.json",
+    "out/ops/trading_prospective_after_cost_alpha_latest.json"
   ],
   "required_true_attestations": [
     "independence_declared",
@@ -32,6 +38,9 @@
     "monitor_recovery_reviewed",
     "security_review_examined",
     "incident_drill_examined",
+    "prospective_protocol_examined",
+    "prospective_evaluator_gate_examined",
+    "no_alpha_claim_inferred_from_operational_review",
     "no_material_exceptions"
   ],
   "claim_boundary": "A passing return verifies one independent review of the sealed paper-control epoch, its predecessor-chain anchor, and the supplied source snapshot. It does not prove alpha, profitability, regulatory compliance, customer adoption, live readiness, or permission to deploy capital."
