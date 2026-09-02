@@ -108,8 +108,10 @@ OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES = (
 )
 PROSPECTIVE_ALPHA_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
     PROSPECTIVE_ALPHA_POLICY_FILE,
     PROSPECTIVE_ALPHA_PROTOCOL_FILE,
+    CONFIG / "trading_independent_evaluator_acceptance_template_v1.json",
 )
 
 JSON_OUT = OUT_OPS / "trading_stack_safety_audit_latest.json"
@@ -182,6 +184,8 @@ def prospective_alpha_gate_status(receipt: dict[str, Any]) -> tuple[bool, bool, 
         and receipt.get("gate_pass") is True
         and receipt.get("after_cost") is True
         and receipt.get("prospective") is True
+        and isinstance(receipt.get("independent_evaluator_validation"), dict)
+        and receipt["independent_evaluator_validation"].get("gate_pass") is True
         and receipt.get("execution_authorized") is False
         and receipt.get("capital_movement_allowed") is False
     )

@@ -21,11 +21,15 @@ OUTPUT_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_lates
 EVALUATOR_VALIDATOR_FILE = Path(__file__).resolve().with_name(
     "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py"
 )
+EVALUATOR_TEMPLATE_FILE = (
+    ROOT / "config" / "trading_independent_evaluator_acceptance_template_v1.json"
+)
 
 SCHEMA = "trading_prospective_after_cost_alpha_receipt_v1"
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
     EVALUATOR_VALIDATOR_FILE,
+    EVALUATOR_TEMPLATE_FILE,
     POLICY_FILE,
     PROTOCOL_FILE,
 )

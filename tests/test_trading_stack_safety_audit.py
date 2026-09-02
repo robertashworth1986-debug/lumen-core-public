@@ -311,6 +311,10 @@ def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch,
         "gate_pass": True,
         "after_cost": True,
         "prospective": True,
+        "independent_evaluator_validation": {
+            "status": "TRADING_EVALUATOR_ACCEPTANCE_VALID",
+            "gate_pass": True,
+        },
         "execution_authorized": False,
         "capital_movement_allowed": False,
         "source_hashes": {module.rel(path): module.sha256_file(path) for path in (builder, policy, protocol)},
@@ -319,6 +323,12 @@ def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch,
     assert passed is True
     assert current is True
     assert "hash-bound" in detail
+
+    receipt["independent_evaluator_validation"]["gate_pass"] = False
+    passed, current, detail = module.prospective_alpha_gate_status(receipt)
+    assert passed is False
+    assert current is True
+    receipt["independent_evaluator_validation"]["gate_pass"] = True
 
     protocol.write_text("tampered", encoding="utf-8")
     passed, current, detail = module.prospective_alpha_gate_status(receipt)
