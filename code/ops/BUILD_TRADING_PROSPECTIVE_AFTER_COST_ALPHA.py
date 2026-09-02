@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 from datetime import datetime, timezone
@@ -17,10 +18,14 @@ PAPER_STATE_FILE = ROOT / "out" / "paper_trade_state.json"
 CANONICAL_LEDGER_FILE = ROOT / "out" / "execution" / "paper_trade_real_api_ledger_canonical.jsonl"
 RECONCILIATION_FILE = ROOT / "out" / "execution" / "paper_ledger_reconciliation.json"
 OUTPUT_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json"
+EVALUATOR_VALIDATOR_FILE = Path(__file__).resolve().with_name(
+    "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py"
+)
 
 SCHEMA = "trading_prospective_after_cost_alpha_receipt_v1"
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    EVALUATOR_VALIDATOR_FILE,
     POLICY_FILE,
     PROTOCOL_FILE,
 )
@@ -177,6 +182,51 @@ def validate_hash_bound_path(path_value: Any, hash_value: Any) -> tuple[bool, st
     if actual != str(hash_value).lower():
         return False, f"SHA-256 mismatch: {relative(path)}"
     return True, f"hash-bound: {relative(path)}"
+
+
+def validate_independent_evaluator_receipt(
+    receipt: dict[str, Any],
+    protocol: dict[str, Any],
+    *,
+    authority_artifact: Path | None,
+    signature_artifact: Path | None,
+) -> dict[str, Any]:
+    if not EVALUATOR_VALIDATOR_FILE.is_file():
+        return {
+            "schema": "trading_independent_evaluator_acceptance_validation_v1",
+            "status": "TRADING_EVALUATOR_ACCEPTANCE_FAIL_CLOSED",
+            "gate_pass": False,
+            "failed_checks": ["validator_present"],
+            "error": f"validator missing: {EVALUATOR_VALIDATOR_FILE}",
+        }
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "trading_independent_evaluator_acceptance_validator",
+            EVALUATOR_VALIDATOR_FILE,
+        )
+        if spec is None or spec.loader is None:
+            raise RuntimeError("unable to load evaluator validator")
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+        result = validator.validate_receipt(
+            receipt,
+            protocol,
+            root=ROOT,
+            expect_template=False,
+            authority_artifact=authority_artifact,
+            signature_artifact=signature_artifact,
+        )
+        if not isinstance(result, dict):
+            raise TypeError("evaluator validator returned a non-object result")
+        return result
+    except Exception as exc:  # Fail closed on malformed private artifacts or validator errors.
+        return {
+            "schema": "trading_independent_evaluator_acceptance_validation_v1",
+            "status": "TRADING_EVALUATOR_ACCEPTANCE_FAIL_CLOSED",
+            "gate_pass": False,
+            "failed_checks": ["completed_receipt_validation"],
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
 
 def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
@@ -384,6 +434,39 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         if evaluator_receipt_ok and evaluator_receipt_path is not None
         else {}
     )
+    evaluator_authority_path = safe_root_path(evaluator.get("authority_artifact_path"))
+    evaluator_signature_path = safe_root_path(evaluator.get("signature_artifact_path"))
+    evaluator_authority_ok, evaluator_authority_detail = validate_hash_bound_path(
+        evaluator.get("authority_artifact_path"),
+        evaluator.get("authority_artifact_sha256"),
+    )
+    evaluator_signature_ok, evaluator_signature_detail = validate_hash_bound_path(
+        evaluator.get("signature_artifact_path"),
+        evaluator.get("signature_artifact_sha256"),
+    )
+    evaluator_validation = validate_independent_evaluator_receipt(
+        evaluator_receipt,
+        protocol,
+        authority_artifact=evaluator_authority_path,
+        signature_artifact=evaluator_signature_path,
+    ) if evaluator_receipt_ok else {
+        "schema": "trading_independent_evaluator_acceptance_validation_v1",
+        "status": "TRADING_EVALUATOR_ACCEPTANCE_FAIL_CLOSED",
+        "gate_pass": False,
+        "failed_checks": ["acceptance_receipt_hash_bound"],
+    }
+    evaluator_receipt_authority_hash = (
+        evaluator_receipt.get("evaluator", {}).get("authority_evidence_sha256")
+        if isinstance(evaluator_receipt.get("evaluator"), dict)
+        else None
+    )
+    evaluator_receipt_signature_hash = (
+        evaluator_receipt.get("signature", {}).get(
+            "detached_signature_artifact_sha256"
+        )
+        if isinstance(evaluator_receipt.get("signature"), dict)
+        else None
+    )
     evaluator_accepted_utc = parse_utc(evaluator.get("accepted_utc"))
     receipt_accepted_utc = parse_utc(evaluator_receipt.get("accepted_utc"))
     protocol_checks.extend(
@@ -399,18 +482,36 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
                 evaluator_receipt_detail,
             ),
             check(
+                "independent_evaluator_contract_declared",
+                evaluator.get("completed_validation_required") is True
+                and evaluator.get("acceptance_template_path")
+                == "config/trading_independent_evaluator_acceptance_template_v1.json"
+                and evaluator.get("acceptance_validator_path")
+                == "code/ops/VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
+                f"template={evaluator.get('acceptance_template_path')}; validator={evaluator.get('acceptance_validator_path')}",
+            ),
+            check(
+                "independent_evaluator_authority_artifact_hash_bound",
+                evaluator_authority_ok
+                and evaluator.get("authority_artifact_sha256")
+                == evaluator_receipt_authority_hash,
+                evaluator_authority_detail,
+            ),
+            check(
+                "independent_evaluator_signature_artifact_hash_bound",
+                evaluator_signature_ok
+                and evaluator.get("signature_artifact_sha256")
+                == evaluator_receipt_signature_hash,
+                evaluator_signature_detail,
+            ),
+            check(
                 "independent_evaluator_receipt_valid",
-                evaluator_receipt.get("schema")
-                == "trading_independent_evaluator_acceptance_v1"
-                and evaluator_receipt.get("status") == "ACCEPTED_BEFORE_FREEZE"
-                and evaluator_receipt.get("protocol_id") == protocol.get("protocol_id")
-                and evaluator_receipt.get("candidate_id") == candidate_id
-                and evaluator_receipt.get("venue") == candidate_spec.get("venue")
-                and evaluator_receipt.get("outcome_access_before_acceptance") is False
-                and evaluator_receipt.get("evaluation_independence_attested") is True
+                evaluator_validation.get("gate_pass") is True
+                and evaluator_validation.get("status")
+                == "TRADING_EVALUATOR_ACCEPTANCE_VALID"
                 and evaluator_accepted_utc is not None
                 and receipt_accepted_utc == evaluator_accepted_utc,
-                str(evaluator_receipt.get("status")),
+                str(evaluator_validation.get("status")),
             ),
             check(
                 "independent_evaluator_accepted_before_freeze",
@@ -513,6 +614,9 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "never_before_scored_attested",
         "independent_evaluator_status_accepted",
         "independent_evaluator_acceptance_hash_bound",
+        "independent_evaluator_contract_declared",
+        "independent_evaluator_authority_artifact_hash_bound",
+        "independent_evaluator_signature_artifact_hash_bound",
         "independent_evaluator_receipt_valid",
         "independent_evaluator_accepted_before_freeze",
     }
@@ -593,6 +697,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
                 "prospective evidence, alpha, or execution authority."
             ),
         },
+        "independent_evaluator_validation": evaluator_validation,
         "ledger_observation": ledger,
         "protocol_checks": protocol_checks,
         "custody_checks": custody_checks,

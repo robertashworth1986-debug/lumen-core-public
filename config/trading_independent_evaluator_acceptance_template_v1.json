@@ -1,0 +1,54 @@
+{
+  "schema": "trading_independent_evaluator_acceptance_v1",
+  "template_version": 1,
+  "status": null,
+  "protocol_id": "fblh_alpaca_daily_forward_net_alpha_v1",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "venue": "ALPACA_PAPER",
+  "accepted_utc": null,
+  "outcome_access_before_acceptance": null,
+  "evaluation_independence_attested": null,
+  "protocol_commitment": {
+    "sha256": "9525597e8581b9538f3c4545c095dc72b515793fc89dcf741faf8efa0bf29c89",
+    "source_artifacts": {
+      "code/execution/benchmark_beater.py": "8e6e7d02a8c8032b0c9ecc5c992daf6758fa11881e91aabb94727feeedf217c3",
+      "code/execution/fblh_alpaca_daily_adapter.py": "5f67088cdbde24d5676b0a8332294a38149935cee22fa7ca754d88a746e6f616",
+      "config/trading_fblh_candidate_v1.json": "9f9f34da39291b78d914c19ba885a0f9850f48b527d6ff8383252a28c4b76861",
+      "config/trading_fblh_cost_capacity_v1.json": "8957ef827d0e156939f8e9d33648b42117483be1f00c4a84c6940098faa7ed6c",
+      "config/trading_fblh_passive_baseline_v1.json": "a3c2fc5e38a120b5375ee483161c958c0ac04565f122b3e218dc4e51572ac2d4",
+      "config/trading_fblh_universe_v1.json": "1f046f3c8604668d3e04be972e6cf3e9c75a36899ab0695864f5725229f7fe62",
+      "docs/receipts/FBLH_PROVIDER_UNIVERSE_SNAPSHOT_2026-08-22.json": "e1fb03bddb252305de4391086350c7d13789c4882f9ecbe3a134a36320cf9690"
+    }
+  },
+  "evaluator": {
+    "name": null,
+    "organization": null,
+    "technical_role": null,
+    "contact_channel": null,
+    "conflict_of_interest_disclosure": null,
+    "compensation_disclosure": null,
+    "authority_evidence_sha256": null
+  },
+  "acceptance": {
+    "evaluation_scope": null,
+    "operator_filled_evaluator_fields": null,
+    "will_hold_or_independently_retrieve_frozen_artifacts": null,
+    "will_verify_forward_start_and_exclude_legacy_rows": null,
+    "will_verify_costs_capacity_and_settlement_arithmetic": null,
+    "will_retain_null_negative_and_failed_results": null,
+    "will_complete_or_document_independent_replay": null,
+    "acknowledges_no_live_or_claim_authority": null
+  },
+  "signature": {
+    "method": null,
+    "signed_payload_sha256": null,
+    "detached_signature_artifact_sha256": null
+  },
+  "operator_may_fill_evaluator_fields": false,
+  "automatic_promotion_allowed": false,
+  "live_orders_allowed": false,
+  "capital_movement_allowed": false,
+  "public_performance_claim_allowed": false,
+  "privacy_rule": "Complete evaluator identity, contact, authority, conflict, compensation, and signature records outside the public repository. Publish only a redacted receipt or its hash unless the evaluator explicitly authorizes more.",
+  "claim_boundary": "This unsigned template does not prove alpha, evaluator identity, acceptance, independence, profitability, production readiness, or adoption and does not authorize live trading, capital movement, public performance claims, legal reliance, fiduciary reliance, or investment decisions."
+}

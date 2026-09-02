@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import importlib.util
 import json
@@ -7,11 +8,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py"
+EVALUATOR_VALIDATOR = ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py"
+EVALUATOR_TEMPLATE = ROOT / "config" / "trading_independent_evaluator_acceptance_template_v1.json"
 
 
 def load_module(monkeypatch, root: Path):
     monkeypatch.setenv("LUMA_STACK_ROOT", str(root))
     spec = importlib.util.spec_from_file_location("trading_prospective_after_cost_alpha", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_evaluator_validator():
+    spec = importlib.util.spec_from_file_location(
+        "trading_independent_evaluator_acceptance_validator_for_test",
+        EVALUATOR_VALIDATOR,
+    )
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
@@ -138,6 +152,8 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     baseline = root / "out" / "passive_baseline.json"
     cost_contract = root / "config" / "cost_contract.json"
     evaluator_acceptance = root / "out" / "evaluator_acceptance.json"
+    evaluator_authority = root / "out" / "evaluator_authority.txt"
+    evaluator_signature = root / "out" / "evaluator_signature.txt"
     for path, content in (
         (candidate, "CANDIDATE = 'locked'\n"),
         (parameters, "{}\n"),
@@ -236,10 +252,30 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
             },
         }
     )
-    write_json(
-        evaluator_acceptance,
+    evaluator_authority.write_text(
+        "evaluator-controlled authority evidence", encoding="utf-8"
+    )
+    evaluator_signature.write_text(
+        "evaluator-controlled signed acceptance", encoding="utf-8"
+    )
+    protocol["independent_evaluator"].update(
         {
-            "schema": "trading_independent_evaluator_acceptance_v1",
+            "status": "ACCEPTED_BEFORE_FREEZE",
+            "acceptance_receipt_path": "out/evaluator_acceptance.json",
+            "acceptance_receipt_sha256": None,
+            "authority_artifact_path": "out/evaluator_authority.txt",
+            "authority_artifact_sha256": module.sha256_file(evaluator_authority),
+            "signature_artifact_path": "out/evaluator_signature.txt",
+            "signature_artifact_sha256": module.sha256_file(evaluator_signature),
+            "accepted_utc": "2025-12-31T00:00:00Z",
+        }
+    )
+    evaluator_validator = load_evaluator_validator()
+    evaluator_receipt = copy.deepcopy(
+        json.loads(EVALUATOR_TEMPLATE.read_text(encoding="utf-8"))
+    )
+    evaluator_receipt.update(
+        {
             "status": "ACCEPTED_BEFORE_FREEZE",
             "protocol_id": protocol["protocol_id"],
             "candidate_id": "qualified_test_candidate_v1",
@@ -247,14 +283,42 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
             "accepted_utc": "2025-12-31T00:00:00Z",
             "outcome_access_before_acceptance": False,
             "evaluation_independence_attested": True,
-        },
+        }
     )
-    protocol["independent_evaluator"] = {
-        "status": "ACCEPTED_BEFORE_FREEZE",
-        "acceptance_receipt_path": "out/evaluator_acceptance.json",
-        "acceptance_receipt_sha256": module.sha256_file(evaluator_acceptance),
-        "accepted_utc": "2025-12-31T00:00:00Z",
+    evaluator_receipt["protocol_commitment"] = {
+        "sha256": evaluator_validator.protocol_commitment_sha256(protocol),
+        "source_artifacts": evaluator_validator.source_artifact_manifest(protocol),
     }
+    evaluator_receipt["evaluator"].update(
+        {
+            "name": "Independent Evaluator",
+            "organization": "Independent Review Organization",
+            "technical_role": "Quantitative protocol evaluator",
+            "contact_channel": "private evaluator-controlled record",
+            "conflict_of_interest_disclosure": "No undisclosed conflict.",
+            "compensation_disclosure": "Compensation disclosed privately.",
+            "authority_evidence_sha256": module.sha256_file(evaluator_authority),
+        }
+    )
+    evaluator_receipt["acceptance"].update(
+        {
+            "evaluation_scope": "Protocol custody, boundary verification, settlement review, and independent replay.",
+            "operator_filled_evaluator_fields": False,
+        }
+    )
+    for field in evaluator_validator.ACCEPTANCE_ATTESTATIONS:
+        evaluator_receipt["acceptance"][field] = True
+    evaluator_receipt["signature"]["method"] = "signed_pdf"
+    evaluator_receipt["signature"]["detached_signature_artifact_sha256"] = (
+        module.sha256_file(evaluator_signature)
+    )
+    evaluator_receipt["signature"]["signed_payload_sha256"] = (
+        evaluator_validator.signing_payload_sha256(evaluator_receipt)
+    )
+    write_json(evaluator_acceptance, evaluator_receipt)
+    protocol["independent_evaluator"]["acceptance_receipt_sha256"] = (
+        module.sha256_file(evaluator_acceptance)
+    )
     write_json(protocol_path, protocol)
     settlement_path = root / "out" / "ops" / "negative_settlement.json"
     settlement = {
@@ -294,6 +358,20 @@ def test_completed_negative_settlement_is_complete_but_not_promoted(monkeypatch,
     assert receipt["gate_pass"] is False
     assert receipt["status"] == "PROSPECTIVE_AFTER_COST_GATE_FAIL"
     assert receipt["public_performance_claim_allowed"] is False
+    checks = {row["id"]: row for row in receipt["protocol_checks"]}
+    assert checks["independent_evaluator_receipt_valid"]["passed"] is True
+    assert receipt["independent_evaluator_validation"]["gate_pass"] is True
+
+    evaluator_signature.write_text("tampered after acceptance", encoding="utf-8")
+    tampered = module.build_receipt(datetime(2026, 7, 4, tzinfo=timezone.utc))
+    tampered_checks = {row["id"]: row for row in tampered["protocol_checks"]}
+
+    assert tampered["protocol_frozen"] is False
+    assert tampered["prospective"] is False
+    assert tampered_checks[
+        "independent_evaluator_signature_artifact_hash_bound"
+    ]["passed"] is False
+    assert tampered_checks["independent_evaluator_receipt_valid"]["passed"] is False
 
 
 def test_canonical_protocol_is_machine_bound_but_not_frozen(monkeypatch):
