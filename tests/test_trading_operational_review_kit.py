@@ -83,6 +83,7 @@ def configure(tmp_path: Path, monkeypatch):
                 "failed_checks": ["acceptance_receipt_hash_bound"],
             },
             "execution_authorized": False,
+            "capital_movement_allowed": False,
         },
     )
     required_true = [
@@ -102,7 +103,11 @@ def configure(tmp_path: Path, monkeypatch):
         policy,
         {
             "required_sources": ["code/source.py"],
-            "required_receipts": ["out/ops/trading_production_slo_history.jsonl", "out/ops/slo.json"],
+            "required_receipts": [
+                "out/ops/trading_production_slo_history.jsonl",
+                "out/ops/slo.json",
+                "out/ops/prospective.json",
+            ],
             "required_true_attestations": required_true,
             "claim_boundary": "fixture boundary",
         },
@@ -119,6 +124,7 @@ def configure(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(verifier, "ROOT", root)
     monkeypatch.setattr(verifier, "POLICY_FILE", policy)
     monkeypatch.setattr(verifier, "SLO_FILE", slo)
+    monkeypatch.setattr(verifier, "PROSPECTIVE_ALPHA_FILE", prospective)
     monkeypatch.setattr(verifier, "KIT_RECEIPT_FILE", kit_receipt)
     monkeypatch.setattr(verifier, "OUTPUT_FILE", review_receipt)
     monkeypatch.setattr(verifier, "SOURCE_FILES", (source,))
@@ -135,13 +141,14 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
     assert receipt["prospective_economic_gate"]["gate_pass"] is False
     assert receipt["prospective_economic_gate"]["independent_evaluator_validation"]["gate_pass"] is False
     context = json.loads((kit / "review_context.json").read_text(encoding="utf-8"))
+    manifest = json.loads((kit / "input_manifest.json").read_text(encoding="utf-8"))
     assert context["prospective_economic_gate"]["protocol_id"] == "fixture_protocol_v1"
     assert context["prospective_economic_gate"]["execution_authorized"] is False
+    assert receipt["reviewed_prospective_receipt_sha256"] == manifest["reviewed_prospective_receipt_sha256"]
     assert "does not establish alpha" in (kit / "README.md").read_text(encoding="utf-8")
     blank = verifier.verify_return(kit, output_file=review_receipt)
     assert blank["independent_review_pass"] is False
 
-    manifest = json.loads((kit / "input_manifest.json").read_text(encoding="utf-8"))
     attestation_path = kit / "reviewer_attestation.json"
     attestation = json.loads(attestation_path.read_text(encoding="utf-8"))
     attestation.update(
@@ -153,6 +160,7 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
             "review_started_utc": "2026-08-20T01:00:00Z",
             "review_completed_utc": "2026-08-20T02:00:00Z",
             "reviewed_history_terminal_sha256": terminal,
+            "reviewed_prospective_receipt_sha256": manifest["reviewed_prospective_receipt_sha256"],
             "reviewed_kit_manifest_terminal_sha256": manifest["terminal_chain_sha256"],
             "signature": "Independent Fixture Reviewer",
             "signature_date": "2026-08-20",
@@ -165,8 +173,19 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
     verified = verifier.verify_return(kit, output_file=review_receipt)
     assert verified["independent_review_pass"] is True
     assert verified["reviewed_history_terminal_sha256"] == terminal
+    assert verified["checks"]["current_prospective_receipt_matches_reviewed_snapshot"] is True
+    assert verified["checks"]["prospective_snapshot_preserves_no_execution_authority"] is True
     assert verified["execution_authorized"] is False
     assert "Independent Fixture Reviewer" not in json.dumps(verified)
+
+    prospective_original = builder.PROSPECTIVE_ALPHA_FILE.read_text(encoding="utf-8")
+    prospective_changed = json.loads(prospective_original)
+    prospective_changed["status"] = "CHANGED_DURING_REVIEW"
+    write_json(builder.PROSPECTIVE_ALPHA_FILE, prospective_changed)
+    stale = verifier.verify_return(kit, output_file=review_receipt)
+    assert stale["independent_review_pass"] is False
+    assert stale["checks"]["current_prospective_receipt_matches_reviewed_snapshot"] is False
+    builder.PROSPECTIVE_ALPHA_FILE.write_text(prospective_original, encoding="utf-8")
 
     (kit / "snapshot" / "code" / "source.py").write_text("TAMPERED = True\n", encoding="utf-8")
     tampered = verifier.verify_return(kit, output_file=review_receipt)

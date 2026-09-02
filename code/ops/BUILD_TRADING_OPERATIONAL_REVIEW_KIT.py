@@ -226,6 +226,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             shutil.copy2(source, target)
 
     prospective = load_object(PROSPECTIVE_ALPHA_FILE)
+    prospective_receipt_sha256 = sha256_file(PROSPECTIVE_ALPHA_FILE)
     evaluator = prospective.get("independent_evaluator_validation") or {}
     prospective_context = {
         "schema": prospective.get("schema"),
@@ -306,6 +307,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             "no_material_exceptions": None,
             "material_exceptions": [],
             "reviewed_history_terminal_sha256": terminal,
+            "reviewed_prospective_receipt_sha256": prospective_receipt_sha256,
             "reviewed_kit_manifest_terminal_sha256": "",
             "attestation": "I independently reviewed the supplied immutable snapshot and report all material exceptions without alteration or omission.",
             "signature": "",
@@ -320,6 +322,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             "reviewed_history_terminal_sha256": terminal,
             "active_history_path": active_history_relative.as_posix(),
             "genesis_previous_terminal_sha256": genesis_previous_terminal,
+            "reviewed_prospective_receipt_sha256": prospective_receipt_sha256,
             "mutable_reviewer_files": ["reviewer_attestation.json"],
         }
     )
@@ -342,6 +345,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "kit_zip_bytes": zip_path.stat().st_size,
         "manifest_terminal_sha256": manifest["terminal_chain_sha256"],
         "reviewed_history_terminal_sha256": terminal,
+        "reviewed_prospective_receipt_sha256": prospective_receipt_sha256,
         "epoch_id": epoch.get("epoch_id"),
         "active_history_path": active_history_relative.as_posix(),
         "genesis_previous_terminal_sha256": genesis_previous_terminal,

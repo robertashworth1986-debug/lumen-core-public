@@ -13,6 +13,7 @@ ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2
 POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
 EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+PROSPECTIVE_ALPHA_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json"
 KIT_RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
 OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_latest.json"
 SOURCE_FILES = (
@@ -138,6 +139,7 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
     attestation_path = kit_dir / "reviewer_attestation.json"
     attestation = load_object(attestation_path)
     slo = load_object(SLO_FILE)
+    current_prospective = load_object(PROSPECTIVE_ALPHA_FILE)
     kit_receipt = load_object(KIT_RECEIPT_FILE)
     manifest_ok, observed_manifest_terminal, manifest_errors = verify_manifest(kit_dir, manifest)
     active_relative = Path(
@@ -176,6 +178,25 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         prior_history_errors = ["prior_history_path_unsafe"]
     expected_terminal = str(manifest.get("reviewed_history_terminal_sha256") or "")
     current_terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
+    try:
+        prospective_relative = PROSPECTIVE_ALPHA_FILE.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        prospective_relative = Path("__unsafe_prospective_receipt__")
+    prospective_snapshot_path = kit_dir / "snapshot" / prospective_relative
+    prospective_snapshot_present = prospective_snapshot_path.is_file()
+    prospective_snapshot = load_object(prospective_snapshot_path) if prospective_snapshot_present else {}
+    prospective_snapshot_sha256 = (
+        sha256_file(prospective_snapshot_path) if prospective_snapshot_present else ""
+    )
+    current_prospective_sha256 = (
+        sha256_file(PROSPECTIVE_ALPHA_FILE) if PROSPECTIVE_ALPHA_FILE.is_file() else ""
+    )
+    expected_prospective_sha256 = str(
+        manifest.get("reviewed_prospective_receipt_sha256") or ""
+    )
+    context_prospective = context.get("prospective_economic_gate") or {}
+    snapshot_evaluator = prospective_snapshot.get("independent_evaluator_validation") or {}
+    context_evaluator = context_prospective.get("independent_evaluator_validation") or {}
     required_true = [str(value) for value in policy.get("required_true_attestations") or []]
 
     checks = {
@@ -213,12 +234,44 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         "current_history_is_sealed": slo.get("history_sealed") is True,
         "current_production_history_gate_pass": slo.get("production_history_gate_pass") is True,
         "current_terminal_matches_reviewed_terminal": current_terminal == expected_terminal,
+        "prospective_snapshot_present": prospective_snapshot_present,
+        "prospective_snapshot_schema_valid": (
+            prospective_snapshot.get("schema")
+            == "trading_prospective_after_cost_alpha_receipt_v1"
+        ),
+        "prospective_snapshot_hash_matches_manifest": (
+            prospective_snapshot_sha256 == expected_prospective_sha256
+        ),
+        "prospective_hash_matches_authoritative_kit_receipt": (
+            expected_prospective_sha256
+            == str(kit_receipt.get("reviewed_prospective_receipt_sha256") or "")
+        ),
+        "current_prospective_receipt_matches_reviewed_snapshot": (
+            current_prospective_sha256 == expected_prospective_sha256
+        ),
+        "prospective_context_matches_snapshot": (
+            context_prospective.get("protocol_id") == prospective_snapshot.get("protocol_id")
+            and context_prospective.get("status") == prospective_snapshot.get("status")
+            and context_prospective.get("gate_pass")
+            is (prospective_snapshot.get("gate_pass") is True)
+            and context_evaluator.get("status") == snapshot_evaluator.get("status")
+            and context_evaluator.get("gate_pass")
+            is (snapshot_evaluator.get("gate_pass") is True)
+        ),
+        "prospective_snapshot_preserves_no_execution_authority": (
+            prospective_snapshot.get("execution_authorized") is False
+            and prospective_snapshot.get("capital_movement_allowed") is False
+        ),
         "attested_manifest_terminal_matches": (
             str(attestation.get("reviewed_kit_manifest_terminal_sha256") or "")
             == observed_manifest_terminal
         ),
         "attested_history_terminal_matches": (
             str(attestation.get("reviewed_history_terminal_sha256") or "") == expected_terminal
+        ),
+        "attested_prospective_receipt_hash_matches": (
+            str(attestation.get("reviewed_prospective_receipt_sha256") or "")
+            == expected_prospective_sha256
         ),
         "reviewer_identity_complete": all(
             str(attestation.get(key) or "").strip()
@@ -255,6 +308,10 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         "kit_manifest_terminal_sha256": observed_manifest_terminal,
         "reviewed_history_terminal_sha256": expected_terminal,
         "reviewed_history_row_count": row_count,
+        "reviewed_prospective_receipt_sha256": expected_prospective_sha256,
+        "reviewed_prospective_status": prospective_snapshot.get("status"),
+        "reviewed_prospective_gate_pass": prospective_snapshot.get("gate_pass") is True,
+        "current_prospective_receipt_sha256": current_prospective_sha256,
         "reviewer_attestation_sha256": sha256_file(attestation_path),
         "reviewer_identity_sha256": reviewer_identity_hash,
         "checks": checks,
