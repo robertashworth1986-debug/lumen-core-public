@@ -1,0 +1,128 @@
+{
+  "schema": "lumencore.acme_rfi_001_readiness_gate.v1",
+  "generated_utc": "2026-09-03T18:26:16.002446Z",
+  "status": "BLOCKED_NOT_SEND_READY",
+  "notice_id": "ACME-RFI-001",
+  "response_scope": "Function 2 only",
+  "response_type": "Voluntary market research; no award results from this RFI response",
+  "deadline": {
+    "eastern": "2026-09-04T17:00:00-04:00",
+    "central": "2026-09-04T16:00:00-05:00"
+  },
+  "official_url": "https://sam.gov/opp/4be4c80abcdb496790ad871113880a3b/view",
+  "source_bindings": {
+    "official_rfi_sha256": "b47506c0569c00c76d0ad53e8787fc0a604791d46061676f3b623d198b9486cc",
+    "official_workbook_sha256": "d0885311305baec41a1f368185aca24ecbccd7185d8177876958e7d8b77e5f21",
+    "capability_packet_sha256": "3286b9a4716332241eb1bb9d9c70f28c78c3ae71ea4f483efd7ec1b026e30f9f"
+  },
+  "official_workbook_schema": {
+    "status": "PASS",
+    "sheets": [
+      "Vendor Info_Q&A",
+      "Relevant Contract List"
+    ],
+    "vendor_field_count": 11,
+    "contract_field_count": 8
+  },
+  "counts": {
+    "ready_to_stage": 2,
+    "private_value_action_time_recheck": 3,
+    "unresolved": 7,
+    "total": 12
+  },
+  "field_gates": [
+    {
+      "field": "Company Name",
+      "state": "PRIVATE_VALUE_PRESENT_ACTION_TIME_RECHECK_REQUIRED",
+      "safe_value": "WITHHELD_FROM_PUBLIC_GATE",
+      "evidence": "Current legal-name reconciliation and private official-portal receipt reference",
+      "next_action": "Copy the exact current SAM legal entity name during the controlled review session."
+    },
+    {
+      "field": "Cage Code",
+      "state": "PRIVATE_VALUE_PRESENT_ACTION_TIME_RECHECK_REQUIRED",
+      "safe_value": "WITHHELD_FROM_PUBLIC_GATE",
+      "evidence": "Identifier presence is documented; older public copies are not action-time evidence",
+      "next_action": "Copy from the current SAM entity record without publishing it in the gate."
+    },
+    {
+      "field": "UEI",
+      "state": "PRIVATE_VALUE_PRESENT_ACTION_TIME_RECHECK_REQUIRED",
+      "safe_value": "WITHHELD_FROM_PUBLIC_GATE",
+      "evidence": "Identifier presence is documented; older public copies are not action-time evidence",
+      "next_action": "Copy from the current SAM entity record without publishing it in the gate."
+    },
+    {
+      "field": "Contractor category",
+      "state": "UNVERIFIED_LEGAL_CLASSIFICATION",
+      "safe_value": "BLANK",
+      "evidence": "No current qualified classification receipt located",
+      "next_action": "Founder or qualified contracting reviewer selects only a supportable category."
+    },
+    {
+      "field": "Business Size Representation",
+      "state": "ACTION_TIME_SAM_REPRESENTATION_REQUIRED",
+      "safe_value": "BLANK",
+      "evidence": "Small-business category is a candidate, not an action-time representation",
+      "next_action": "Copy the current SAM representation exactly."
+    },
+    {
+      "field": "Socio-economic Categories Size Representation",
+      "state": "ACTION_TIME_SAM_REPRESENTATION_REQUIRED",
+      "safe_value": "BLANK",
+      "evidence": "No current public-safe representation receipt located",
+      "next_action": "Copy the current SAM representation exactly; use none only if the official record says none."
+    },
+    {
+      "field": "Facility Clearance Level",
+      "state": "FOUNDER_CONFIRMATION_REQUIRED_NO_CLEARANCE_CLAIM_ALLOWED",
+      "safe_value": "BLANK",
+      "evidence": "The capability packet expressly disclaims a verified facility clearance",
+      "next_action": "Founder confirms the truthful current answer; do not infer one."
+    },
+    {
+      "field": "Commercial availability",
+      "state": "FOUNDER_CONFIRMATION_REQUIRED",
+      "safe_value": "BLANK",
+      "evidence": "No receipt establishes a commercially available ACME capability",
+      "next_action": "Answer only after defining the listed capability and confirming present availability."
+    },
+    {
+      "field": "Primary Capability",
+      "state": "READY_TO_STAGE",
+      "safe_value": "Function 2",
+      "evidence": "Bounded response decision and narrative scope",
+      "next_action": "Keep the narrative and workbook scoped to Function 2."
+    },
+    {
+      "field": "Function 1 teaming",
+      "state": "READY_TO_STAGE_NOT_APPLICABLE",
+      "safe_value": "N/A - responding to Function 2 only",
+      "evidence": "The official field applies to Function 1 only",
+      "next_action": "Use N/A and do not imply Function 1 integrator capability."
+    },
+    {
+      "field": "NAICS",
+      "state": "QUALIFIED_CONTRACTING_REVIEW_REQUIRED",
+      "safe_value": "BLANK",
+      "evidence": "No action-time NAICS determination is recorded for this requirement",
+      "next_action": "Select the supportable code after reviewing the offered Function 2 scope and current SAM record."
+    },
+    {
+      "field": "Relevant Contract List",
+      "state": "FOUNDER_CONFIRMATION_REQUIRED_NO_INVENTED_HISTORY",
+      "safe_value": "BLANK",
+      "evidence": "No receipt-backed relevant vehicle or contract was located in the bounded packet",
+      "next_action": "Leave blank only after founder confirms there is no qualifying current or recent contract."
+    }
+  ],
+  "submission_controls": {
+    "workbook_completed": false,
+    "narrative_finalized": false,
+    "licensing_position_approved": false,
+    "external_send_authorized": false,
+    "external_action_count": 0
+  },
+  "safest_next_action": "Use one controlled founder session to recheck current SAM fields, resolve the six substantive representations, approve the licensing position, render the three-page narrative, and review exact attachments before any send.",
+  "claim_boundary": "This gate proves source identity, workbook schema, and local readiness classification only. It does not establish eligibility, clearance, commercial availability, contract history, submission, selection, award, or performance."
+}

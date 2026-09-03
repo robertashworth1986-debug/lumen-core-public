@@ -115,4 +115,4 @@ This email is a draft only. Do not send it until the mandatory facts, final PDF,
 
 ## Evidence Boundary
 
-The source documents were retrieved from SAM.gov on September 3, 2026. The official RFI PDF SHA-256 is `b47506c0569c00c76d0ad53e8787fc0a604791d46061676f3b623d198b9486cc`. The official Vendor Q&A workbook SHA-256 is `d0885311305baec41a1f368185aca24ebccd7185d8177876958e7d8b77e5f21`. These hashes establish source identity only; they do not establish eligibility, submission, selection, award, or performance.
+The source documents were retrieved from SAM.gov on September 3, 2026. The official RFI PDF SHA-256 is `b47506c0569c00c76d0ad53e8787fc0a604791d46061676f3b623d198b9486cc`. The official Vendor Q&A workbook SHA-256 is `d0885311305baec41a1f368185aca24ecbccd7185d8177876958e7d8b77e5f21`. These hashes establish source identity only; they do not establish eligibility, submission, selection, award, or performance.
