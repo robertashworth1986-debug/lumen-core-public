@@ -1,6 +1,15 @@
 {
   "schema": "trading_operational_review_policy_v1",
+  "prospective_protocol_path": "config/trading_prospective_after_cost_protocol_v1.json",
   "required_sources": [
+    "code/execution/benchmark_beater.py",
+    "code/execution/fblh_alpaca_daily_adapter.py",
+    "config/trading_fblh_candidate_v1.json",
+    "config/trading_fblh_universe_v1.json",
+    "config/trading_fblh_passive_baseline_v1.json",
+    "config/trading_fblh_cost_capacity_v1.json",
+    "docs/receipts/FBLH_PROVIDER_UNIVERSE_SNAPSHOT_2026-08-22.json",
+    "docs/receipts/FBLH_ALPACA_DAILY_ADAPTER_INTEGRITY_QUALIFICATION_2026-09-03.json",
     "code/execution/paper_observation_runtime.py",
     "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
     "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",

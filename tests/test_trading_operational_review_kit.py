@@ -2,6 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDER = ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py"
@@ -352,3 +354,109 @@ def test_epoch_review_kit_carries_and_verifies_predecessor_anchor(tmp_path, monk
     assert result["checks"]["prior_history_chain_valid"] is True
     assert result["checks"]["prior_history_file_hash_matches"] is True
     assert result["checks"]["prior_history_anchor_matches"] is True
+
+
+def add_protocol_fixture(builder):
+    qualification = "docs/receipts/qualification.json"
+    candidate = "config/candidate.json"
+    protocol = "config/protocol.json"
+    write_json(builder.ROOT / qualification, {"historical_only": True})
+    write_json(builder.ROOT / candidate, {
+        "candidate_scope": {"provider_aligned_market_data_adapter": {
+            "qualification_receipt_path": qualification,
+            "qualification_receipt_sha256": builder.sha256_file(builder.ROOT / qualification),
+        }},
+    })
+    write_json(builder.ROOT / protocol, {"candidate": {
+        "parameter_manifest_path": candidate,
+        "parameter_manifest_sha256": builder.sha256_file(builder.ROOT / candidate),
+        "source_hashes": {"code/source.py": builder.sha256_file(builder.ROOT / "code/source.py")},
+    }})
+    policy = builder.load_object(builder.POLICY_FILE)
+    policy["prospective_protocol_path"] = protocol
+    policy["required_sources"].extend([protocol, candidate, qualification])
+    write_json(builder.POLICY_FILE, policy)
+    return protocol, candidate, qualification
+
+
+def test_kit_includes_bound_sources_and_rejects_return_after_qualification_drift(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    _, _, qualification = add_protocol_fixture(builder)
+    result = builder.build_kit(kit_id="bound_sources")
+    kit = Path(result["kit_dir"])
+    context = builder.load_object(kit / "review_context.json")
+    assert len(context["verified_protocol_source_hashes"]) == 3
+    for path, digest in context["verified_protocol_source_hashes"].items():
+        assert builder.sha256_file(kit / "snapshot" / path) == digest
+    completed = subprocess.run([sys.executable, str(kit / "VERIFY_INPUTS.py")], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout
+    write_json(builder.ROOT / qualification, {"historical_only": False})
+    returned = verifier.verify_return(kit, output_file=review_receipt)
+    assert returned["checks"]["required_source_snapshots_current"] is False
+    assert f"current_source_drift:{qualification}" in returned["required_source_errors"]
+
+
+@pytest.mark.parametrize("failure", ["missing", "hash", "unapproved", "traversal", "empty", "qualification_binding"])
+def test_bad_protocol_sources_fail_before_kit_creation(tmp_path, monkeypatch, failure):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    protocol_path, candidate, qualification = add_protocol_fixture(builder)
+    protocol = builder.load_object(builder.ROOT / protocol_path)
+    if failure == "missing":
+        (builder.ROOT / qualification).unlink()
+    elif failure == "hash":
+        write_json(builder.ROOT / qualification, {"changed": True})
+    elif failure == "unapproved":
+        policy = builder.load_object(builder.POLICY_FILE)
+        policy["required_sources"].remove(qualification)
+        write_json(builder.POLICY_FILE, policy)
+    elif failure == "traversal":
+        protocol["candidate"]["source_hashes"] = {"../private.json": "f" * 64}
+        write_json(builder.ROOT / protocol_path, protocol)
+    elif failure == "empty":
+        write_json(builder.ROOT / protocol_path, {})
+    else:
+        write_json(builder.ROOT / candidate, {"candidate_scope": {}})
+        protocol["candidate"]["parameter_manifest_sha256"] = builder.sha256_file(builder.ROOT / candidate)
+        write_json(builder.ROOT / protocol_path, protocol)
+    with pytest.raises((ValueError, FileNotFoundError)):
+        builder.build_kit(kit_id="invalid_sources")
+    assert not (builder.OUTPUT_ROOT / "invalid_sources").exists()
+    assert not builder.RECEIPT_FILE.exists()
+
+
+def test_copy_time_source_change_cannot_publish_kit(tmp_path, monkeypatch):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    add_protocol_fixture(builder)
+    original_copy = builder.shutil.copy2
+
+    def changed_copy(source, target):
+        result = original_copy(source, target)
+        if source.name == "source.py":
+            target.write_text("CHANGED = True\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(builder.shutil, "copy2", changed_copy)
+    with pytest.raises(ValueError, match="hash mismatch"):
+        builder.build_kit(kit_id="copy_changed")
+    assert not builder.RECEIPT_FILE.exists()
+    assert not (builder.OUTPUT_ROOT / "copy_changed.zip").exists()
+
+
+def test_prospective_context_and_attestation_use_copied_receipt(tmp_path, monkeypatch):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    original_sanitize = builder.sanitized_receipt
+    expected_hash = builder.sha256_file(builder.PROSPECTIVE_ALPHA_FILE)
+
+    def changed_live_receipt(relative, source):
+        result = original_sanitize(relative, source)
+        if source == builder.PROSPECTIVE_ALPHA_FILE:
+            write_json(source, {"status": "CHANGED_AFTER_COPY"})
+        return result
+
+    monkeypatch.setattr(builder, "sanitized_receipt", changed_live_receipt)
+    result = builder.build_kit(kit_id="consistent_receipt")
+    assert result["reviewed_prospective_receipt_sha256"] == expected_hash
+    assert result["prospective_economic_gate"]["status"] == "BLOCKED_PROTOCOL_NOT_FROZEN"

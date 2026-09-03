@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,54 @@ def sanitized_receipt(relative: Path, source: Path) -> bytes:
             row.pop("process_ids", None)
         return (json.dumps(payload, indent=2, ensure_ascii=True) + "\n").encode("utf-8")
     return source.read_bytes()
+
+
+def verify_protocol_sources(root: Path, policy: dict[str, Any]) -> dict[str, str]:
+    protocol_path = policy.get("prospective_protocol_path")
+    if protocol_path is None:
+        return {}
+    allowed = {safe_relative(str(value)).as_posix() for value in policy.get("required_sources") or []}
+
+    def approved_path(value: str) -> Path:
+        relative = safe_relative(value)
+        path = root / relative
+        if relative.as_posix() not in allowed:
+            raise ValueError(f"protocol artifact not approved for review: {relative}")
+        if path.resolve() != root.resolve() / relative:
+            raise ValueError(f"redirected protocol artifact: {relative}")
+        if not path.is_file():
+            raise FileNotFoundError(f"protocol artifact missing: {relative}")
+        return path
+
+    protocol = load_object(approved_path(str(protocol_path)))
+    # Reuse the evaluator's artifact contract; never import copied candidate code.
+    validator_path = Path(__file__).with_name("VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py")
+    spec = importlib.util.spec_from_file_location("review_artifact_contract", validator_path)
+    if spec is None or spec.loader is None:
+        raise ValueError("evaluator artifact contract unavailable")
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    bindings = validator.source_artifact_manifest(protocol)
+    if not bindings:
+        raise ValueError("protocol artifact manifest is empty")
+
+    def verify(path_value: str, digest: str) -> None:
+        path = approved_path(path_value)
+        if not validator.is_sha256(digest) or sha256_file(path) != digest:
+            raise ValueError(f"protocol artifact hash mismatch: {path_value}")
+
+    for path_value, digest in bindings.items():
+        verify(path_value, digest)
+    candidate = load_object(approved_path(protocol["candidate"]["parameter_manifest_path"]))
+    adapter = (candidate.get("candidate_scope") or {}).get("provider_aligned_market_data_adapter") or {}
+    qualification = adapter.get("qualification_receipt_path")
+    qualification_hash = adapter.get("qualification_receipt_sha256")
+    if not qualification or not qualification_hash:
+        raise ValueError("candidate adapter qualification binding missing")
+    verify(qualification, qualification_hash)
+    if qualification in bindings and bindings[qualification] != qualification_hash:
+        raise ValueError("conflicting adapter qualification binding")
+    return {**bindings, qualification: qualification_hash}
 
 
 def manifest_for(kit_dir: Path) -> dict[str, Any]:
@@ -228,7 +277,6 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
     if kit_dir.exists():
         raise FileExistsError(f"refusing to overwrite review kit: {kit_dir}")
     snapshot = kit_dir / "snapshot"
-    snapshot.mkdir(parents=True)
 
     required: list[tuple[Path, bool]] = []
     for value in policy.get("required_sources") or []:
@@ -241,6 +289,9 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
     if missing:
         raise FileNotFoundError("required review artifacts missing: " + ", ".join(missing))
 
+    protocol_sources = verify_protocol_sources(ROOT, policy)
+    snapshot.mkdir(parents=True)
+
     for relative, is_receipt in required:
         source = ROOT / relative
         target = snapshot / relative
@@ -250,8 +301,11 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         else:
             shutil.copy2(source, target)
 
-    prospective = load_object(PROSPECTIVE_ALPHA_FILE)
-    prospective_receipt_sha256 = sha256_file(PROSPECTIVE_ALPHA_FILE)
+    if verify_protocol_sources(snapshot, policy) != protocol_sources:
+        raise ValueError("protocol source bindings changed during snapshot")
+    prospective_snapshot = snapshot / PROSPECTIVE_ALPHA_FILE.relative_to(ROOT)
+    prospective = load_object(prospective_snapshot)
+    prospective_receipt_sha256 = sha256_file(prospective_snapshot)
     evaluator = prospective.get("independent_evaluator_validation") or {}
     prospective_context = {
         "schema": prospective.get("schema"),
@@ -318,6 +372,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "metrics": slo.get("metrics") or {},
         "recovery_window": recovery_context,
         "prospective_economic_gate": prospective_context,
+        "verified_protocol_source_hashes": protocol_sources,
         "runtime_authority": {
             "mode": runtime.get("mode"),
             "paper_enabled": runtime.get("paper_enabled"),
