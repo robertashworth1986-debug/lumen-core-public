@@ -34,6 +34,16 @@ SOURCE_FILES = (
     ROOT / "config" / "trading_independent_evaluator_acceptance_template_v1.json",
 )
 ZERO_HASH = "0" * 64
+RECONCILIATION_SOURCES = (
+    "code/execution/order_submission_journal.py",
+    "code/execution/kraken_order_evidence_capture.py",
+    "code/execution/kraken_ledger_reconciliation.py",
+    "tests/test_order_submission_journal.py",
+    "tests/test_order_record_reconciliation.py",
+    "tests/test_kraken_order_evidence_capture.py",
+    "tests/test_kraken_ledger_reconciliation.py",
+    "docs/TRADING_PROVIDER_RECONCILIATION_CONTRACT.md",
+)
 
 _spec = importlib.util.spec_from_file_location(
     "trading_review_input_contract", Path(__file__).with_name("VERIFY_TRADING_REVIEW_INPUTS.py"),
@@ -171,6 +181,7 @@ def readme(
     boundary: str,
     prospective: dict[str, Any],
     recovery: dict[str, Any],
+    reconciliation: dict[str, Any],
 ) -> str:
     status = "PRODUCTION_REVIEWABLE" if reviewable else "PRELIMINARY_NOT_PRODUCTION_REVIEWABLE"
     evaluator = prospective.get("independent_evaluator_validation") or {}
@@ -204,6 +215,23 @@ Recovery-window authority override: `{recovery.get('authoritative_history_gate_o
 This operational kit may be reviewable while the prospective economic gate remains blocked. A review of
 controls does not establish alpha, after-cost profitability, capacity, or permission to trade live capital.
 The recovery window is visibility-only and cannot erase failed history or override the authoritative gate.
+
+## Provider Reconciliation Source Review
+
+Snapshot status: `{reconciliation['status']}`
+
+This section inventories source and tests only. The kit builder does not run the tests,
+contact a provider, or establish successful reconciliation of a real account.
+When included, start with `snapshot/docs/TRADING_PROVIDER_RECONCILIATION_CONTRACT.md`.
+Inspect acknowledged-order intent and fills, native-asset ledger replay, whole-window linkage,
+partial/unfilled terminal orders, duplicate prevention, and source-mutation rejection.
+The included tests use synthetic records or mocked HTTP; do not run capture against a real
+account as part of this review. No credentials or raw account exports belong in this kit.
+
+Still required before production consideration: approved account-bound capture, independent
+replay, opening cost basis, native fee valuation, corrections, and an operator-reviewed durable
+recovery transition. A consistent supplied export cannot establish account authenticity or
+complete accounting. Including these sources grants no journal-clearing or execution authority.
 
 {boundary}
 """
@@ -292,6 +320,24 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
 
     if verify_protocol_sources(snapshot, policy) != protocol_sources:
         raise ValueError("protocol source bindings changed during snapshot")
+    approved_sources = {path.as_posix() for path, is_receipt in required if not is_receipt}
+    reconciliation_hashes = {
+        path: sha256_file(snapshot / path)
+        for path in RECONCILIATION_SOURCES if path in approved_sources
+    }
+    reconciliation_context = {
+        "status": "SOURCE_SNAPSHOT_INCLUDED" if len(reconciliation_hashes) == len(RECONCILIATION_SOURCES)
+        else "SOURCE_SNAPSHOT_INCOMPLETE",
+        "source_hashes": reconciliation_hashes,
+        "missing_sources": [path for path in RECONCILIATION_SOURCES if path not in reconciliation_hashes],
+        "evidence_class": "SOURCE_AND_SYNTHETIC_TESTS_ONLY",
+        "tests_executed_by_kit_builder": False,
+        "authenticated_account_reconciliation_verified": False,
+        "accounting_complete": False,
+        "independently_reviewed": False,
+        "journal_clear_authorized": False,
+        "execution_authorized": False,
+    }
     prospective_snapshot = snapshot / PROSPECTIVE_ALPHA_FILE.relative_to(ROOT)
     prospective = load_object(prospective_snapshot)
     prospective_receipt_sha256 = sha256_file(prospective_snapshot)
@@ -361,6 +407,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "metrics": slo.get("metrics") or {},
         "recovery_window": recovery_context,
         "prospective_economic_gate": prospective_context,
+        "provider_reconciliation_review": reconciliation_context,
         "verified_protocol_source_hashes": protocol_sources,
         "runtime_authority": {
             "mode": runtime.get("mode"),
@@ -381,6 +428,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             str(policy.get("claim_boundary") or ""),
             prospective_context,
             recovery_context,
+            reconciliation_context,
         ),
     )
     write_text(kit_dir / "VERIFY_INPUTS.py", input_verifier_script())
@@ -461,6 +509,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "independently_reviewed": False,
         "prospective_economic_gate": prospective_context,
         "recovery_window": recovery_context,
+        "provider_reconciliation_review": reconciliation_context,
         "source_hashes": {
             path.relative_to(ROOT).as_posix(): sha256_file(path)
             for path in SOURCE_FILES

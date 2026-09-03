@@ -112,6 +112,15 @@ Only this composed mode can set `order_journal_link_verified=true` and `all_wind
 
 ## Required Next Integration
 
+The existing operational review kit now requires the journal, capture and ledger sources,
+their four focused test modules, and this contract in its hash-bound snapshot. Its
+`provider_reconciliation_review` section records the copied source hashes and explicitly
+labels the evidence as source plus synthetic tests, not an authenticated account result.
+The kit builder does not execute these tests or perform a capture. The existing return
+verifier rejects missing required snapshots and drift in any required current source.
+Raw account exports remain excluded. This packaging does not change production gates,
+certify accounting completeness, clear the journal or grant execution authority.
+
 1. Review and bind the implemented capture API to the trusted action-time approval controller. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
 2. Run an explicitly approved capture through the fixed QueryOrders/QueryTrades/AssetPairs routes and verify the original batches offline. The current implementation fixes non-consolidated order trade IDs and base-unit representation. Establish account/wallet ownership and resolve provider-specific representation mismatches without guessed tolerances.
 3. Bind approved ledger/boundary capture and order capture to the implemented composed order/fill/ledger reviewer, using a complete common window and authenticated account scope. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.

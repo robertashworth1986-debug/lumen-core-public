@@ -609,3 +609,74 @@ def test_history_metadata_cannot_redirect_to_unbound_path(tmp_path, monkeypatch,
     result = verifier.verify_return(kit, output_file=review_receipt)
     assert result["status"] == "FAIL"
     assert result["manifest_errors"] == ["review_input_unreadable_or_invalid"]
+
+
+def add_reconciliation_sources(builder):
+    policy = builder.load_object(builder.POLICY_FILE)
+    production_policy = builder.load_object(ROOT / "config/trading_operational_review_policy_v1.json")
+    for relative in builder.RECONCILIATION_SOURCES:
+        assert relative in production_policy["required_sources"]
+        source = builder.ROOT / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes((ROOT / relative).read_bytes())
+        policy["required_sources"].append(relative)
+    write_json(builder.POLICY_FILE, policy)
+
+
+def test_reconciliation_snapshot_is_bound_without_real_account_or_test_claim(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import zipfile
+
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    add_reconciliation_sources(builder)
+    result = builder.build_kit(kit_id="reconciliation_sources")
+    kit = Path(result["kit_dir"])
+    context = builder.load_object(kit / "review_context.json")
+    scope = context["provider_reconciliation_review"]
+    assert result["provider_reconciliation_review"] == scope
+    assert scope["status"] == "SOURCE_SNAPSHOT_INCLUDED"
+    assert scope["missing_sources"] == []
+    assert scope["evidence_class"] == "SOURCE_AND_SYNTHETIC_TESTS_ONLY"
+    for key in (
+        "tests_executed_by_kit_builder", "authenticated_account_reconciliation_verified",
+        "accounting_complete", "independently_reviewed", "journal_clear_authorized", "execution_authorized",
+    ):
+        assert scope[key] is False
+    manifest = builder.load_object(kit / "input_manifest.json")
+    hashes = {e["path"]: e["sha256"] for e in manifest["entries"]}
+    with zipfile.ZipFile(result["kit_zip"]) as archive:
+        for relative in builder.RECONCILIATION_SOURCES:
+            assert scope["source_hashes"][relative] == hashes["snapshot/" + relative]
+            assert archive.read("snapshot/" + relative) == (ROOT / relative).read_bytes()
+    completed = subprocess.run([sys.executable, str(kit / "VERIFY_INPUTS.py")], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "does not run the tests" in (kit / "README.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("relative", load_module(BUILDER, "review_source_list").RECONCILIATION_SOURCES)
+def test_each_reconciliation_source_is_required_and_drift_checked(tmp_path, monkeypatch, relative):
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    add_reconciliation_sources(builder)
+    source = builder.ROOT / relative
+    original = source.read_bytes()
+    source.unlink()
+    with pytest.raises(FileNotFoundError, match="required review artifacts missing"):
+        builder.build_kit(kit_id="missing_reconciliation")
+    assert not (builder.OUTPUT_ROOT / "missing_reconciliation").exists()
+    source.write_bytes(original)
+    kit = Path(builder.build_kit(kit_id="reconciliation_drift")["kit_dir"])
+    source.write_bytes(original + b"\n# source drift\n")
+    returned = verifier.verify_return(kit, output_file=review_receipt)
+    assert returned["checks"]["required_source_snapshots_current"] is False
+    assert f"current_source_drift:{relative}" in returned["required_source_errors"]
+    assert returned["independent_review_pass"] is False
+
+
+def test_partial_source_policy_does_not_claim_full_reconciliation_snapshot(tmp_path, monkeypatch):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    result = builder.build_kit(kit_id="no_reconciliation_sources")
+    scope = result["provider_reconciliation_review"]
+    assert scope["status"] == "SOURCE_SNAPSHOT_INCOMPLETE"
+    assert scope["source_hashes"] == {}
+    assert scope["missing_sources"] == list(builder.RECONCILIATION_SOURCES)
