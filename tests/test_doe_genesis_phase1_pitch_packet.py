@@ -41,6 +41,38 @@ def test_official_guide_identity_and_word_caps_are_enforced():
     )
 
 
+def test_verified_development_evidence_adds_only_bounded_pitch_claim():
+    module = load_module()
+    sections = module.build_pitch_sections({"status": "VERIFIED_DEVELOPMENT_SMOKE_ONLY"})
+    technical = next(s for s in sections if s["section_id"] == "technical_promise")
+    assert "eight-case Bluesky/Ophyd" in technical["draft"]
+    assert "physical laboratory performance remains unproven" in technical["draft"]
+    assert technical["within_limit"] is True
+    assert "eight-case" not in str(module.build_pitch_sections({"status": "INVALID_OR_STALE_DO_NOT_CLAIM"}))
+
+
+def test_smoke_missing_corrupt_and_future_cannot_be_claimed(tmp_path):
+    module = load_module()
+    module.SMOKE_RECEIPT_PATH = tmp_path / "receipt.json"
+    at = module.parse_utc(AS_OF_UTC, "test")
+    assert module.development_smoke_snapshot(at)["status"] == "NOT_AVAILABLE"
+    module.SMOKE_RECEIPT_PATH.write_text('{"a":1,"a":2}')
+    assert module.development_smoke_snapshot(at)["status"] == "INVALID_OR_STALE_DO_NOT_CLAIM"
+    module.SMOKE_RECEIPT_PATH.write_text('{"generated_utc":"2099-01-01T00:00:00Z"}')
+    assert module.development_smoke_snapshot(at)["status"] == "NOT_AVAILABLE_AS_OF"
+
+
+def test_smoke_status_is_bound_into_control_hash(monkeypatch):
+    module = load_module()
+    before = module.build_packet(as_of_utc=AS_OF_UTC)
+    monkeypatch.setattr(module, "development_smoke_snapshot", lambda at: {
+        "status": "INVALID_OR_STALE_DO_NOT_CLAIM", "reason": "seeded drift", "full_protocol_executed": False})
+    after = module.build_packet(as_of_utc=AS_OF_UTC)
+    assert before["control_sha256"] != after["control_sha256"]
+    assert after["submission_ready"] is False
+    assert "seeded drift" in module.render_markdown(after)
+
+
 def test_packet_is_source_bound_and_fail_closed():
     module = load_module()
     payload = module.build_packet(as_of_utc=AS_OF_UTC)

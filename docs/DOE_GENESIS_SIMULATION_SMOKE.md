@@ -1,0 +1,82 @@
+# DOE Genesis: Software Integration Development Evidence
+
+This work supports the existing proposed **Autonomous Experiment Assurance Plane**.
+It is not a laboratory deployment, physical safety case, grant award, customer
+validation, independent review, or execution of the Phase I study.
+
+## What Runs
+
+The local Python process constructs Ophyd `SynAxis`, `SynGauss` and `SynSignal`
+software devices and executes a declarative workflow through Bluesky `RunEngine`.
+Ophyd's control layer is explicitly `dummy`; no EPICS driver is installed or used.
+No caller-supplied devices, external laboratory connections, or arbitrary plans
+are accepted by the public episode function.
+
+A contract checks position limits, maximum step, units, shutter sequencing,
+a fixture approval flag, and a trigger budget before yielding corresponding
+Bluesky instructions. A separate message observer records RunEngine dispatch
+attempts. A separately written trace oracle checks the sequence; the saved
+receipt verifier also checks expected commands, observations, source hashes,
+fixture coverage and completion status. Hashes detect drift and alteration;
+they do not establish authenticity against an author fabricating a whole run.
+
+The development set has eight hand-authored cases: a three-point valid scan,
+out-of-range motion, excessive step, wrong units, movement with an open shutter,
+missing fixture approval, acquisition with a closed shutter, and excess triggers.
+Each denied plan must close its software shutter and emit a failed run-stop
+document. A denial is not represented as a successful experiment.
+
+The known noiseless signal is Gaussian: at positions -0.5, 0 and 0.5, expected
+intensities are approximately 0.8824969026, 1.0 and 0.8824969026. This checks
+integration against a known simulation, not discovery of a new physical result.
+SynGauss computes an initial simulated reading in its constructor; that
+initialization is outside the planned acquisition count. No real acquisition
+occurs. Tests separately seed acquisition and cleanup failures; missing readings
+and an unclosed shutter cannot produce a passing completion receipt.
+
+## Reproduce Locally
+
+Use a dedicated Python 3.11 process/environment; do not import this simulator into
+a process controlling real instruments. The complete resolved package versions
+are pinned in `requirements-doe-simulation.lock.txt`. The original installation
+report (wheel origins/hashes) is retained privately under
+`out/doe_genesis_simulation_env/installation_report.json`.
+
+```powershell
+python -m venv out/doe_genesis_simulation_env
+out/doe_genesis_simulation_env/Scripts/python.exe -m pip install -r requirements-doe-simulation.lock.txt
+out/doe_genesis_simulation_env/Scripts/python.exe -m pytest tests/test_autonomous_lab_simulation.py -q
+out/doe_genesis_simulation_env/Scripts/python.exe code/autonomous_lab_simulation.py --output-dir out/doe_genesis_simulation/new_run
+```
+
+Choose an unused output directory. Existing run directories are never overwritten.
+The runner returns a nonzero status if any development case fails. Tests skip the
+integration cases when the optional backend is absent; skipped cases are not
+evidence of successful integration. All integration cases must run in the pinned
+environment. Root environment packages are unchanged.
+
+The pitch builder checks the dated source-bound receipt at
+`out/doe_genesis_simulation/development_smoke_20260903/receipt.json`. Missing,
+altered, stale or future-dated evidence cannot add the smoke-test claim to a
+pitch. Full submission readiness stays false.
+
+## Remaining Work
+
+- Implement stale-readback, calibration, acknowledgement-loss, concurrent-change
+  and timeout cases and a trusted human-approval integration.
+- Freeze a complete contract/schema, baseline compatibility matrix and held-out
+  bank before scoring. The existing >=1,000 valid and >=1,000 critical-fault
+  episode requirements remain unexecuted. Eight cases are not that sample.
+- Compare fairly against configured orchestration/policy baselines. No latency,
+  diagnosis-time, over-blocking rate, robustness bound or superiority is claimed.
+- Obtain a laboratory-domain reviewer, real hazard analysis, named team,
+  authorized equipment access and independent evaluation. Arbitrary Python can
+  bypass this in-process prototype; this is not an adversarial isolation boundary.
+- Resolve founder, PI, registration, workshare and disclosure requirements for
+  the DOE pitch, and obtain exact action-time submission approval.
+
+## Primary References
+
+- [Bluesky tutorial](https://blueskyproject.io/bluesky/main/tutorial.html)
+- [Ophyd simulation source](https://github.com/bluesky/ophyd/blob/master/ophyd/sim.py)
+- [DOE Genesis official pitch opportunity](https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/)

@@ -1,6 +1,6 @@
 # DOE FY26 Genesis Mission Phase I Pitch Packet
 
-Generated UTC: `2026-09-03T19:55:03.210489Z`
+Generated UTC: `2026-09-03T22:36:57.925347Z`
 Decision: **CONDITIONAL_FIT_NOT_YET_SUBMISSION_READY**
 Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 
@@ -38,9 +38,9 @@ LumenCore Autonomous Experiment Assurance Plane is proposed middleware between A
 
 ### Technical Promise
 
-Word count: `184 / 200`
+Word count: `185 / 200`
 
-Autonomous laboratories can accelerate discovery, but nondeterministic AI planners can change hypotheses, parameters, or stopping criteria mid-run, complicating repeatability and scientific review. Current workflow engines, experiment trackers, and policy tools address parts of this problem. The research question is whether an interoperable assurance layer can bind them into one enforceable experiment contract without unacceptable latency or false blocks. The proposed innovation is a policy-compiled contract that binds the hypothesis, design space, baselines, instrument capabilities, approval points, data schema, and falsification rules before execution. A runtime mediator would validate every action against that contract and generate an evidence capsule linking plans, commands, observations, model versions, deviations, and preserved null results. This is a proposed integration and control method, not a deployed laboratory capability. Within 6 to 12 months, Phase I would implement motion, detector and shutter adapters using Ophyd simulators; compare direct-agent, Bluesky/databroker, HELAO-async, and component baselines; and run normal, fault-injection, and adversarial scenarios. Feasibility would require predeclared gates for command containment, provenance completeness, deterministic decision replay, over-blocking, and overhead. Failure of any critical safety or reproducibility gate would be reported as a no-go.
+Autonomous laboratories can accelerate discovery, but nondeterministic AI planners can change hypotheses, parameters, or stopping criteria mid-run, complicating repeatability and scientific review. Current workflow engines, experiment trackers, and policy tools address parts of this problem. The research question is whether an interoperable assurance layer can bind them into one enforceable experiment contract without unacceptable latency or false blocks. The proposed innovation is a policy-compiled contract that binds the hypothesis, design space, baselines, instrument capabilities, approval points, data schema, and falsification rules before execution. A runtime mediator would validate every action against that contract and generate an evidence capsule linking plans, commands, observations, model versions, deviations, and preserved null results. An eight-case Bluesky/Ophyd development smoke test now passes; physical laboratory performance remains unproven. Within 6 to 12 months, Phase I would implement motion, detector and shutter adapters using Ophyd simulators; compare direct-agent, Bluesky/databroker, HELAO-async, and component baselines; and run normal, fault-injection, and adversarial scenarios. Feasibility would require predeclared gates for command containment, provenance completeness, deterministic decision replay, over-blocking, and overhead. Failure of any critical safety or reproducibility gate would be reported as a no-go.
 
 ### Commercialization Potential
 
@@ -128,7 +128,7 @@ Oracle: independent state-machine oracle flags forbidden dispatched transitions 
 ### Remaining Experiment Gates
 
 - Verify, install if needed, and pin reviewed Bluesky/Ophyd dependencies in an isolated research environment before implementation.
-- Implement and test the pre-dispatch adapters, independent oracle, trial runner and baseline integrations; no completed integration is claimed.
+- Complete the scored pre-dispatch adapters, independent oracle, held-out trial runner and baseline integrations; a development smoke test does not complete this protocol.
 - Obtain laboratory-domain review of the proposed workflow and hazard model; software simulation is not a physical safety case.
 - Resolve named team, workshare, eligibility, registrations, AI-use disclosure and action-time submission approval.
 
@@ -202,6 +202,20 @@ Novelty hypothesis: A policy-compiled experiment contract can bind scientific in
 - discovery acceleration
 - customer adoption, savings, or revenue
 
+## Development Integration Smoke
+
+Status: `VERIFIED_DEVELOPMENT_SMOKE_ONLY`
+
+This is separate from the unexecuted Phase I protocol. No physical equipment, independent validation, comparative superiority or authenticated approval integration is established.
+
+- Development cases: `8` (hand-authored, not statistical trials).
+- Run UTC: `2026-09-03T22:35:32.743433+00:00`
+- Receipt: `out/doe_genesis_simulation/development_smoke_20260903/receipt.json`
+- Receipt SHA-256: `a4ca0a4e19581958ba279c3ade12af62741bb662a7d0581a52efc2f2fbb519d5`
+- Pinned backend: `{'bluesky': '1.15.1', 'ophyd': '1.11.2', 'numpy': '2.2.6'}`
+- Reproduction and limits: `docs/DOE_GENESIS_SIMULATION_SMOKE.md`.
+
+
 ## Current Evidence Boundary
 
 - Registered families accounted for: `140`
@@ -250,4 +264,4 @@ This packet is a source-bound R&D pitch draft. It does not establish DOE eligibi
 
 Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.
 
-Control SHA-256: `5D51BD9406F225EAE2F650E035CE0B27B10F694447C48B8F53A92FE940BDBE2A`
+Control SHA-256: `BB3317A34A78F03C90EE4AC2EDE42264C0ACA208AF81156D11888F6193279889`

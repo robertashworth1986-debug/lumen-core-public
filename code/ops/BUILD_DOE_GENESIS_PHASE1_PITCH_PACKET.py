@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
+import sys
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +27,7 @@ GUIDE_PATH = SOURCE_DIR / "Pitch-Stage-Key-Questions.docx"
 WATCH_PATH = ROOT / "out" / "grants" / "doe_fy26_watch.json"
 OUTPUT_JSON = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.json"
 OUTPUT_MD = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.md"
+SMOKE_RECEIPT_PATH = ROOT / "out/doe_genesis_simulation/development_smoke_20260903/receipt.json"
 
 SCHEMA = "lumencore.doe_genesis_phase1_pitch_packet.v1"
 EXPECTED_GUIDE_SHA256 = (
@@ -443,10 +446,16 @@ def build_evidence_snapshot() -> dict[str, Any]:
     }
 
 
-def build_pitch_sections() -> list[dict[str, Any]]:
+def build_pitch_sections(smoke: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     sections: list[dict[str, Any]] = []
     for section_id, limit in WORD_LIMITS.items():
         text = PITCH_DRAFTS[section_id]
+        if (section_id == "technical_promise" and smoke
+                and smoke.get("status") == "VERIFIED_DEVELOPMENT_SMOKE_ONLY"):
+            text = text.replace(
+                "This is a proposed integration and control method, not a deployed laboratory capability.",
+                "An eight-case Bluesky/Ophyd development smoke test now passes; physical laboratory performance remains unproven.",
+            )
         count = word_count(text)
         if count > limit:
             raise PacketError(
@@ -462,6 +471,34 @@ def build_pitch_sections() -> list[dict[str, Any]]:
             }
         )
     return sections
+
+
+def development_smoke_snapshot(as_of: datetime) -> dict[str, Any]:
+    if not SMOKE_RECEIPT_PATH.is_file():
+        return {"status": "NOT_AVAILABLE", "full_protocol_executed": False}
+    def unique_members(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate JSON member")
+            value[key] = item
+        return value
+    try:
+        report = json.loads(SMOKE_RECEIPT_PATH.read_text(encoding="utf-8"), object_pairs_hook=unique_members)
+        if parse_utc(report["generated_utc"], "smoke generated_utc") > as_of:
+            return {"status": "NOT_AVAILABLE_AS_OF", "full_protocol_executed": False}
+        source = ROOT / "code/autonomous_lab_simulation.py"
+        spec = importlib.util.spec_from_file_location("doe_lab_simulation_verifier", source)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        verified = module.verify_report(report, root=ROOT)
+        return {**verified, "receipt_path": SMOKE_RECEIPT_PATH.relative_to(ROOT).as_posix(),
+                "file_sha256": sha256_file(SMOKE_RECEIPT_PATH)}
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        return {"status": "INVALID_OR_STALE_DO_NOT_CLAIM", "reason": str(exc),
+                "full_protocol_executed": False}
 
 
 def proposed_experiment_design() -> dict[str, Any]:
@@ -533,7 +570,7 @@ def proposed_experiment_design() -> dict[str, Any]:
         },
         "implementation_and_approval_gates": [
             "Verify, install if needed, and pin reviewed Bluesky/Ophyd dependencies in an isolated research environment before implementation.",
-            "Implement and test the pre-dispatch adapters, independent oracle, trial runner and baseline integrations; no completed integration is claimed.",
+            "Complete the scored pre-dispatch adapters, independent oracle, held-out trial runner and baseline integrations; a development smoke test does not complete this protocol.",
             "Obtain laboratory-domain review of the proposed workflow and hazard model; software simulation is not a physical safety case.",
             "Resolve named team, workshare, eligibility, registrations, AI-use disclosure and action-time submission approval.",
         ],
@@ -549,7 +586,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
     guide = validate_pitch_guide()
     watcher = validate_watcher(as_of)
     evidence = build_evidence_snapshot()
-    pitch_sections = build_pitch_sections()
+    development_smoke = development_smoke_snapshot(as_of)
+    pitch_sections = build_pitch_sections(development_smoke)
 
     open_gates = [
         {
@@ -805,6 +843,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         "submission_constraints": submission_constraints,
         "red_team": red_team,
         "current_evidence_snapshot": evidence,
+        "development_integration_smoke": development_smoke,
         "reference_candidates": REFERENCE_CANDIDATES,
         "open_gates": open_gates,
         "submission_ready": False,
@@ -832,6 +871,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "pitch_sections": payload["pitch_sections"],
             "proposed_phase_i_protocol": payload["proposed_phase_i_protocol"],
             "current_evidence_snapshot": payload["current_evidence_snapshot"],
+            "development_integration_smoke": payload["development_integration_smoke"],
             "reference_candidates": payload["reference_candidates"],
             "submission_constraints": payload["submission_constraints"],
             "red_team": payload["red_team"],
@@ -958,6 +998,19 @@ def render_markdown(payload: dict[str, Any]) -> str:
     lines.extend(["", "### Claims Not Supported Today", ""])
     lines.extend(f"- {item}" for item in red_team["must_not_claim"])
 
+    smoke = payload["development_integration_smoke"]
+    lines.extend(["", "## Development Integration Smoke", "",
+                  f"Status: `{smoke['status']}`", "",
+                  "This is separate from the unexecuted Phase I protocol. No physical equipment, independent validation, comparative superiority or authenticated approval integration is established.", ""])
+    if smoke["status"] == "VERIFIED_DEVELOPMENT_SMOKE_ONLY":
+        lines.extend([f"- Development cases: `{smoke['case_count']}` (hand-authored, not statistical trials).",
+                      f"- Run UTC: `{smoke['generated_utc']}`",
+                      f"- Receipt: `{smoke['receipt_path']}`",
+                      f"- Receipt SHA-256: `{smoke['receipt_sha256']}`",
+                      f"- Pinned backend: `{smoke['versions']}`",
+                      "- Reproduction and limits: `docs/DOE_GENESIS_SIMULATION_SMOKE.md`.", ""])
+    elif "reason" in smoke:
+        lines.append("Receipt not usable: " + smoke["reason"])
     lines.extend(["", "## Current Evidence Boundary", ""])
     evidence = payload["current_evidence_snapshot"]
     lines.extend(

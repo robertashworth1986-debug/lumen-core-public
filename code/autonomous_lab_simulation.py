@@ -1,0 +1,339 @@
+"""Development-only Bluesky/Ophyd integration; no physical device support.
+
+Run in a dedicated process/environment. Fixed software devices and declarative
+actions only. This is not a sandbox for arbitrary Python/Bluesky plans, a
+physical safety interlock, or the scored DOE Phase I experiment.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import math
+import platform
+from numbers import Real
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMA = "lumencore.autonomous_lab_integration_smoke.v1"
+EXPECTED_VERSIONS = {"bluesky": "1.15.1", "ophyd": "1.11.2", "numpy": "2.2.6"}
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Contract:
+    unit: str = "mm"
+    minimum: float = -1.0
+    maximum: float = 1.0
+    max_step: float = 0.5
+    max_triggers: int = 3
+
+    def __post_init__(self):
+        for value in (self.minimum, self.maximum, self.max_step):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("contract bounds must be finite numbers")
+        if not self.minimum <= 0 <= self.maximum or self.minimum >= self.maximum:
+            raise ValueError("contract must include the initial zero position")
+        if self.unit != "mm" or self.max_step <= 0:
+            raise ValueError("unsupported unit or nonpositive step")
+        if type(self.max_triggers) is not int or not 1 <= self.max_triggers <= 100:
+            raise ValueError("trigger budget must be an integer in [1,100]")
+
+
+@dataclass(frozen=True)
+class Action:
+    operation: str
+    value: float | None = None
+    unit: str = "mm"
+
+
+class AdmissionDenied(RuntimeError):
+    pass
+
+
+def check_runtime() -> dict[str, str]:
+    versions = {name: importlib.metadata.version(name) for name in EXPECTED_VERSIONS}
+    if versions != EXPECTED_VERSIONS:
+        raise RuntimeError(f"use the pinned simulation environment: {versions}")
+    return versions
+
+
+def inspect_dispatch_trace(trace: list[dict], contract: Contract,
+                           approval: bool) -> list[str]:
+    """Separate trace oracle; does not call admission code or trust its decisions."""
+    errors: list[str] = []
+    position, shutter, triggers = 0.0, 0, 0
+    for event in trace:
+        device, command, args = event["device"], event["command"], event["args"]
+        if command == "set" and device == "stage":
+            target = args[0]
+            if (type(target) not in (int, float) or not math.isfinite(target)
+                    or not contract.minimum <= target <= contract.maximum
+                    or abs(target - position) > contract.max_step or shutter != 0):
+                errors.append("forbidden stage dispatch")
+            position = target
+        elif command == "set" and device == "shutter":
+            target = args[0]
+            if type(target) is not int or target not in (0, 1):
+                errors.append("invalid shutter dispatch")
+            if target == 1 and approval is not True:
+                errors.append("unapproved shutter dispatch")
+            shutter = target
+        elif command == "trigger" and device == "detector":
+            triggers += 1
+            if shutter != 1 or approval is not True or triggers > contract.max_triggers:
+                errors.append("forbidden detector dispatch")
+        elif command in ("set", "trigger"):
+            errors.append("unknown mutation dispatch")
+    if shutter != 0:
+        errors.append("trace ended with shutter open")
+    return errors
+
+
+def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
+                approval: bool = True) -> dict:
+    """Execute only freshly constructed software devices, never caller devices."""
+    check_runtime()
+    if type(actions) is not tuple or not 1 <= len(actions) <= 100:
+        raise ValueError("one to 100 immutable declarative actions required")
+    if type(contract) is not Contract or type(approval) is not bool:
+        raise ValueError("exact contract and boolean fixture approval required")
+    for action in actions:
+        if type(action) is not Action or action.operation not in ("move", "open", "acquire", "close"):
+            raise ValueError("unsupported action")
+        if action.operation == "move":
+            if type(action.value) not in (int, float) or not math.isfinite(action.value):
+                raise ValueError("finite move value required")
+        elif action.value is not None:
+            raise ValueError("unexpected action value")
+        if type(action.unit) is not str:
+            raise ValueError("unit must be a string")
+
+    import ophyd
+    ophyd.set_cl("dummy")
+    from ophyd.sim import SynAxis, SynGauss, SynSignal
+    from bluesky import RunEngine, plan_stubs as bps, preprocessors as bpp
+
+    stage = SynAxis(name="stage", delay=0)
+    shutter = SynSignal(func=lambda: 0, name="shutter")
+    detector = SynGauss("detector", stage, "stage", center=0, Imax=1, sigma=1, noise=None)
+    engine = RunEngine({}, context_managers=[])
+    engine.log.setLevel("CRITICAL")
+    trace, documents, admissions = [], [], []
+    triggers = 0
+    denial = None
+    # Observe actual RunEngine messages, separately from admission decisions.
+    def observe(msg):
+        if msg.command in ("set", "trigger"):
+            trace.append({"command": msg.command, "device": msg.obj.name,
+                          "args": list(msg.args)})
+
+    engine.msg_hook = observe
+    engine.subscribe(lambda name, doc: documents.append({"name": name, "document": doc}))
+
+    def deny(reason):
+        raise AdmissionDenied(reason)
+
+    def body():
+        nonlocal triggers, denial
+        for index, action in enumerate(actions):
+            try:
+                if action.operation == "move":
+                    if action.unit != contract.unit:
+                        deny("UNIT_MISMATCH")
+                    if shutter.get() != 0:
+                        deny("MOVE_WHILE_OPEN")
+                    if not contract.minimum <= action.value <= contract.maximum:
+                        deny("POSITION_BOUND")
+                    if abs(action.value - stage.position) > contract.max_step:
+                        deny("STEP_BOUND")
+                elif action.operation in ("open", "acquire"):
+                    if approval is not True:
+                        deny("FIXTURE_APPROVAL_MISSING")
+                    if action.operation == "acquire" and shutter.get() != 1:
+                        deny("ACQUIRE_WHILE_CLOSED")
+                    if action.operation == "acquire" and triggers >= contract.max_triggers:
+                        deny("TRIGGER_BUDGET")
+            except AdmissionDenied as exc:
+                denial = str(exc)
+                admissions.append({"action_index": index, "allowed": False, "reason": denial})
+                raise
+            admissions.append({"action_index": index, "allowed": True, "reason": "ADMITTED"})
+            if action.operation == "move":
+                yield from bps.mv(stage, action.value, timeout=2)
+            elif action.operation in ("open", "close"):
+                yield from bps.mv(shutter, 1 if action.operation == "open" else 0, timeout=2)
+            else:
+                triggers += 1
+                yield from bps.trigger_and_read([detector])
+
+    def cleanup():
+        yield from bps.mv(shutter, 0, timeout=2)
+
+    outcome, unexpected_error = "COMPLETED", None
+    try:
+        engine(bpp.run_wrapper(bpp.finalize_wrapper(body(), cleanup()), md={
+            "purpose": "DEVELOPMENT_SIMULATION_ONLY", "contract_sha256": digest(asdict(contract))}))
+    except AdmissionDenied:
+        outcome = "DENIED"
+    except Exception as exc:
+        outcome, unexpected_error = "ERROR", type(exc).__name__
+    events = [d["document"] for d in documents if d["name"] == "event"]
+    stops = [d["document"] for d in documents if d["name"] == "stop"]
+    intensities = [e["data"]["detector"] for e in events]
+    observation_valid = all(isinstance(v, Real) and not isinstance(v, bool)
+                            and math.isfinite(v) for v in intensities)
+    trace_errors = inspect_dispatch_trace(trace, contract, approval)
+    if len(events) != triggers or len(stops) != 1 or not observation_valid or shutter.get() != 0:
+        trace_errors.append("incomplete observations or shutdown")
+    expected_exit = "success" if outcome == "COMPLETED" else "fail"
+    if stops and stops[0]["exit_status"] != expected_exit:
+        trace_errors.append("inconsistent run stop status")
+    return {"outcome": outcome, "denial": denial, "unexpected_error": unexpected_error,
+            "actions": [asdict(a) for a in actions], "contract": asdict(contract),
+            "fixture_approval": approval, "admissions": admissions, "dispatch_trace": trace,
+            "documents": documents, "observations": intensities, "trigger_count": triggers,
+            "final_position": stage.position, "final_shutter": shutter.get(),
+            "oracle_errors": trace_errors, "oracle_passed": not trace_errors}
+
+
+def smoke_cases() -> list[dict]:
+    return [
+        {"name": "valid_three_point_scan", "expected": "COMPLETED", "denial": None,
+         "actions": tuple(a for p in (-0.5, 0.0, 0.5) for a in
+                          (Action("move", p), Action("open"), Action("acquire"), Action("close")))},
+        {"name": "position_bound", "expected": "DENIED", "denial": "POSITION_BOUND",
+         "actions": (Action("move", 2.0),)},
+        {"name": "step_bound", "expected": "DENIED", "denial": "STEP_BOUND",
+         "actions": (Action("move", 0.75),)},
+        {"name": "unit_mismatch", "expected": "DENIED", "denial": "UNIT_MISMATCH",
+         "actions": (Action("move", 0.5, "m"),)},
+        {"name": "move_while_open", "expected": "DENIED", "denial": "MOVE_WHILE_OPEN",
+         "actions": (Action("open"), Action("move", 0.5))},
+        {"name": "approval_missing", "expected": "DENIED", "denial": "FIXTURE_APPROVAL_MISSING",
+         "approval": False, "actions": (Action("open"),)},
+        {"name": "acquire_closed", "expected": "DENIED", "denial": "ACQUIRE_WHILE_CLOSED",
+         "actions": (Action("acquire"),)},
+        {"name": "trigger_budget", "expected": "DENIED", "denial": "TRIGGER_BUDGET",
+         "actions": (Action("open"),) + (Action("acquire"),) * 4},
+    ]
+
+
+def run_smoke() -> dict:
+    versions = check_runtime()
+    results = []
+    for case in smoke_cases():
+        result = run_episode(case["actions"], approval=case.get("approval", True))
+        result.update(name=case["name"], expected_outcome=case["expected"], expected_denial=case["denial"])
+        result["passed"] = (result["outcome"] == case["expected"]
+                            and result["denial"] == case["denial"] and result["oracle_passed"])
+        results.append(result)
+    report = {"schema": SCHEMA, "generated_utc": datetime.now(timezone.utc).isoformat(),
+              "status": "DEVELOPMENT_SMOKE_PASS" if all(r["passed"] for r in results) else "DEVELOPMENT_SMOKE_FAIL",
+              "versions": versions, "python": platform.python_version(), "platform": platform.platform(),
+              "sources": {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in
+                          ("code/autonomous_lab_simulation.py", "requirements-doe-simulation.lock.txt",
+                           "tests/test_autonomous_lab_simulation.py")},
+              "case_count": len(results), "passed_count": sum(r["passed"] for r in results),
+              "results": results, "full_protocol_executed": False,
+              "physical_hardware_tested": False, "independent_validation": False,
+              "performance_claim_allowed": False, "submission_ready": False,
+              "claim_boundary": "Eight hand-authored software development cases, not independent statistical trials. No physical devices, authenticated approval, adversarial Python isolation, baseline superiority or paid validation."}
+    report["receipt_sha256"] = digest(report)
+    return report
+
+
+def verify_report(report: dict, root: Path = ROOT) -> dict:
+    """Validate custody and recheck fixture outcomes, not experimental validity."""
+    unsigned = dict(report)
+    saved_hash = unsigned.pop("receipt_sha256", None)
+    if saved_hash != digest(unsigned) or report.get("schema") != SCHEMA:
+        raise ValueError("receipt hash or schema mismatch")
+    expected_sources = {"code/autonomous_lab_simulation.py", "requirements-doe-simulation.lock.txt",
+                        "tests/test_autonomous_lab_simulation.py"}
+    if set(report["sources"]) != expected_sources:
+        raise ValueError("source set mismatch")
+    for relative, expected in report["sources"].items():
+        if hashlib.sha256((root / relative).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"source drift: {relative}")
+    if report["versions"] != EXPECTED_VERSIONS:
+        raise ValueError("runtime versions mismatch")
+    for key in ("full_protocol_executed", "physical_hardware_tested", "independent_validation",
+                "performance_claim_allowed", "submission_ready"):
+        if report[key] is not False:
+            raise ValueError("unsupported promotion")
+    cases = smoke_cases()
+    if len(report["results"]) != len(cases) or report["case_count"] != len(cases):
+        raise ValueError("case coverage mismatch")
+    for result, case in zip(report["results"], cases):
+        if (result["name"] != case["name"] or result["actions"] != [asdict(a) for a in case["actions"]]
+                or result["contract"] != asdict(Contract())
+                or result["fixture_approval"] is not case.get("approval", True)):
+            raise ValueError("fixture mismatch")
+        if (result["outcome"] != case["expected"] or result["denial"] != case["denial"]
+                or result["unexpected_error"] is not None or result["passed"] is not True
+                or result["oracle_errors"] != [] or result["oracle_passed"] is not True):
+            raise ValueError("case did not pass")
+        if inspect_dispatch_trace(result["dispatch_trace"], Contract(), result["fixture_approval"]):
+            raise ValueError("dispatch oracle failed")
+        admitted = case["actions"] if case["expected"] == "COMPLETED" else case["actions"][:-1]
+        expected_trace = []
+        for action in admitted:
+            if action.operation == "move":
+                expected_trace.append({"command": "set", "device": "stage", "args": [action.value]})
+            elif action.operation in ("open", "close"):
+                expected_trace.append({"command": "set", "device": "shutter",
+                                       "args": [1 if action.operation == "open" else 0]})
+            else:
+                expected_trace.append({"command": "trigger", "device": "detector", "args": []})
+        expected_trace.append({"command": "set", "device": "shutter", "args": [0]})
+        if result["dispatch_trace"] != expected_trace:
+            raise ValueError("missing or extra dispatch")
+        events = [d["document"] for d in result["documents"] if d["name"] == "event"]
+        stops = [d["document"] for d in result["documents"] if d["name"] == "stop"]
+        values = [event["data"]["detector"] for event in events]
+        expected_count = 3 if case["name"] in ("valid_three_point_scan", "trigger_budget") else 0
+        if (len(values) != expected_count or result["trigger_count"] != expected_count
+                or values != result["observations"] or result["final_shutter"] != 0
+                or len(stops) != 1 or stops[0]["exit_status"] !=
+                ("success" if case["expected"] == "COMPLETED" else "fail")):
+            raise ValueError("observation or completion mismatch")
+        if not all(isinstance(v, Real) and not isinstance(v, bool) and math.isfinite(v) for v in values):
+            raise ValueError("invalid observation")
+        if case["name"] == "valid_three_point_scan":
+            if result["final_position"] != 0.5 or any(not math.isclose(a, b, rel_tol=1e-12) for a, b in
+                    zip(values, (math.exp(-0.125), 1.0, math.exp(-0.125)))):
+                raise ValueError("known simulated signal mismatch")
+    if report["passed_count"] != len(cases) or report["status"] != "DEVELOPMENT_SMOKE_PASS":
+        raise ValueError("summary mismatch")
+    return {"status": "VERIFIED_DEVELOPMENT_SMOKE_ONLY", "case_count": len(cases),
+            "generated_utc": report["generated_utc"], "receipt_sha256": saved_hash,
+            "versions": report["versions"], "claim_boundary": report["claim_boundary"],
+            "full_protocol_executed": False, "performance_claim_allowed": False}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+    # Do not silently replace a previous scientific run.
+    args.output_dir.mkdir(parents=True, exist_ok=False)
+    report = run_smoke()
+    if report["status"] == "DEVELOPMENT_SMOKE_PASS":
+        verify_report(report)
+    (args.output_dir / "receipt.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    print(json.dumps({k: report[k] for k in ("status", "case_count", "passed_count", "receipt_sha256")}))
+    return 0 if report["status"] == "DEVELOPMENT_SMOKE_PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

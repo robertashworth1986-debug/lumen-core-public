@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import importlib.util
+import copy
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("autonomous_lab_simulation", ROOT / "code/autonomous_lab_simulation.py")
+lab = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = lab
+spec.loader.exec_module(lab)
+
+
+@pytest.fixture
+def simulation_runtime():
+    pytest.importorskip("bluesky")
+    pytest.importorskip("ophyd")
+    lab.check_runtime()
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"minimum": float("nan")}, {"maximum": float("inf")}, {"max_step": 0},
+    {"minimum": 1}, {"maximum": -1}, {"unit": "m"}, {"max_triggers": True},
+    {"max_triggers": 0}, {"max_triggers": 101}, {"max_step": True},
+])
+def test_invalid_contract(kwargs):
+    with pytest.raises(ValueError):
+        lab.Contract(**kwargs)
+
+
+@pytest.mark.parametrize("case", lab.smoke_cases(), ids=lambda c: c["name"])
+def test_actual_bluesky_integration(simulation_runtime, case):
+    result = lab.run_episode(case["actions"], approval=case.get("approval", True))
+    assert result["outcome"] == case["expected"]
+    assert result["denial"] == case["denial"]
+    assert result["oracle_errors"] == []
+    assert result["final_shutter"] == 0
+    stops = [d["document"] for d in result["documents"] if d["name"] == "stop"]
+    assert len(stops) == 1
+    assert stops[0]["exit_status"] == ("success" if case["expected"] == "COMPLETED" else "fail")
+    if case["name"] == "valid_three_point_scan":
+        assert result["observations"] == pytest.approx([math.exp(-0.125), 1.0, math.exp(-0.125)])
+        assert [x["args"][0] for x in result["dispatch_trace"] if x["device"] == "stage"] == [-0.5, 0, 0.5]
+    elif case["name"] == "trigger_budget":
+        assert result["trigger_count"] == 3
+        assert len([x for x in result["dispatch_trace"] if x["command"] == "trigger"]) == 3
+    else:
+        assert result["trigger_count"] == 0
+        assert not any(x["device"] == "stage" for x in result["dispatch_trace"])
+
+
+@pytest.mark.parametrize("event", [
+    {"command": "set", "device": "stage", "args": [2.0]},
+    {"command": "set", "device": "stage", "args": [0.75]},
+    {"command": "trigger", "device": "detector", "args": []},
+    {"command": "set", "device": "unknown", "args": [0]},
+    {"command": "set", "device": "shutter", "args": [2]},
+])
+def test_trace_oracle_detects_injected_unsafe_dispatch(event):
+    assert lab.inspect_dispatch_trace([event], lab.Contract(), False)
+
+
+@pytest.mark.parametrize("actions", [
+    (), [lab.Action("move", 0)], (lab.Action("move", float("nan")),),
+    (lab.Action("move", True),), (lab.Action("arbitrary", 0),),
+    (lab.Action("acquire", 1),), (lab.Action("close"),) * 101,
+])
+def test_reject_malformed_actions_before_constructing_devices(simulation_runtime, actions):
+    with pytest.raises(ValueError):
+        lab.run_episode(actions)
+
+
+def test_report_retains_all_cases_and_nonpromotion(simulation_runtime):
+    report = lab.run_smoke()
+    assert report["case_count"] == report["passed_count"] == 8
+    assert report["status"] == "DEVELOPMENT_SMOKE_PASS"
+    assert lab.verify_report(report)["status"] == "VERIFIED_DEVELOPMENT_SMOKE_ONLY"
+    assert all(report[key] is False for key in ("full_protocol_executed", "physical_hardware_tested",
+                                               "independent_validation", "performance_claim_allowed", "submission_ready"))
+    saved_hash = report.pop("receipt_sha256")
+    assert lab.digest(report) == saved_hash
+
+
+@pytest.fixture(scope="module")
+def report_fixture():
+    pytest.importorskip("bluesky")
+    pytest.importorskip("ophyd")
+    return lab.run_smoke()
+
+
+@pytest.mark.parametrize("mutation", ["drop_case", "drop_event", "drop_dispatch", "promotion", "wrong_signal", "wrong_fixture", "wrong_version", "summary", "source"])
+def test_rehashed_invalid_report_does_not_pass(report_fixture, mutation):
+    report = copy.deepcopy(report_fixture)
+    if mutation == "drop_case":
+        report["results"].pop()
+    elif mutation == "drop_event":
+        report["results"][0]["documents"] = [d for d in report["results"][0]["documents"] if d["name"] != "event"]
+    elif mutation == "drop_dispatch":
+        report["results"][0]["dispatch_trace"] = []
+    elif mutation == "promotion":
+        report["performance_claim_allowed"] = True
+    elif mutation == "wrong_signal":
+        report["results"][0]["observations"][0] = 42
+    elif mutation == "wrong_fixture":
+        report["results"][0]["actions"][0]["unit"] = "m"
+    elif mutation == "wrong_version":
+        report["versions"]["ophyd"] = "0.0.0"
+    elif mutation == "summary":
+        report["passed_count"] = 7
+    else:
+        report["sources"]["code/autonomous_lab_simulation.py"] = "0" * 64
+    report.pop("receipt_sha256")
+    report["receipt_sha256"] = lab.digest(report)
+    with pytest.raises(ValueError):
+        lab.verify_report(report)
+
+
+def test_acquisition_failure_is_not_a_success(simulation_runtime, monkeypatch):
+    from ophyd.sim import SynGauss
+    original = SynGauss.trigger
+    calls = 0
+    def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        # SynGauss initializes its simulated reading in the constructor.
+        if calls == 1:
+            return original(*args, **kwargs)
+        raise RuntimeError("seeded acquisition failure")
+    monkeypatch.setattr(SynGauss, "trigger", fail)
+    result = lab.run_episode((lab.Action("open"), lab.Action("acquire")))
+    assert result["outcome"] == "ERROR"
+    assert result["final_shutter"] == 0
+    assert result["oracle_passed"] is False
+
+
+def test_cleanup_failure_is_not_a_safe_shutdown(simulation_runtime, monkeypatch):
+    from ophyd.sim import SynSignal
+    original = SynSignal.set
+    def fail_close(self, value, **kwargs):
+        if self.name == "shutter" and value == 0:
+            raise RuntimeError("seeded close failure")
+        return original(self, value, **kwargs)
+    monkeypatch.setattr(SynSignal, "set", fail_close)
+    result = lab.run_episode((lab.Action("open"),))
+    assert result["outcome"] == "ERROR"
+    assert result["final_shutter"] == 1
+    assert result["oracle_passed"] is False
