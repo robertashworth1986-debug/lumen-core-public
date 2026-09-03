@@ -5896,16 +5896,9 @@ class RobustLiveExecutor:
                     # Retry succeeded — fall through to the success path below
                     pass
                 else:
-                    is_phantom = is_insufficient
-                    self.audit_chain.append("heat_recycle_order_failed", {"symbol": base, "qty": float(close_qty), "response": resp_str, "phantom_reconciled": is_phantom, "release_result": _release_result})
-                    if is_phantom:
-                        # Position doesn't exist on exchange — reconcile it out so heat corrects
-                        self.portfolio.close_position(str(pos.symbol), float(last_px), now.isoformat())
-                        _pos_key_pr = str(pos.order_id) if str(pos.order_id) else f"{pos.symbol}|{pos.entry_time_utc}"
-                        self._position_peaks.pop(_pos_key_pr, None)
-                        self._position_prev_price.pop(_pos_key_pr, None)
-                        self._phantom_skip_symbols[base] = now.isoformat()  # Suppress re-injection for 5 min
-                        self.audit_chain.append("phantom_position_reconciled", {"symbol": base, "qty": float(close_qty), "notional_usd": round(float(close_qty) * float(last_px), 4)})
+                    self.audit_chain.append("heat_recycle_order_failed", {"symbol": base, "qty": float(close_qty), "response": resp_str, "phantom_reconciled": False, "release_result": _release_result})
+                    if is_insufficient:
+                        self._mark_inventory_reconciliation_required(base, now, "heat_recycle_insufficient_funds", 1)
                     return False
             txid = str(order.get("txid", ""))
             pnl = worst["pnl_pct"]
@@ -6946,6 +6939,20 @@ class RobustLiveExecutor:
         result["reason"] = "invalid_candidate"
         return _finalize(result)
 
+    def _mark_inventory_reconciliation_required(self, symbol: str, now: datetime, source: str, count: int) -> dict:
+        # Balances/rejections cannot establish an exit price, fee or even a sale.
+        # Keep OPEN positions and risk exposure until provider fills are reconciled.
+        details = {"reconciled_count": 0, "unresolved_position_count": int(count),
+                   "position_state_preserved": True, "realized_pnl_updated": False,
+                   "source": source}
+        kill_trip = self._trip_runtime_kill_switch(
+            now, reason="inventory_reconciliation_required", symbol=symbol, details=details)
+        event = {"status": "pending_reconciliation", "reason": "inventory_reconciliation_required",
+                 "symbol": symbol, **details, "auto_kill_switch": dict(kill_trip)}
+        self.audit_chain.append("inventory_reconciliation_required", event)
+        _write_live_heartbeat(event)
+        return event
+
     def _reconcile_zero_inventory_positions(self, symbol: str, last: float, now: datetime) -> int:
         available_qty = max(float(self.router.get_asset_balance(symbol, force_refresh=False) or 0.0), 0.0)
         if available_qty > 0.0:
@@ -6959,10 +6966,8 @@ class RobustLiveExecutor:
         if not symbol_positions:
             return 0
 
-        # Grace period: skip reconciliation for positions opened within the last 90 seconds.
-        # This prevents a race condition where a freshly placed order hasn't settled on the
-        # exchange yet (or the balance cache hasn't refreshed) and the zero-inventory check
-        # would incorrectly close/auto-kill a perfectly valid new position.
+        # Retain the grace period for delayed balance visibility; after it expires,
+        # flag uncertainty without inventing a fill or changing position accounting.
         grace_sec = 90.0
         fresh_positions = []
         for p in symbol_positions:
@@ -6985,50 +6990,8 @@ class RobustLiveExecutor:
         if not symbol_positions:
             return 0
 
-        reconciled = 0
-        for pos in symbol_positions:
-            self.portfolio.close_position(pos.symbol, float(last), now.isoformat())
-            reconciled += 1
-
-        self.audit_chain.append(
-            "positions_reconciled_zero_inventory",
-            {
-                "symbol": symbol,
-                "reconciled_count": int(reconciled),
-                "available_asset_qty": 0.0,
-            },
-        )
-
-        kill_trip = self._trip_runtime_kill_switch(
-            now,
-            reason="inventory_discrepancy_zero_exchange_inventory",
-            symbol=symbol,
-            details={
-                "reconciled_count": int(reconciled),
-                "available_asset_qty": 0.0,
-            },
-        )
-        self.audit_chain.append(
-            "inventory_discrepancy_detected",
-            {
-                "symbol": symbol,
-                "reconciled_count": int(reconciled),
-                "available_asset_qty": 0.0,
-                "auto_kill_switch": dict(kill_trip),
-            },
-        )
-
-        _write_live_heartbeat(
-            {
-                "status": "critical",
-                "reason": "inventory_discrepancy_detected",
-                "symbol": symbol,
-                "reconciled_count": int(reconciled),
-                "available_asset_qty": 0.0,
-                "auto_kill_switch": dict(kill_trip),
-            }
-        )
-        return int(reconciled)
+        self._mark_inventory_reconciliation_required(symbol, now, "zero_inventory_scan", len(symbol_positions))
+        return 0
 
     def _no_affordable_recycle_cooldown_active(self, now: datetime) -> bool:
         if float(self.no_affordable_recycle_cooldown_sec) <= 0.0:
@@ -7128,21 +7091,12 @@ class RobustLiveExecutor:
             )
             if close_qty <= 0.0:
                 if available_close_qty <= 0.0 and not close_balance_error:
-                    # Reconcile stale in-memory position when exchange inventory is already flat.
-                    self.portfolio.close_position(str(pos.symbol), float(best["last"]), now.isoformat())
-                    self.audit_chain.append(
-                        "position_reconciled_no_inventory",
-                        {
-                            "symbol": str(best["base_symbol"]),
-                            "requested_qty": round(float(requested_close_qty), 10),
-                            "available_qty": 0.0,
-                            "reason": "no_exchange_inventory",
-                        },
-                    )
+                    self._mark_inventory_reconciliation_required(
+                        str(best["base_symbol"]), now, "capital_recycle_zero_inventory", 1)
                     result.update(
                         {
                             "executed": False,
-                            "reason": "position_reconciled_no_inventory",
+                            "reason": "inventory_reconciliation_required",
                             "symbol": str(best["base_symbol"]),
                             "requested_qty": round(float(requested_close_qty), 10),
                             "available_qty": 0.0,
@@ -7624,60 +7578,8 @@ class RobustLiveExecutor:
                 )
                 if close_qty <= 0.0:
                     if available_close_qty <= 0.0 and not close_balance_error:
-                        # Inventory already flat on exchange; reconcile stale local OPEN position.
-                        _recon_pos_key = str(pos.order_id) if str(pos.order_id) else f"{pos.symbol}|{pos.entry_time_utc}"
-                        self._position_peaks.pop(_recon_pos_key, None)
-                        self._position_prev_price.pop(_recon_pos_key, None)
-                        self.portfolio.close_position(pos.symbol, float(last), now.isoformat())
-                        self.audit_chain.append(
-                            "position_reconciled_no_inventory",
-                            {
-                                "symbol": symbol,
-                                "requested_qty": round(float(requested_close_qty), 10),
-                                "available_qty": 0.0,
-                                "reason": "no_exchange_inventory",
-                            },
-                        )
-                        _write_live_heartbeat(
-                            {
-                                "status": "degraded",
-                                "reason": "position_reconciled_no_inventory",
-                                "symbol": symbol,
-                                "requested_qty": round(float(requested_close_qty), 10),
-                                "available_qty": 0.0,
-                            }
-                        )
-                        kill_trip = self._trip_runtime_kill_switch(
-                            now,
-                            reason="inventory_discrepancy_close_path_no_inventory",
-                            symbol=symbol,
-                            details={
-                                "requested_qty": round(float(requested_close_qty), 10),
-                                "available_qty": 0.0,
-                            },
-                        )
-                        self.audit_chain.append(
-                            "inventory_discrepancy_detected",
-                            {
-                                "symbol": symbol,
-                                "requested_qty": round(float(requested_close_qty), 10),
-                                "available_qty": 0.0,
-                                "path": "close_cycle",
-                                "auto_kill_switch": dict(kill_trip),
-                            },
-                        )
-                        _write_live_heartbeat(
-                            {
-                                "status": "critical",
-                                "reason": "inventory_discrepancy_detected",
-                                "symbol": symbol,
-                                "requested_qty": round(float(requested_close_qty), 10),
-                                "available_qty": 0.0,
-                                "auto_kill_switch": dict(kill_trip),
-                            }
-                        )
-                        print("  reconciled stale position: no exchange inventory")
-                        return True
+                        self._mark_inventory_reconciliation_required(symbol, now, "close_cycle_zero_inventory", 1)
+                        return False
 
                     _write_live_heartbeat(
                         {
@@ -7729,17 +7631,11 @@ class RobustLiveExecutor:
                         "available_qty": float(available_close_qty),
                         "balance_error": close_balance_error,
                         "error": _err_str,
-                        "phantom_reconciled": _is_phantom,
+                        "phantom_reconciled": False,
                     }
                 )
                 if _is_phantom:
-                    # Position not on exchange — reconcile it out so heat resets correctly
-                    _pos_key_ph = str(pos.order_id) if str(pos.order_id) else f"{pos.symbol}|{pos.entry_time_utc}"
-                    self._position_peaks.pop(_pos_key_ph, None)
-                    self._position_prev_price.pop(_pos_key_ph, None)
-                    self.portfolio.close_position(pos.symbol, float(last), now.isoformat())
-                    self._phantom_skip_symbols[symbol] = now.isoformat()  # Suppress re-injection for 5 min
-                    self.audit_chain.append("phantom_position_reconciled", {"symbol": symbol, "qty": float(close_qty), "notional_usd": round(float(close_qty) * float(last), 4)})
+                    self._mark_inventory_reconciliation_required(symbol, now, "close_cycle_insufficient_funds", 1)
                 continue
 
             txid = result.get("txid", ["unknown"])
