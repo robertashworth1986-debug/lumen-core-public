@@ -112,6 +112,15 @@ Only this composed mode can set `order_journal_link_verified=true` and `all_wind
 
 ## Required Next Integration
 
+Approval-controller prerequisite review (September 3): the existing shared
+`code/governance/external_action_gate.py` receipt store now requires literal boolean
+HumanUnlock confirmation, rejects consumption before approval or at/after expiry,
+and rejects timezone-naive consumption clocks. The default clock is sampled after
+the database write lock so a wait cannot silently preserve an expired approval.
+These checks are not authentication: the caller must authenticate the human and
+protect the database and injected clock. This generic store has not been bound to
+the capture callback, and its action allowlist was not expanded to enable capture.
+
 The existing operational review kit now requires the journal, capture and ledger sources,
 their four focused test modules, and this contract in its hash-bound snapshot. Its
 `provider_reconciliation_review` section records the copied source hashes and explicitly
