@@ -319,6 +319,99 @@ def test_changed_order_and_incomplete_fill_response_fail_closed(tmp_path, monkey
     assert not (tmp_path / "query_trades.json").exists()
 
 
+@pytest.mark.parametrize("before,after", [(1, True), (0, False), (1, 1.0), (0.0, -0.0)])
+def test_capture_detects_type_or_numeric_representation_change(tmp_path, monkeypatch, before, after):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    session.values[2]["fixture-order"]["provider_metadata"] = {"sequence": before}
+    original = session._response
+    def response(url, **kwargs):
+        if session.order_calls:
+            session.values[2]["fixture-order"]["provider_metadata"]["sequence"] = after
+        return original(url, kwargs)
+    session.post = response
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["order_changed_during_capture"]
+    assert not result["consistent"]
+    assert not (tmp_path / "query_trades.json").exists()
+    assert not module.verify_captured_bundle(tmp_path)["capture_custody_verified"]
+
+
+@pytest.mark.parametrize("damage", ["initial_order", "fill_union", "review_boolean", "review_count",
+    "empty_fill_flag", "http_status", "byte_count", "response_count"])
+def test_custody_rejects_python_equal_json_substitutions(tmp_path, monkeypatch, damage):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    session.values[2]["fixture-order"]["provider_metadata"] = {"sequence": 1}
+    session.values[3]["fixture-fill-1"]["provider_metadata"] = {"sequence": 1}
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    path = tmp_path / "capture_manifest.json"
+    manifest = json.loads(path.read_bytes())
+    if damage == "initial_order":
+        first = tmp_path / "query_orders_initial.json"
+        value = json.loads(first.read_bytes())
+        value["result"]["fixture-order"]["provider_metadata"]["sequence"] = True
+        raw = json.dumps(value).encode()
+        first.write_bytes(raw)
+        manifest["responses"][0].update(response_sha256=hashlib.sha256(raw).hexdigest(), byte_count=len(raw))
+    elif damage == "fill_union":
+        aggregate = tmp_path / "query_trades.json"
+        value = json.loads(aggregate.read_bytes())
+        value["result"]["fixture-fill-1"]["provider_metadata"]["sequence"] = True
+        raw = json.dumps(value).encode()
+        aggregate.write_bytes(raw)
+        manifest["derived_files"]["query_trades.json"]["sha256"] = hashlib.sha256(raw).hexdigest()
+        manifest["offline_review"] = module.reconcile_bundle(tmp_path)
+        assert manifest["offline_review"]["consistent"]
+    elif damage == "review_boolean":
+        manifest["offline_review"]["execution_authorized"] = 0
+    elif damage == "review_count":
+        manifest["offline_review"]["fill_count"] = 2.0
+    elif damage == "empty_fill_flag":
+        manifest["derived_files"]["query_trades.json"]["empty_fill_set_from_order"] = 0
+    elif damage == "http_status":
+        manifest["responses"][0]["http_status"] = 200.0
+    elif damage == "byte_count":
+        manifest["responses"][0]["byte_count"] = float(manifest["responses"][0]["byte_count"])
+    else:
+        manifest["summary"]["captured_response_count"] = 4.0
+    path.write_text(json.dumps(manifest))
+    result = module.verify_captured_bundle(tmp_path)
+    assert result["capture_custody_verified"] is False
+    assert result["consistent"] is False and result["execution_authorized"] is False
+
+
+def test_capture_rejects_noninteger_transport_byte_count(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    original = client.query_order
+    def malformed(order_id):
+        raw, receipt = original(order_id)
+        receipt["byte_count"] = float(receipt["byte_count"])
+        return raw, receipt
+    client.query_order = malformed
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["transport_receipt_invalid"]
+    assert result["captured_response_count"] == 0
+    assert not (tmp_path / "query_orders_initial.json").exists()
+
+
+def test_custody_allows_json_whitespace_and_key_order_changes(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    path = tmp_path / "capture_manifest.json"
+    manifest = json.loads(path.read_bytes())
+    first = tmp_path / "query_orders_initial.json"
+    value = json.loads(first.read_bytes())
+    value["result"]["fixture-order"] = dict(reversed(list(value["result"]["fixture-order"].items())))
+    raw = json.dumps(value, indent=2).encode()
+    first.write_bytes(raw)
+    manifest["responses"][0].update(response_sha256=hashlib.sha256(raw).hexdigest(), byte_count=len(raw))
+    path.write_text(json.dumps(manifest, indent=4))
+    assert module.verify_captured_bundle(tmp_path)["capture_custody_verified"]
+
+
 def test_capture_never_overwrites_or_reuses_a_previous_attempt(tmp_path, monkeypatch):
     prepared(tmp_path)
     client, session, _ = transport(monkeypatch)

@@ -223,6 +223,7 @@ def capture_order_bundle(bundle_dir, transport):
         raw, receipt = call()
         if (not isinstance(raw, bytes) or len(raw) > MAX_RESPONSE
                 or receipt.get("response_sha256") != _hash(raw)
+                or type(receipt.get("byte_count")) is not int
                 or receipt.get("byte_count") != len(raw)):
             raise CaptureError("transport_receipt_invalid")
         save(name, raw)
@@ -282,7 +283,8 @@ def capture_order_bundle(bundle_dir, transport):
             all_fills.update(trades)
         capture("asset_pairs.json", lambda: transport.asset_pairs(request.get("pair")))
         final = capture("query_orders.json", lambda: transport.query_order(order_id))
-        if final != first:
+        # Canonical JSON preserves value types (unlike Python's True == 1).
+        if _json(final) != _json(first):
             raise CaptureError("order_changed_during_capture")
         if (_bundle_file(root / "journal.sqlite", 64_000_000) != journal_raw
                 or _bundle_file(root / "client_order_id.txt", 100) != client_raw):
@@ -343,7 +345,9 @@ def verify_captured_bundle(bundle_dir):
                     or name in parsed):
                 return failed
             captured = _bundle_file(root / name, MAX_RESPONSE)
-            if (receipt["response_sha256"] != _hash(captured) or receipt["byte_count"] != len(captured)
+            if (receipt["response_sha256"] != _hash(captured)
+                    or type(receipt["byte_count"]) is not int or receipt["byte_count"] != len(captured)
+                    or type(receipt["http_status"]) is not int
                     or receipt["origin"] != ORIGIN or receipt["http_status"] != 200
                     or receipt["tls_verification_requested"] is not True
                     or receipt["purpose"] != "single_order_readonly_evidence"
@@ -360,7 +364,8 @@ def verify_captured_bundle(bundle_dir):
             parsed[name], metadata[name] = value["result"], receipt
             captured_hashes[name] = _hash(captured)
             fingerprints.add(receipt["credential_sha256"])
-        if len(fingerprints) != 1 or parsed["query_orders_initial.json"] != parsed["query_orders.json"]:
+        if (len(fingerprints) != 1
+                or _json(parsed["query_orders_initial.json"]) != _json(parsed["query_orders.json"])):
             return failed
         final = parsed["query_orders.json"]
         if len(final) != 1:
@@ -389,18 +394,19 @@ def verify_captured_bundle(bundle_dir):
         if [r["file"] for r in responses] != ["query_orders_initial.json", *batch_names, "asset_pairs.json", "query_orders.json"]:
             return failed
         aggregate = _bundle_file(root / "query_trades.json", MAX_RESPONSE)
-        if (manifest["derived_files"] != {"query_trades.json": {
+        if (_json(manifest["derived_files"]) != _json({"query_trades.json": {
                 "sha256": _hash(aggregate), "derivation": "exact_disjoint_union_of_captured_trade_batches",
-                "empty_fill_set_from_order": not fills}}
-                or parse_private_response(aggregate) != {"error": [], "result": union}):
+                "empty_fill_set_from_order": not fills}})
+                or _json(parse_private_response(aggregate)) != _json({"error": [], "result": union})):
             return failed
         review = reconcile_bundle(root)
-        if review != manifest["offline_review"]:
+        if _json(review) != _json(manifest["offline_review"]):
             return failed
         expected_status = "CAPTURED_CONSISTENT" if review["consistent"] else "CAPTURED_INCONSISTENT"
         if (manifest["status"] != expected_status
                 or manifest["summary"]["status"] != expected_status
                 or manifest["summary"]["consistent"] is not review["consistent"]
+                or type(manifest["summary"]["captured_response_count"]) is not int
                 or manifest["summary"]["captured_response_count"] != len(responses)
                 or manifest["summary"]["reasons"] != review["reasons"]
                 or any(manifest["summary"].get(flag) is not False for flag in (

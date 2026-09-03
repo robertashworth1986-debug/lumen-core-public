@@ -110,6 +110,23 @@ After joining, the tool rechecks every bound file hash and rejects new journal s
 
 Only this composed mode can set `order_journal_link_verified=true` and `all_window_order_references_covered=true`. They mean internal record linkage, not account authentication, economic completeness or clearing permission. `authenticated_account_scope_verified`, `provider_authenticity_verified`, `accounting_complete`, `fee_quote_valuation_verified`, `late_corrections_verified`, `realized_pnl_calculated`, `journal_clear_authorized` and `execution_authorized` stay false. Original orders, fills and ledger records from different unauthenticated sources could still be made mutually consistent; approved account-bound capture and independent review remain required.
 
+## Type-Preserving Capture Custody
+
+Initial and final decoded order records, the captured fill-batch union versus its
+derived file, and the stored versus recomputed offline review are compared using
+canonical JSON, not Python's permissive boolean/numeric equality. Boolean/integer
+substitutions, integer/fractional representations and signed floating zero changes
+are rejected. Object key order and insignificant whitespace are not changes.
+Receipt HTTP status, byte counts and captured-response counts must be integers,
+not booleans or numerically equal floating-point values. Derived empty-fill flags
+remain literal booleans. No provider representation conversion is inferred.
+
+This closes an internal custody-check gap, including when an altered initial
+record's byte hash is recomputed in the manifest. It does not authenticate the
+source or prevent a party with control of all input files from fabricating a
+self-consistent bundle. The trusted private-export and independent-review gates
+remain unchanged. Regression tests use synthetic responses only.
+
 ## Required Next Integration
 
 Approval-controller prerequisite review (September 3): the existing shared
