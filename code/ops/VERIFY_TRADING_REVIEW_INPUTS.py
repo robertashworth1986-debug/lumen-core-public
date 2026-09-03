@@ -1,0 +1,149 @@
+"""Portable custody check; a PASS is not authentication or trading approval."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+
+ZERO_HASH = "0" * 64
+UNBOUND_ROOT_FILES = {"input_manifest.json", "reviewer_attestation.json", "review_return_verification.json"}
+REQUIRED_ROOT_FILES = {"README.md", "review_context.json", "VERIFY_INPUTS.py"}
+
+
+def unique_members(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member")
+        result[key] = value
+    return result
+
+
+def load_object(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_members)
+    if not isinstance(payload, dict):
+        raise ValueError("expected JSON object")
+    return payload
+
+
+def safe_path(root: Path, value: Any) -> Path:
+    # Apply Windows rules on every platform so a portable kit has one path meaning.
+    if (not isinstance(value, str) or not value or "\\" in value or ":" in value
+            or PureWindowsPath(value).drive or PureWindowsPath(value).root
+            or PureWindowsPath(value).is_reserved()
+            or any(part in {"", ".", ".."} or part.endswith((".", " ")) for part in value.split("/"))):
+        raise ValueError("unsafe package path")
+    path = root / value
+    if path.resolve() != root.resolve() / value:
+        raise ValueError("redirected package path")
+    return path
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_manifest(
+    kit_dir: Path, manifest: dict[str, Any], *, required_paths=(),
+) -> tuple[bool, str, list[str]]:
+    kit_dir = kit_dir.resolve()
+    terminal = ZERO_HASH
+    errors: list[str] = []
+    entries = manifest.get("entries")
+    if manifest.get("schema") != "trading_operational_review_manifest_v1":
+        errors.append("manifest_schema_invalid")
+    if not isinstance(entries, list) or not entries:
+        return False, terminal, errors + ["manifest_entries_empty_or_invalid"]
+    if type(manifest.get("entry_count")) is not int or manifest["entry_count"] != len(entries):
+        errors.append("manifest_entry_count_mismatch")
+    paths = set()
+    folded = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            errors.append("manifest_entry_invalid")
+            continue
+        value = entry.get("path")
+        try:
+            path = safe_path(kit_dir, value)
+        except (ValueError, OSError):
+            errors.append("unsafe_manifest_path")
+            continue
+        if value.casefold() in folded:
+            errors.append(f"duplicate_manifest_path:{value}")
+        folded.add(value.casefold())
+        paths.add(value)
+        if value in UNBOUND_ROOT_FILES:
+            errors.append(f"mutable_or_manifest_file_bound:{value}")
+        expected = entry.get("sha256")
+        if (not isinstance(expected, str) or len(expected) != 64
+                or any(c not in "0123456789abcdef" for c in expected)
+                or type(entry.get("bytes")) is not int or entry["bytes"] < 0):
+            errors.append(f"manifest_entry_metadata_invalid:{value}")
+        try:
+            if not path.is_file():
+                raise OSError("not a regular file")
+            digest = sha256_file(path)
+            size = path.stat().st_size
+        except OSError:
+            errors.append(f"missing_or_unreadable:{value}")
+            continue
+        if digest != expected or size != entry.get("bytes"):
+            errors.append(f"hash_or_size:{value}")
+        terminal = hashlib.sha256(f"{terminal}\n{value}\n{digest}\n{size}".encode("utf-8")).hexdigest()
+    for value in sorted(REQUIRED_ROOT_FILES | set(required_paths)):
+        if value not in paths:
+            errors.append(f"required_path_not_bound:{value}")
+
+    # Reject unlisted payloads and directory redirects without following them.
+    def walk_error(_error):
+        errors.append("package_inventory_unreadable")
+
+    for directory, subdirs, files in os.walk(kit_dir, followlinks=False, onerror=walk_error):
+        parent = Path(directory)
+        for name in list(subdirs):
+            try:
+                safe_path(kit_dir, (parent / name).relative_to(kit_dir).as_posix())
+            except (ValueError, OSError):
+                errors.append("unsafe_package_directory")
+                subdirs.remove(name)
+        for name in files:
+            value = (parent / name).relative_to(kit_dir).as_posix()
+            try:
+                safe_path(kit_dir, value)
+            except (ValueError, OSError):
+                errors.append("unsafe_package_file")
+                continue
+            if value not in paths and value not in UNBOUND_ROOT_FILES:
+                errors.append(f"unbound_package_file:{value}")
+    if terminal != manifest.get("terminal_chain_sha256"):
+        errors.append("manifest_terminal_mismatch")
+    return not errors, terminal, errors
+
+
+def main() -> int:
+    root = Path(__file__).resolve().parent
+    entry_count = 0
+    try:
+        manifest = load_object(safe_path(root, "input_manifest.json"))
+        entry_count = len(manifest["entries"]) if isinstance(manifest.get("entries"), list) else 0
+        passed, terminal, errors = verify_manifest(root, manifest)
+    except (ValueError, OSError):
+        passed, terminal, errors = False, ZERO_HASH, ["manifest_unreadable_or_invalid"]
+    print(json.dumps({
+        "status": "PASS" if passed else "FAIL", "entry_count": entry_count,
+        "terminal_chain_sha256": terminal,
+        "errors": errors, "execution_authorized": False,
+        "claim_boundary": "Local file custody only. Compare the terminal hash with the separately supplied trusted receipt. No independent review or production approval is implied.",
+    }, indent=2))
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -460,3 +460,152 @@ def test_prospective_context_and_attestation_use_copied_receipt(tmp_path, monkey
     result = builder.build_kit(kit_id="consistent_receipt")
     assert result["reviewed_prospective_receipt_sha256"] == expected_hash
     assert result["prospective_economic_gate"]["status"] == "BLOCKED_PROTOCOL_NOT_FROZEN"
+
+
+def test_standalone_rejects_empty_manifest(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    kit = tmp_path / "empty_kit"
+    kit.mkdir()
+    (kit / "VERIFY_INPUTS.py").write_text(builder.input_verifier_script(), encoding="utf-8")
+    write_json(kit / "input_manifest.json", {
+        "schema": "trading_operational_review_manifest_v1",
+        "entries": [], "entry_count": 0, "terminal_chain_sha256": "0" * 64,
+    })
+    completed = subprocess.run([sys.executable, str(kit / "VERIFY_INPUTS.py")], capture_output=True, text=True)
+    assert completed.returncode == 1, completed.stdout
+    assert json.loads(completed.stdout)["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("failure", [
+    "empty", "not_list", "bad_entry", "duplicate", "case_alias", "count_string",
+    "count_bool", "size_bool", "hash_invalid", "schema", "traversal", "absolute",
+    "drive_relative", "backslash", "dot_alias", "ads", "reserved", "missing",
+    "omitted_context", "extra_file", "nested_mutable_name",
+])
+def test_both_input_checkers_reject_malformed_or_incomplete_package(tmp_path, monkeypatch, failure):
+    import subprocess
+    import sys
+
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    kit = Path(builder.build_kit(kit_id="bad_manifest")["kit_dir"])
+    manifest = builder.load_object(kit / "input_manifest.json")
+    entry = manifest["entries"][0]
+    bad_paths = {
+        "traversal": "../private.json", "absolute": "/private.json",
+        "drive_relative": "C:private.json", "backslash": "snapshot\\code\\source.py",
+        "dot_alias": "./README.md", "ads": "README.md:private", "reserved": "CON",
+    }
+    if failure == "empty":
+        manifest.update(entries=[], entry_count=0, terminal_chain_sha256="0" * 64)
+    elif failure == "not_list":
+        manifest["entries"] = {"path": "README.md"}
+    elif failure == "bad_entry":
+        manifest["entries"][0] = None
+    elif failure in {"duplicate", "case_alias"}:
+        manifest["entries"].append({**entry, "path": entry["path"].upper() if failure == "case_alias" else entry["path"]})
+        manifest["entry_count"] += 1
+    elif failure == "count_string":
+        manifest["entry_count"] = str(manifest["entry_count"])
+    elif failure == "count_bool":
+        manifest["entry_count"] = True
+    elif failure == "size_bool":
+        entry["bytes"] = True
+    elif failure == "hash_invalid":
+        entry["sha256"] = "z" * 64
+    elif failure == "schema":
+        manifest["schema"] = "unrelated_schema"
+    elif failure in bad_paths:
+        entry["path"] = bad_paths[failure]
+    elif failure == "missing":
+        (kit / entry["path"]).unlink()
+    elif failure == "omitted_context":
+        manifest["entries"] = [e for e in manifest["entries"] if e["path"] != "review_context.json"]
+        manifest["entry_count"] -= 1
+    else:
+        extra = kit / ("snapshot/reviewer_attestation.json" if failure == "nested_mutable_name" else "extra.txt")
+        extra.write_text("Unlisted evidence\n", encoding="utf-8")
+    write_json(kit / "input_manifest.json", manifest)
+    direct = verifier.verify_manifest(kit, manifest)
+    assert direct[0] is False
+    completed = subprocess.run([sys.executable, str(kit / "VERIFY_INPUTS.py")], capture_output=True, text=True)
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    portable = json.loads(completed.stdout)
+    assert portable["errors"] == direct[2]
+    write_json(review_receipt, {"status": "PASS", "independent_review_pass": True})
+    returned = verifier.verify_return(kit, output_file=review_receipt)
+    assert returned["status"] == "FAIL"
+    assert returned["execution_authorized"] is False
+    assert builder.load_object(review_receipt)["independent_review_pass"] is False
+
+
+@pytest.mark.parametrize("target", ["input_manifest.json", "review_context.json", "reviewer_attestation.json"])
+def test_duplicate_json_members_cannot_retain_old_passing_return(tmp_path, monkeypatch, target):
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    kit = Path(builder.build_kit(kit_id="duplicate_json")["kit_dir"])
+    path = kit / target
+    original = path.read_text(encoding="utf-8")
+    path.write_text('{"duplicate": false, "duplicate": true,' + original[1:], encoding="utf-8")
+    write_json(review_receipt, {"status": "PASS", "independent_review_pass": True})
+    returned = verifier.verify_return(kit, output_file=review_receipt)
+    assert returned["status"] == "FAIL"
+    assert builder.load_object(review_receipt)["independent_review_pass"] is False
+
+
+def test_required_snapshot_cannot_be_omitted_even_in_self_consistent_manifest(tmp_path, monkeypatch):
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    kit = Path(builder.build_kit(kit_id="missing_receipt")["kit_dir"])
+    original = builder.load_object(kit / "input_manifest.json")
+    (kit / "snapshot" / "out" / "ops" / "slo.json").unlink()
+    manifest = {**original, **builder.manifest_for(kit)}
+    write_json(kit / "input_manifest.json", manifest)
+    assert verifier.verify_manifest(kit, manifest)[0] is True
+    returned = verifier.verify_return(kit, output_file=review_receipt)
+    assert returned["status"] == "FAIL"
+    assert "required_path_not_bound:snapshot/out/ops/slo.json" in returned["manifest_errors"]
+
+
+@pytest.mark.parametrize("target", ["source_file", "snapshot_directory"])
+def test_redirected_package_rejected_without_reading_target(tmp_path, monkeypatch, target):
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    kit = Path(builder.build_kit(kit_id="redirected")["kit_dir"])
+    external = tmp_path / "private"
+    external.mkdir()
+    (external / "source.py").write_text("SAFE = True\n", encoding="utf-8")
+    source = kit / "snapshot" / "code" / "source.py"
+    source.unlink()
+    link = source
+    destination = external / "source.py"
+    if target == "snapshot_directory":
+        link = source.parent
+        link.rmdir()
+        destination = external
+    try:
+        link.symlink_to(destination, target_is_directory=target == "snapshot_directory")
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable: {exc.winerror}")
+    original_hash = verifier.INPUT_CONTRACT.sha256_file
+
+    def guarded_hash(path):
+        assert not path.resolve().is_relative_to(external), "read escaped package"
+        return original_hash(path)
+
+    monkeypatch.setattr(verifier.INPUT_CONTRACT, "sha256_file", guarded_hash)
+    result = verifier.verify_return(kit, output_file=review_receipt)
+    assert result["status"] == "FAIL"
+    assert "unsafe_manifest_path" in result["manifest_errors"]
+
+
+@pytest.mark.parametrize("history_path", ["C:private.json", "../private.json", "review_context.json"])
+def test_history_metadata_cannot_redirect_to_unbound_path(tmp_path, monkeypatch, history_path):
+    builder, verifier, _, review_receipt = configure(tmp_path, monkeypatch)
+    kit = Path(builder.build_kit(kit_id="bad_history_path")["kit_dir"])
+    manifest = builder.load_object(kit / "input_manifest.json")
+    manifest["active_history_path"] = history_path
+    write_json(kit / "input_manifest.json", manifest)
+    assert verifier.verify_manifest(kit, manifest)[0] is True
+    result = verifier.verify_return(kit, output_file=review_receipt)
+    assert result["status"] == "FAIL"
+    assert result["manifest_errors"] == ["review_input_unreadable_or_invalid"]

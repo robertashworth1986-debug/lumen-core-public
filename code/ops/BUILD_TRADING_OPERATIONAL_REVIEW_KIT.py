@@ -24,6 +24,7 @@ RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.jso
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_RECOVERY_READOUT.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
@@ -33,6 +34,14 @@ SOURCE_FILES = (
     ROOT / "config" / "trading_independent_evaluator_acceptance_template_v1.json",
 )
 ZERO_HASH = "0" * 64
+
+_spec = importlib.util.spec_from_file_location(
+    "trading_review_input_contract", Path(__file__).with_name("VERIFY_TRADING_REVIEW_INPUTS.py"),
+)
+if _spec is None or _spec.loader is None:
+    raise ImportError("trading review input contract unavailable")
+INPUT_CONTRACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(INPUT_CONTRACT)
 
 
 def now_utc() -> datetime:
@@ -44,10 +53,7 @@ def iso_utc(value: datetime) -> str:
 
 
 def load_object(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"expected JSON object: {path}")
-    return payload
+    return INPUT_CONTRACT.load_object(path)
 
 
 def sha256_file(path: Path) -> str:
@@ -139,11 +145,12 @@ def manifest_for(kit_dir: Path) -> dict[str, Any]:
     terminal = ZERO_HASH
     excluded = {"input_manifest.json", "reviewer_attestation.json", "review_return_verification.json"}
     files = sorted(
-        (path for path in kit_dir.rglob("*") if path.is_file() and path.name not in excluded),
+        (path for path in kit_dir.rglob("*") if path.is_file() and path.relative_to(kit_dir).as_posix() not in excluded),
         key=lambda path: path.relative_to(kit_dir).as_posix().lower(),
     )
     for path in files:
         relative = path.relative_to(kit_dir).as_posix()
+        INPUT_CONTRACT.safe_path(kit_dir, relative)
         digest = sha256_file(path)
         size = path.stat().st_size
         terminal = hashlib.sha256(
@@ -186,6 +193,8 @@ Recovery-window duration: `{recovery.get('observation_hours') or 0} hours`
 Recovery-window authority override: `{recovery.get('authoritative_history_gate_override') is True}`
 
 1. Run `python VERIFY_INPUTS.py` before reviewing any content.
+   Compare its terminal hash with the original, separately supplied kit receipt.
+   A self-consistent manifest alone does not authenticate the sender or prove completeness.
 2. Review the source snapshot, paper-only authority context, monitor recovery design, security receipt,
    incident drill, safety audit, SLO history, prospective after-cost protocol, and evaluator gate.
 3. Do not add credentials, account identifiers, order identifiers, or private meeting information.
@@ -201,29 +210,7 @@ The recovery window is visibility-only and cannot erase failed history or overri
 
 
 def input_verifier_script() -> str:
-    return r'''from __future__ import annotations
-import hashlib
-import json
-from pathlib import Path
-
-root = Path(__file__).resolve().parent
-manifest = json.loads((root / "input_manifest.json").read_text(encoding="utf-8"))
-terminal = "0" * 64
-checks = []
-for entry in manifest.get("entries") or []:
-    path = root / entry["path"]
-    present = path.is_file()
-    digest = hashlib.sha256(path.read_bytes()).hexdigest() if present else ""
-    size = path.stat().st_size if present else -1
-    valid = present and digest == entry["sha256"] and size == entry["bytes"]
-    checks.append({"path": entry["path"], "valid": valid})
-    terminal = hashlib.sha256(
-        f"{terminal}\n{entry['path']}\n{digest}\n{size}".encode("utf-8")
-    ).hexdigest()
-passed = all(row["valid"] for row in checks) and terminal == manifest.get("terminal_chain_sha256")
-print(json.dumps({"status": "PASS" if passed else "FAIL", "entry_count": len(checks), "terminal_chain_sha256": terminal}, indent=2))
-raise SystemExit(0 if passed else 1)
-'''
+    return Path(__file__).with_name("VERIFY_TRADING_REVIEW_INPUTS.py").read_text(encoding="utf-8")
 
 
 def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]:
@@ -285,6 +272,8 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         required.append((safe_relative(str(value)), True))
     if active_history_relative not in {path for path, _ in required}:
         required.append((active_history_relative, True))
+    for relative, _ in required:
+        INPUT_CONTRACT.safe_path(ROOT, relative.as_posix())
     missing = [path.as_posix() for path, _ in required if not (ROOT / path).is_file()]
     if missing:
         raise FileNotFoundError("required review artifacts missing: " + ", ".join(missing))
@@ -440,6 +429,12 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         }
     )
     atomic_json(kit_dir / "input_manifest.json", manifest)
+
+    valid, _, errors = INPUT_CONTRACT.verify_manifest(
+        kit_dir, manifest, required_paths=["snapshot/" + path.as_posix() for path, _ in required],
+    )
+    if not valid:
+        raise ValueError("review package validation failed: " + ", ".join(errors))
 
     zip_path = OUTPUT_ROOT / f"{kit_id}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:

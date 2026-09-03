@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,10 +21,20 @@ OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_late
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py",
     POLICY_FILE,
     EPOCH_FILE,
 )
 ZERO_HASH = "0" * 64
+
+# Load trusted local code, never the executable supplied in a returned package.
+_spec = importlib.util.spec_from_file_location(
+    "trading_review_input_contract", Path(__file__).with_name("VERIFY_TRADING_REVIEW_INPUTS.py"),
+)
+if _spec is None or _spec.loader is None:
+    raise ImportError("trading review input contract unavailable")
+INPUT_CONTRACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(INPUT_CONTRACT)
 
 
 def now_utc() -> datetime:
@@ -35,10 +46,7 @@ def iso_utc(value: datetime) -> str:
 
 
 def load_object(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"expected JSON object: {path}")
-    return payload
+    return INPUT_CONTRACT.load_object(path)
 
 
 def sha256_file(path: Path) -> str:
@@ -75,29 +83,7 @@ def parse_utc(value: Any) -> datetime | None:
 
 
 def verify_manifest(kit_dir: Path, manifest: dict[str, Any]) -> tuple[bool, str, list[str]]:
-    terminal = ZERO_HASH
-    errors: list[str] = []
-    for entry in manifest.get("entries") or []:
-        relative = Path(str(entry.get("path") or ""))
-        if relative.is_absolute() or ".." in relative.parts:
-            errors.append("unsafe_manifest_path")
-            continue
-        path = kit_dir / relative
-        if not path.is_file():
-            errors.append(f"missing:{relative.as_posix()}")
-            continue
-        digest = sha256_file(path)
-        size = path.stat().st_size
-        if digest != entry.get("sha256") or size != entry.get("bytes"):
-            errors.append(f"hash_or_size:{relative.as_posix()}")
-        terminal = hashlib.sha256(
-            f"{terminal}\n{relative.as_posix()}\n{digest}\n{size}".encode("utf-8")
-        ).hexdigest()
-    if terminal != manifest.get("terminal_chain_sha256"):
-        errors.append("manifest_terminal_mismatch")
-    if len(manifest.get("entries") or []) != int(manifest.get("entry_count") or -1):
-        errors.append("manifest_entry_count_mismatch")
-    return not errors, terminal, errors
+    return INPUT_CONTRACT.verify_manifest(kit_dir, manifest)
 
 
 def verify_history(
@@ -157,25 +143,42 @@ def verify_current_required_sources(
     return not errors, checked, errors
 
 
-def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str, Any]:
+def _verify_return(kit_dir: Path, *, output_file: Path) -> dict[str, Any]:
     kit_dir = kit_dir.resolve()
     policy = load_object(POLICY_FILE)
-    manifest = load_object(kit_dir / "input_manifest.json")
-    context = load_object(kit_dir / "review_context.json")
-    attestation_path = kit_dir / "reviewer_attestation.json"
+    manifest = load_object(INPUT_CONTRACT.safe_path(kit_dir, "input_manifest.json"))
+    manifest_ok, observed_manifest_terminal, manifest_errors = verify_manifest(kit_dir, manifest)
+    if not manifest_ok:
+        return failed_input_receipt(output_file, manifest_errors)
+    required_paths = [
+        "snapshot/" + INPUT_CONTRACT.safe_path(ROOT, str(value).replace("\\", "/")).relative_to(ROOT).as_posix()
+        for key in ("required_sources", "required_receipts")
+        for value in policy.get(key) or []
+    ]
+    coverage_errors = [f"required_path_not_bound:{value}" for value in required_paths
+                       if value not in {entry["path"] for entry in manifest["entries"]}]
+    if coverage_errors:
+        return failed_input_receipt(output_file, coverage_errors)
+    context = load_object(INPUT_CONTRACT.safe_path(kit_dir, "review_context.json"))
+    attestation_path = INPUT_CONTRACT.safe_path(kit_dir, "reviewer_attestation.json")
     attestation = load_object(attestation_path)
     slo = load_object(SLO_FILE)
     current_prospective = load_object(PROSPECTIVE_ALPHA_FILE)
     kit_receipt = load_object(KIT_RECEIPT_FILE)
-    manifest_ok, observed_manifest_terminal, manifest_errors = verify_manifest(kit_dir, manifest)
     required_sources_current, required_source_count, required_source_errors = (
         verify_current_required_sources(kit_dir, policy)
     )
-    active_relative = Path(
-        str(manifest.get("active_history_path") or "out/ops/trading_production_slo_history.jsonl")
+    def bound_snapshot(value: Any) -> Path:
+        relative = INPUT_CONTRACT.safe_path(kit_dir / "snapshot", value).relative_to(kit_dir)
+        if relative.as_posix() not in {entry["path"] for entry in manifest["entries"]}:
+            raise ValueError("review snapshot not manifest-bound")
+        return kit_dir / relative
+
+    history_path = bound_snapshot(
+        manifest.get("active_history_path") or "out/ops/trading_production_slo_history.jsonl"
     )
-    active_path_safe = not active_relative.is_absolute() and ".." not in active_relative.parts
-    history_path = kit_dir / "snapshot" / active_relative if active_path_safe else kit_dir / "missing"
+    active_relative = history_path.relative_to(kit_dir / "snapshot")
+    active_path_safe = True
     genesis_previous = str(manifest.get("genesis_previous_terminal_sha256") or ZERO_HASH).lower()
     history_ok, history_terminal, row_count, history_errors = verify_history(
         history_path,
@@ -184,18 +187,14 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
     epoch = context.get("epoch") or {}
     prior = epoch.get("prior_history") or {}
     prior_required = bool(prior)
-    prior_relative = Path(str(prior.get("path") or ""))
-    prior_path_safe = (
-        not prior_required
-        or (not prior_relative.is_absolute() and ".." not in prior_relative.parts and bool(str(prior_relative)))
-    )
+    prior_path_safe = True
     prior_history_ok = True
     prior_terminal = ZERO_HASH
     prior_row_count = 0
     prior_history_errors: list[str] = []
     prior_file_hash_matches = True
     if prior_required and prior_path_safe:
-        prior_path = kit_dir / "snapshot" / prior_relative
+        prior_path = bound_snapshot(prior.get("path"))
         prior_history_ok, prior_terminal, prior_row_count, prior_history_errors = verify_history(prior_path)
         prior_file_hash_matches = (
             prior_path.is_file()
@@ -395,6 +394,27 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
     }
     atomic_json(output_file, result)
     return result
+
+
+def failed_input_receipt(output_file: Path, errors: list[str]) -> dict[str, Any]:
+    result = {
+        "schema": "trading_production_independent_review_receipt_v1",
+        "generated_utc": iso_utc(now_utc()), "status": "FAIL",
+        "independent_review_pass": False, "execution_authorized": False,
+        "checks": {"manifest_valid": False}, "failed_checks": ["manifest_valid"],
+        "manifest_errors": errors,
+        "claim_boundary": "Input validation failed before reviewer evidence could be accepted. No execution authority.",
+    }
+    atomic_json(output_file, result)
+    return result
+
+
+def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str, Any]:
+    try:
+        return _verify_return(kit_dir, output_file=output_file)
+    except (ValueError, OSError, TypeError, AttributeError, KeyError):
+        # Replace any previous PASS without echoing private or malformed input bodies.
+        return failed_input_receipt(output_file, ["review_input_unreadable_or_invalid"])
 
 
 def parse_args() -> argparse.Namespace:
