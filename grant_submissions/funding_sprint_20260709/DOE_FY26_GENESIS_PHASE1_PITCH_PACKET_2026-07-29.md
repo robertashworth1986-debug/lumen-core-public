@@ -1,6 +1,6 @@
 # DOE FY26 Genesis Mission Phase I Pitch Packet
 
-Generated UTC: `2026-09-03T22:36:57.925347Z`
+Generated UTC: `2026-09-03T23:28:48.760245Z`
 Decision: **CONDITIONAL_FIT_NOT_YET_SUBMISSION_READY**
 Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 
@@ -209,9 +209,9 @@ Status: `VERIFIED_DEVELOPMENT_SMOKE_ONLY`
 This is separate from the unexecuted Phase I protocol. No physical equipment, independent validation, comparative superiority or authenticated approval integration is established.
 
 - Development cases: `8` (hand-authored, not statistical trials).
-- Run UTC: `2026-09-03T22:35:32.743433+00:00`
-- Receipt: `out/doe_genesis_simulation/development_smoke_20260903/receipt.json`
-- Receipt SHA-256: `a4ca0a4e19581958ba279c3ade12af62741bb662a7d0581a52efc2f2fbb519d5`
+- Run UTC: `2026-09-03T23:28:39.117118+00:00`
+- Receipt: `out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json`
+- Receipt SHA-256: `a969bd9243afdeb98bf8c68594774124ee773c1fd8103e8b66f6829c1c77e359`
 - Pinned backend: `{'bluesky': '1.15.1', 'ophyd': '1.11.2', 'numpy': '2.2.6'}`
 - Reproduction and limits: `docs/DOE_GENESIS_SIMULATION_SMOKE.md`.
 
@@ -264,4 +264,4 @@ This packet is a source-bound R&D pitch draft. It does not establish DOE eligibi
 
 Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.
 
-Control SHA-256: `BB3317A34A78F03C90EE4AC2EDE42264C0ACA208AF81156D11888F6193279889`
+Control SHA-256: `764E33FAA9C11B28BE14243E4513309DD73D000B883FD5B19A7A44144467334D`

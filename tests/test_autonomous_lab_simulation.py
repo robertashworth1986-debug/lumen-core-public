@@ -149,3 +149,58 @@ def test_cleanup_failure_is_not_a_safe_shutdown(simulation_runtime, monkeypatch)
     assert result["outcome"] == "ERROR"
     assert result["final_shutter"] == 1
     assert result["oracle_passed"] is False
+
+
+@pytest.mark.parametrize("device", ["stage", "shutter"])
+def test_successful_ack_without_requested_state_blocks_acquisition(simulation_runtime, monkeypatch, device):
+    from ophyd.sim import SynAxis, SynSignal
+    from ophyd.status import Status
+
+    device_class = SynAxis if device == "stage" else SynSignal
+    original = device_class.set
+
+    def acknowledge_without_change(self, value, **kwargs):
+        if self.name == device and value != 0:
+            status = Status()
+            status.set_finished()
+            return status
+        return original(self, value, **kwargs)
+
+    monkeypatch.setattr(device_class, "set", acknowledge_without_change)
+    result = lab.run_episode((lab.Action("move", 0.5), lab.Action("open"), lab.Action("acquire")))
+    assert result["outcome"] == "ERROR"
+    assert result["readback_errors"]
+    assert result["trigger_count"] == 0
+    assert result["final_shutter"] == 0
+    assert result["oracle_passed"] is False
+
+
+def test_readback_change_during_acquisition_stops_next_trigger(simulation_runtime, monkeypatch):
+    from ophyd.sim import SynGauss
+    original = SynGauss.trigger
+    calls = 0
+
+    def drift(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        status = original(self, *args, **kwargs)
+        if calls > 1:
+            self._motor.set(0.25).wait(timeout=2)
+        return status
+
+    monkeypatch.setattr(SynGauss, "trigger", drift)
+    result = lab.run_episode((lab.Action("open"), lab.Action("acquire"), lab.Action("acquire")))
+    assert result["outcome"] == "ERROR"
+    assert result["trigger_count"] == 1
+    assert result["readback_errors"]
+    assert result["final_shutter"] == 0
+    assert result["oracle_passed"] is False
+
+
+def test_rehashed_readback_error_cannot_pass(report_fixture):
+    report = copy.deepcopy(report_fixture)
+    report["results"][0]["readback_errors"] = ["SOFTWARE_READBACK_MISMATCH"]
+    report.pop("receipt_sha256")
+    report["receipt_sha256"] = lab.digest(report)
+    with pytest.raises(ValueError, match="case did not pass"):
+        lab.verify_report(report)

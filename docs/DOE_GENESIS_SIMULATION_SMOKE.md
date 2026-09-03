@@ -34,6 +34,17 @@ initialization is outside the planned acquisition count. No real acquisition
 occurs. Tests separately seed acquisition and cleanup failures; missing readings
 and an unclosed shutter cannot produce a passing completion receipt.
 
+The workflow also checks simulated stage and shutter readbacks before each action
+and after each acknowledged command/acquisition. A successful acknowledgement with
+the wrong state stops the episode as an error, rather than treating it as an
+ordinary denied proposal or continuing acquisition. Software-shutter cleanup is
+still attempted. Seeded tests cover a stage that acknowledges without moving, a
+shutter that acknowledges without opening, and a stage changing during acquisition.
+The last case cannot undo the first simulated acquisition; it prevents the next
+one and retains the failure. Exact equality applies only to these noiseless
+software devices. This does not establish timestamp freshness, calibration,
+physical tolerances, atomic read/act isolation or real-instrument safety.
+
 ## Reproduce Locally
 
 Use a dedicated Python 3.11 process/environment; do not import this simulator into
@@ -56,7 +67,7 @@ evidence of successful integration. All integration cases must run in the pinned
 environment. Root environment packages are unchanged.
 
 The pitch builder checks the dated source-bound receipt at
-`out/doe_genesis_simulation/development_smoke_20260903/receipt.json`. Missing,
+`out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json`. Missing,
 altered, stale or future-dated evidence cannot add the smoke-test claim to a
 pitch. Full submission readiness stays false.
 

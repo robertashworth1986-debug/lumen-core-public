@@ -1,6 +1,6 @@
 {
   "schema": "lumencore.doe_genesis_phase1_pitch_packet.v1",
-  "generated_utc": "2026-09-03T22:36:57.925347Z",
+  "generated_utc": "2026-09-03T23:28:48.760245Z",
   "status": "CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN",
   "opportunity": "DOE FY26 Phase I - Genesis Mission",
   "topic": "Achieving AI-Driven Autonomous Laboratories",
@@ -15,7 +15,7 @@
     "active_solicitation": true,
     "deadline_literal": "September 10, 2026 at 2 PM ET",
     "deadline_iso": "2026-09-10T14:00:00-04:00",
-    "days_to_deadline_at_generation": 6.808,
+    "days_to_deadline_at_generation": 6.772,
     "application_portal_state": "LINKED",
     "application_portal_url": "https://sbirsttr-amp.ati.org/",
     "full_application_invitation_required": true,
@@ -349,8 +349,8 @@
   "development_integration_smoke": {
     "status": "VERIFIED_DEVELOPMENT_SMOKE_ONLY",
     "case_count": 8,
-    "generated_utc": "2026-09-03T22:35:32.743433+00:00",
-    "receipt_sha256": "a4ca0a4e19581958ba279c3ade12af62741bb662a7d0581a52efc2f2fbb519d5",
+    "generated_utc": "2026-09-03T23:28:39.117118+00:00",
+    "receipt_sha256": "a969bd9243afdeb98bf8c68594774124ee773c1fd8103e8b66f6829c1c77e359",
     "versions": {
       "bluesky": "1.15.1",
       "ophyd": "1.11.2",
@@ -359,8 +359,8 @@
     "claim_boundary": "Eight hand-authored software development cases, not independent statistical trials. No physical devices, authenticated approval, adversarial Python isolation, baseline superiority or paid validation.",
     "full_protocol_executed": false,
     "performance_claim_allowed": false,
-    "receipt_path": "out/doe_genesis_simulation/development_smoke_20260903/receipt.json",
-    "file_sha256": "28FAFA86F3ABC9770DBB58E79737FF20C8014C018F336BFD799B101A37F295D1"
+    "receipt_path": "out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json",
+    "file_sha256": "DE38A1A2444680990D6B6CBA6C1E9A5C9A7DCD7A7EE70D87EA6932D636D24F61"
   },
   "reference_candidates": [
     {
@@ -450,5 +450,5 @@
   "autonomous_upload_allowed": false,
   "claim_boundary": "This packet is a source-bound R&D pitch draft. It does not establish DOE eligibility, invitation, laboratory integration, autonomous-lab performance, adoption, savings, field validation, award, or authority to sign in, certify, upload, or submit.",
   "safest_next_action": "Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.",
-  "control_sha256": "BB3317A34A78F03C90EE4AC2EDE42264C0ACA208AF81156D11888F6193279889"
+  "control_sha256": "764E33FAA9C11B28BE14243E4513309DD73D000B883FD5B19A7A44144467334D"
 }

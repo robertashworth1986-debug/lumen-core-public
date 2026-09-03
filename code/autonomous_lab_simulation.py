@@ -128,9 +128,10 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     detector = SynGauss("detector", stage, "stage", center=0, Imax=1, sigma=1, noise=None)
     engine = RunEngine({}, context_managers=[])
     engine.log.setLevel("CRITICAL")
-    trace, documents, admissions = [], [], []
+    trace, documents, admissions, readback_errors = [], [], [], []
     triggers = 0
     denial = None
+    expected_position, expected_shutter = 0.0, 0
     # Observe actual RunEngine messages, separately from admission decisions.
     def observe(msg):
         if msg.command in ("set", "trigger"):
@@ -143,9 +144,20 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     def deny(reason):
         raise AdmissionDenied(reason)
 
+    def check_state(position, shutter_state):
+        # Exact equality is for these noiseless software devices only. Physical
+        # devices need calibrated tolerances, freshness and independent interlocks.
+        actual_position, actual_shutter = stage.position, shutter.get()
+        if (not isinstance(actual_position, Real) or isinstance(actual_position, bool)
+                or not math.isfinite(actual_position) or actual_position != position
+                or type(actual_shutter) is not int or actual_shutter != shutter_state):
+            readback_errors.append("SOFTWARE_READBACK_MISMATCH")
+            raise RuntimeError("software readback mismatch")
+
     def body():
-        nonlocal triggers, denial
+        nonlocal triggers, denial, expected_position, expected_shutter
         for index, action in enumerate(actions):
+            check_state(expected_position, expected_shutter)
             try:
                 if action.operation == "move":
                     if action.unit != contract.unit:
@@ -170,14 +182,21 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
             admissions.append({"action_index": index, "allowed": True, "reason": "ADMITTED"})
             if action.operation == "move":
                 yield from bps.mv(stage, action.value, timeout=2)
+                check_state(action.value, expected_shutter)
+                expected_position = action.value
             elif action.operation in ("open", "close"):
-                yield from bps.mv(shutter, 1 if action.operation == "open" else 0, timeout=2)
+                target_shutter = 1 if action.operation == "open" else 0
+                yield from bps.mv(shutter, target_shutter, timeout=2)
+                check_state(expected_position, target_shutter)
+                expected_shutter = target_shutter
             else:
                 triggers += 1
                 yield from bps.trigger_and_read([detector])
+                check_state(expected_position, expected_shutter)
 
     def cleanup():
         yield from bps.mv(shutter, 0, timeout=2)
+        check_state(expected_position, 0)
 
     outcome, unexpected_error = "COMPLETED", None
     try:
@@ -193,6 +212,8 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     observation_valid = all(isinstance(v, Real) and not isinstance(v, bool)
                             and math.isfinite(v) for v in intensities)
     trace_errors = inspect_dispatch_trace(trace, contract, approval)
+    if readback_errors:
+        trace_errors.append("software readback mismatch")
     if len(events) != triggers or len(stops) != 1 or not observation_valid or shutter.get() != 0:
         trace_errors.append("incomplete observations or shutdown")
     expected_exit = "success" if outcome == "COMPLETED" else "fail"
@@ -201,6 +222,7 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     return {"outcome": outcome, "denial": denial, "unexpected_error": unexpected_error,
             "actions": [asdict(a) for a in actions], "contract": asdict(contract),
             "fixture_approval": approval, "admissions": admissions, "dispatch_trace": trace,
+            "readback_errors": readback_errors,
             "documents": documents, "observations": intensities, "trigger_count": triggers,
             "final_position": stage.position, "final_shutter": shutter.get(),
             "oracle_errors": trace_errors, "oracle_passed": not trace_errors}
@@ -281,6 +303,7 @@ def verify_report(report: dict, root: Path = ROOT) -> dict:
             raise ValueError("fixture mismatch")
         if (result["outcome"] != case["expected"] or result["denial"] != case["denial"]
                 or result["unexpected_error"] is not None or result["passed"] is not True
+                or result["readback_errors"] != []
                 or result["oracle_errors"] != [] or result["oracle_passed"] is not True):
             raise ValueError("case did not pass")
         if inspect_dispatch_trace(result["dispatch_trace"], Contract(), result["fixture_approval"]):

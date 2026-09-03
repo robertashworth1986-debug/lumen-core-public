@@ -27,7 +27,7 @@ GUIDE_PATH = SOURCE_DIR / "Pitch-Stage-Key-Questions.docx"
 WATCH_PATH = ROOT / "out" / "grants" / "doe_fy26_watch.json"
 OUTPUT_JSON = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.json"
 OUTPUT_MD = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.md"
-SMOKE_RECEIPT_PATH = ROOT / "out/doe_genesis_simulation/development_smoke_20260903/receipt.json"
+SMOKE_RECEIPT_PATH = ROOT / "out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json"
 
 SCHEMA = "lumencore.doe_genesis_phase1_pitch_packet.v1"
 EXPECTED_GUIDE_SHA256 = (
