@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from live_promotion_fixtures import write_promotion_audit
+from live_promotion_fixtures import write_promotion_audit, current_process_binding
 from test_daily_loss_window import window, write_bound_window
 
 
@@ -140,7 +140,8 @@ def test_fully_armed_runtime_still_requires_fresh_hash_bound_action_receipt(tmp_
     guard.action_receipt_file.write_text(
         json.dumps(
             {
-                "schema": "live_action_time_approval_receipt_v1",
+                "schema": "live_action_time_approval_receipt_v2",
+                "process_binding": current_process_binding(),
                 "generated_utc": datetime.now(timezone.utc).isoformat(),
                 "controller": "Robert",
                 "human_unlock_verified": True,

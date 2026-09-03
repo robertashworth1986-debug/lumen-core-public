@@ -61,6 +61,7 @@ def write_authority(root):
         "generated_utc": now, "human_unlock_verified": True,
         "exact_action_time_phrase_verified": True, "authorization_scope": authority.AUTHORIZATION_SCOPE,
         "reusable_for_restart": False, "runtime_control_path": authority.CANONICAL_RUNTIME_PATH,
+        "process_binding": authority.process_binding(),
         "armed_runtime_sha256": authority.sha256_file(runtime), "safety_audit_sha256": audit_hash,
     }))
     return runtime, receipt

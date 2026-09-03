@@ -111,6 +111,7 @@ def test_bound_approval_is_rejected_after_audit_change(tmp_path):
         "schema": module.RECEIPT_SCHEMA, "controller": "test", "generated_utc": NOW.isoformat(),
         "human_unlock_verified": True, "exact_action_time_phrase_verified": True,
         "authorization_scope": module.AUTHORIZATION_SCOPE, "reusable_for_restart": False,
+        "process_binding": module.process_binding(),
         "runtime_control_path": module.CANONICAL_RUNTIME_PATH,
         "armed_runtime_sha256": module.sha256_file(runtime_path),
         "safety_audit_sha256": module.sha256_file(audit_path),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -11,11 +12,54 @@ from typing import Any, Optional
 
 
 DEFAULT_AUTHORITY_TTL_SEC = 300
-RECEIPT_SCHEMA = "live_action_time_approval_receipt_v1"
+RECEIPT_SCHEMA = "live_action_time_approval_receipt_v2"
 AUTHORIZATION_SCOPE = "single_live_stack_start"
 CANONICAL_RUNTIME_PATH = "config/runtime_control.json"
 _INVENTORY_HALTS: set[str] = set()
 _INVENTORY_HALT_LOCK = threading.Lock()
+
+
+def process_binding(pid: Optional[int] = None) -> dict[str, Any]:
+    """Read OS process identity, never permission. PID alone is reusable."""
+    pid = os.getpid() if pid is None else pid
+    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+        raise ValueError("invalid_process_id")
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.GetProcessTimes.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION only.
+        if not handle:
+            raise OSError("process_identity_unavailable")
+        try:
+            creation, exited, system, user = (wintypes.FILETIME() for _ in range(4))
+            if not kernel.GetProcessTimes(handle, *(ctypes.byref(v) for v in (creation, exited, system, user))):
+                raise OSError("process_identity_unavailable")
+            ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            if ticks <= 0:
+                raise ValueError("invalid_process_creation_time")
+            identity = f"windows-filetime:{ticks}"
+        finally:
+            kernel.CloseHandle(handle)
+    elif sys.platform.startswith("linux"):
+        # comm may contain whitespace and parentheses; field 22 is starttime.
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        fields = stat[stat.rindex(")") + 2:].split()
+        ticks = int(fields[19])
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        if ticks <= 0 or not boot:
+            raise ValueError("invalid_process_creation_time")
+        identity = f"linux:{boot}:{ticks}"
+    else:
+        raise OSError("process_identity_platform_unsupported")
+    return {"pid": pid, "creation_identity": identity}
 
 
 def _inventory_halt_key(runtime_path: Path) -> str:
@@ -270,6 +314,17 @@ def validate_live_action_authority(
             reasons.append("action_receipt_scope_mismatch")
         if receipt.get("reusable_for_restart") is not False:
             reasons.append("action_receipt_reusable_or_unspecified")
+        binding = receipt.get("process_binding")
+        if (not isinstance(binding, dict) or set(binding) != {"pid", "creation_identity"}
+                or type(binding.get("pid")) is not int
+                or not isinstance(binding.get("creation_identity"), str)):
+            reasons.append("action_receipt_process_binding_invalid")
+        else:
+            try:
+                if binding != process_binding():
+                    reasons.append("action_receipt_process_mismatch")
+            except Exception:
+                reasons.append("action_receipt_process_identity_unavailable")
         if receipt.get("runtime_control_path") != CANONICAL_RUNTIME_PATH:
             reasons.append("action_receipt_runtime_path_mismatch")
         if not runtime_sha256 or receipt.get("armed_runtime_sha256") != runtime_sha256:
@@ -317,8 +372,18 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Read-only live-promotion eligibility check")
-    parser.add_argument("--check-promotion-audit", type=Path, required=True)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--check-promotion-audit", type=Path)
+    modes.add_argument("--process-identity", type=int, help="Read-only OS identity for an existing process")
     args = parser.parse_args()
+    if args.process_identity is not None:
+        try:
+            print(json.dumps({"process_binding": process_binding(args.process_identity),
+                              "execution_authorized": False}, sort_keys=True))
+        except Exception:
+            print(json.dumps({"error": "process_identity_unavailable", "execution_authorized": False}))
+            raise SystemExit(1)
+        raise SystemExit(0)
     result = validate_promotion_audit(args.check_promotion_audit)
     print(json.dumps(result, sort_keys=True))
     raise SystemExit(0 if result["eligible"] else 1)

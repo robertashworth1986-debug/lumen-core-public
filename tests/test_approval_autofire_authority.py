@@ -2,7 +2,7 @@ import importlib.util
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from live_promotion_fixtures import write_promotion_audit
+from live_promotion_fixtures import write_promotion_audit, current_process_binding
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +33,8 @@ def live_runtime() -> dict:
 
 def valid_receipt(module, runtime_path: Path, generated_utc: str) -> dict:
     return {
-        "schema": "live_action_time_approval_receipt_v1",
+        "schema": "live_action_time_approval_receipt_v2",
+        "process_binding": current_process_binding(),
         "generated_utc": generated_utc,
         "controller": "Robert",
         "human_unlock_verified": True,

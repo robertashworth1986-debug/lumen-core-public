@@ -5,7 +5,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from live_promotion_fixtures import write_promotion_audit
+from live_promotion_fixtures import write_promotion_audit, current_process_binding
 
 import pytest
 
@@ -125,7 +125,8 @@ def test_full_truth_does_not_rewrite_hash_bound_authorized_runtime(tmp_path):
     module.save_json(
         module.LIVE_ACTION_RECEIPT_PATH,
         {
-            "schema": "live_action_time_approval_receipt_v1",
+            "schema": "live_action_time_approval_receipt_v2",
+            "process_binding": current_process_binding(),
             "generated_utc": datetime.now(timezone.utc).isoformat(),
             "controller": "test-controller",
             "human_unlock_verified": True,

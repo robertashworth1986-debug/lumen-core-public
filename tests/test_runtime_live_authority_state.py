@@ -3,7 +3,7 @@ import importlib.util
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from live_promotion_fixtures import write_promotion_audit
+from live_promotion_fixtures import write_promotion_audit, current_process_binding
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,7 +65,8 @@ def test_hash_bound_fresh_receipt_authorizes_read_only_live_preservation(tmp_pat
     write_json(
         receipt_path,
         {
-            "schema": "live_action_time_approval_receipt_v1",
+            "schema": "live_action_time_approval_receipt_v2",
+            "process_binding": current_process_binding(),
             "generated_utc": datetime.now(timezone.utc).isoformat(),
             "controller": "test-controller",
             "human_unlock_verified": True,

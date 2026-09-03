@@ -168,10 +168,12 @@ function Ensure-Daemon {
 }
 
 function Ensure-LiveExecutor {
-    $running = Get-ProcsByPattern "*live_executor.py*" | Select-Object -First 1
+    $matches = @(Get-ExecutorProcesses)
+    if ($matches.Count -gt 1) { throw "Multiple executor processes; resolve ownership before approval." }
+    $running = $matches | Select-Object -First 1
     if ($running) {
         Write-Host "[STACK] live executor already running (pid=$($running.ProcessId))"
-        return
+        return [int]$running.ProcessId
     }
 
     # Clear stale duplicate-child marker so PID recycling can't false-block the executor.
@@ -187,7 +189,9 @@ function Ensure-LiveExecutor {
     $deadline = (Get-Date).AddSeconds(15)
     do {
         Start-Sleep -Milliseconds 400
-        $running = Get-ProcsByPattern "*live_executor.py*" | Select-Object -First 1
+        $matches = @(Get-ExecutorProcesses)
+        if ($matches.Count -gt 1) { throw "Multiple executor processes; no approval issued." }
+        $running = $matches | Select-Object -First 1
     } while (-not $running -and (Get-Date) -lt $deadline)
 
     if (-not $running) {
@@ -195,6 +199,20 @@ function Ensure-LiveExecutor {
     }
 
     Write-Host "[STACK] live executor running (pid=$($running.ProcessId))"
+    return [int]$running.ProcessId
+}
+
+function Get-ExecutorProcesses {
+    $scriptPattern = '(?i)(?:^|\s)"?' + [regex]::Escape($executorScript) + '"?(?:\s|$)'
+    $candidates = @(Get-CimInstance Win32_Process | Where-Object {
+        @($runtimePy, $executorBasePy) -icontains $_.ExecutablePath -and $_.CommandLine -match $scriptPattern
+    })
+    # A Windows venv redirector and its Python worker share the command line.
+    # Only leaf workers may own approval; multiple workers remain an error.
+    $candidates | Where-Object {
+        $candidatePid = $_.ProcessId
+        @($candidates | Where-Object { $_.ParentProcessId -eq $candidatePid }).Count -eq 0
+    }
 }
 
 # A live transition is consequential and must be bound to the exact disarmed file.
@@ -202,6 +220,14 @@ $preArmRuntimeSha256 = Assert-LiveExecutionHumanUnlock
 $safetyAuditSha256 = (Get-FileHash -LiteralPath $safetyAuditPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($safetyAuditSha256 -cne $script:approvedSafetyAuditSha256) {
     throw "Trading safety audit changed after eligibility validation; obtain fresh approval."
+}
+$executorBasePy = & $runtimePy -c "import sys; print(sys._base_executable)"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $executorBasePy -PathType Leaf)) {
+    throw "Cannot resolve the configured executor interpreter; no live transition permitted."
+}
+# Re-arming identical bytes must not temporarily revive an earlier receipt.
+if (Test-Path -LiteralPath $approvalReceiptPath) {
+    Remove-Item -LiteralPath $approvalReceiptPath -ErrorAction Stop
 }
 $runtime = Get-Content -LiteralPath $runtimeControlPath -Raw | ConvertFrom-Json
 $runtime.mode = "live"
@@ -213,10 +239,27 @@ $runtime | ConvertTo-Json -Depth 99 | Set-Content -LiteralPath $runtimeTempPath 
 Move-Item -LiteralPath $runtimeTempPath -Destination $runtimeControlPath -Force
 $armedRuntimeSha256 = (Get-FileHash -LiteralPath $runtimeControlPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
+Ensure-Gateway
+Ensure-Daemon
+$executorPid = Ensure-LiveExecutor
+$identityJson = & $daemonPy (Join-Path $execDir "live_action_authority.py") --process-identity $executorPid
+if ($LASTEXITCODE -ne 0) { throw "Executor process identity unavailable; no approval issued." }
+$identity = $identityJson | ConvertFrom-Json
+if ($identity.execution_authorized -isnot [bool] -or $identity.execution_authorized -ne $false -or
+    $identity.process_binding.pid -ne $executorPid -or
+    [string]::IsNullOrWhiteSpace([string]$identity.process_binding.creation_identity)) {
+    throw "Invalid executor process identity; no approval issued."
+}
+if ((Get-FileHash -LiteralPath $runtimeControlPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $armedRuntimeSha256 -or
+    (Get-FileHash -LiteralPath $safetyAuditPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $safetyAuditSha256 -or
+    (Test-Path -LiteralPath "$runtimeControlPath.inventory-halt" -ErrorAction Stop)) {
+    throw "Safety state changed during startup; no approval issued."
+}
+
 $approvalReceiptDir = Split-Path -Parent $approvalReceiptPath
 New-Item -ItemType Directory -Path $approvalReceiptDir -Force | Out-Null
 @{
-    schema = "live_action_time_approval_receipt_v1"
+    schema = "live_action_time_approval_receipt_v2"
     generated_utc = (Get-Date).ToUniversalTime().ToString("o")
     controller = $Controller
     human_unlock_verified = $true
@@ -227,12 +270,10 @@ New-Item -ItemType Directory -Path $approvalReceiptDir -Force | Out-Null
     runtime_control_path = "config/runtime_control.json"
     authorization_scope = "single_live_stack_start"
     reusable_for_restart = $false
-} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $approvalReceiptPath -Encoding utf8
+    process_binding = $identity.process_binding
+} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$approvalReceiptPath.tmp.$PID" -Encoding utf8
+Move-Item -LiteralPath "$approvalReceiptPath.tmp.$PID" -Destination $approvalReceiptPath -Force
 Write-Host "[STACK] runtime control set to live / allow_live_orders=true / max_open_positions=$($runtime.max_open_positions) / loop_seconds=$($runtime.loop_seconds)"
-
-Ensure-Gateway
-Ensure-Daemon
-Ensure-LiveExecutor
 
 # Final health summary
 $q = Invoke-RestMethod -Uri "http://$GatewayHost`:$GatewayPort/api/master/approval-queue" -Method Get

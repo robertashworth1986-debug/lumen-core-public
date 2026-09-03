@@ -1,6 +1,16 @@
 """Synthetic readiness evidence for isolated authorization tests, never real approval."""
 import hashlib
 import json
+import importlib.util
+from pathlib import Path
+
+
+def current_process_binding():
+    path = Path(__file__).resolve().parents[1] / "code/execution/live_action_authority.py"
+    spec = importlib.util.spec_from_file_location("binding_fixture", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.process_binding()
 
 
 REQUIREMENTS = {
