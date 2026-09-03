@@ -3,6 +3,7 @@ import importlib.util
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from live_promotion_fixtures import write_promotion_audit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +74,7 @@ def test_hash_bound_fresh_receipt_authorizes_read_only_live_preservation(tmp_pat
             "reusable_for_restart": False,
             "runtime_control_path": "config/runtime_control.json",
             "armed_runtime_sha256": runtime_sha,
+            "safety_audit_sha256": write_promotion_audit(runtime_path, datetime.now(timezone.utc).isoformat()),
         },
     )
 

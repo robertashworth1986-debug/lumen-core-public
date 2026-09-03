@@ -2,6 +2,7 @@ import importlib.util
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from live_promotion_fixtures import write_promotion_audit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,7 @@ def valid_receipt(module, runtime_path: Path, generated_utc: str) -> dict:
         "runtime_control_path": "config/runtime_control.json",
         "authorization_scope": "single_live_stack_start",
         "reusable_for_restart": False,
+        "safety_audit_sha256": write_promotion_audit(runtime_path, generated_utc),
     }
 
 

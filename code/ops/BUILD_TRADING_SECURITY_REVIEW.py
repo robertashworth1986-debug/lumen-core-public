@@ -29,6 +29,8 @@ SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_STACK_SAFETY_AUDIT.py",
     ROOT / "code" / "execution" / "live_executor.py",
+    ROOT / "code" / "execution" / "live_action_authority.py",
+    ROOT / "code" / "execution" / "RUN_LIVE_COMPOUNDING_STACK.ps1",
     ROOT / "code" / "execution" / "alpaca_paper_executor.py",
     ROOT / "code" / "execution" / "paper_observation_runtime.py",
     ROOT / "code" / "execution" / "operator_queue_lifecycle.py",

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from live_promotion_fixtures import write_promotion_audit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,6 +148,7 @@ def test_fully_armed_runtime_still_requires_fresh_hash_bound_action_receipt(tmp_
                 "runtime_control_path": "config/runtime_control.json",
                 "authorization_scope": "single_live_stack_start",
                 "reusable_for_restart": False,
+                "safety_audit_sha256": write_promotion_audit(runtime_path, datetime.now(timezone.utc).isoformat()),
             },
             indent=2,
         ),

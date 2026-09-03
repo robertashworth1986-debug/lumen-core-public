@@ -12,6 +12,8 @@
     "docs/receipts/FBLH_ALPACA_DAILY_ADAPTER_INTEGRITY_QUALIFICATION_2026-09-03.json",
     "code/execution/paper_observation_runtime.py",
     "code/execution/alpaca_paper_executor.py",
+    "code/execution/live_action_authority.py",
+    "code/execution/RUN_LIVE_COMPOUNDING_STACK.ps1",
     "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
     "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
     "code/ops/BUILD_TRADING_RECOVERY_READOUT.py",

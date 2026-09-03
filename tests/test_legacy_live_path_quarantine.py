@@ -5,6 +5,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from live_promotion_fixtures import write_promotion_audit
 
 import pytest
 
@@ -133,6 +134,7 @@ def test_full_truth_does_not_rewrite_hash_bound_authorized_runtime(tmp_path):
             "reusable_for_restart": False,
             "runtime_control_path": "config/runtime_control.json",
             "armed_runtime_sha256": runtime_sha,
+            "safety_audit_sha256": write_promotion_audit(module.RUNTIME_CONTROL_PATH, datetime.now(timezone.utc).isoformat()),
         },
     )
 

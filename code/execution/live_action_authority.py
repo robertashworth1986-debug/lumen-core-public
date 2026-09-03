@@ -11,6 +11,85 @@ DEFAULT_AUTHORITY_TTL_SEC = 300
 RECEIPT_SCHEMA = "live_action_time_approval_receipt_v1"
 AUTHORIZATION_SCOPE = "single_live_stack_start"
 CANONICAL_RUNTIME_PATH = "config/runtime_control.json"
+PROMOTION_REQUIREMENTS = {
+    "CONTROL_REVIEW": {"paper_safety_pass", "canonical_reconciliation_current", "code_risk_guarded_review", "canonical_runtime_paper_only", "rolling_performance_claim_paper_only", "claim_surface_watchdog_current"},
+    "PAPER_OPERATIONS": {"control_review_pass", "paper_observation_heartbeat_fresh", "provider_backed_symbol_universe_current", "operator_queue_lifecycle_reconciled", "operator_queue_empty"},
+    "INDEPENDENT_REPRODUCTION": {"control_review_pass", "bounded_reproducibility_pass", "artifact_hash_lock_complete", "current_runner_matches_locked_kit", "independent_attestation_complete", "external_validation_complete"},
+    "ECONOMIC_PROMOTION": {"paper_operations_pass", "independent_reproduction_pass", "robust_edge_gate_pass", "prospective_after_cost_gate_pass"},
+    "LIMITED_LIVE_ELIGIBILITY": {"economic_promotion_pass", "public_release_current", "security_review_pass", "incident_drill_pass"},
+}
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member")
+        result[key] = value
+    return result
+
+
+def validate_promotion_audit(path: Path, *, expected_sha256: Optional[str] = None,
+                             now: Optional[datetime] = None) -> dict[str, Any]:
+    """Check the local readiness receipt, not human consent or external certification."""
+    reasons = []
+    digest = ""
+    try:
+        raw = Path(path).read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        audit = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
+        if not isinstance(audit, dict):
+            raise ValueError("audit is not an object")
+    except (OSError, ValueError, UnicodeError):
+        return {"eligible": False, "reasons": ["promotion_audit_unreadable"],
+                "audit_sha256": digest, "execution_authorized": False}
+    if expected_sha256 is not None and expected_sha256 != digest:
+        reasons.append("promotion_audit_hash_mismatch")
+    if audit.get("schema") != "trading_stack_safety_audit_v4":
+        reasons.append("promotion_audit_schema_mismatch")
+    if audit.get("posture") != "PAPER_OK" or audit.get("blockers") != []:
+        reasons.append("promotion_audit_paper_safety_failed")
+    if audit.get("execution_authorized") is not False:
+        reasons.append("promotion_audit_authority_claim_invalid")
+    try:
+        generated = datetime.fromisoformat(str(audit.get("generated_utc", "")).replace("Z", "+00:00"))
+        reference = now or datetime.now(timezone.utc)
+        if generated.tzinfo is None or reference.tzinfo is None:
+            raise ValueError("explicit timezone required")
+        age = (reference - generated).total_seconds()
+        if not 0 <= age <= DEFAULT_AUTHORITY_TTL_SEC:
+            reasons.append("promotion_audit_stale_or_future")
+    except (ValueError, TypeError, OverflowError):
+        reasons.append("promotion_audit_timestamp_invalid")
+    readiness = audit.get("institutional_readiness")
+    stages = readiness.get("stages") if isinstance(readiness, dict) else None
+    if not isinstance(stages, list) or any(not isinstance(row, dict) for row in stages):
+        reasons.append("promotion_stages_invalid")
+        stages = []
+    for stage_id, required_ids in PROMOTION_REQUIREMENTS.items():
+        matches = [row for row in stages if row.get("stage") == stage_id]
+        if len(matches) != 1:
+            reasons.append(f"promotion_stage_missing_or_duplicate:{stage_id}")
+            continue
+        stage = matches[0]
+        requirements = stage.get("requirements")
+        valid = stage.get("passed") is True and stage.get("blockers") == []
+        if not isinstance(requirements, list) or not requirements:
+            valid = False
+        else:
+            ids = []
+            for row in requirements:
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                    valid = False
+                    continue
+                ids.append(row["id"])
+                if row.get("passed") is not True:
+                    valid = False
+            valid = valid and len(ids) == len(set(ids)) and required_ids.issubset(ids)
+        if not valid:
+            reasons.append(f"promotion_stage_failed:{stage_id}")
+    return {"eligible": not reasons, "reasons": reasons, "audit_sha256": digest,
+            "execution_authorized": False}
 
 
 def parse_utc(value: Any) -> Optional[datetime]:
@@ -54,10 +133,11 @@ def validate_live_action_authority(
         reasons.append("runtime_missing")
     else:
         try:
-            loaded_runtime = json.loads(runtime_path.read_text(encoding="utf-8-sig"))
+            runtime_raw = runtime_path.read_bytes()
+            loaded_runtime = json.loads(runtime_raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
             if isinstance(loaded_runtime, dict):
                 runtime = loaded_runtime
-                runtime_sha256 = sha256_file(runtime_path)
+                runtime_sha256 = hashlib.sha256(runtime_raw).hexdigest()
             else:
                 reasons.append("runtime_not_object")
         except Exception:
@@ -67,6 +147,9 @@ def validate_live_action_authority(
     allow_live_orders = runtime.get("allow_live_orders") is True
     paper_enabled = runtime.get("paper_enabled") is True
     kill_switch = runtime.get("kill_switch") is True
+    for flag in ("allow_live_orders", "paper_enabled", "kill_switch"):
+        if type(runtime.get(flag)) is not bool:
+            reasons.append(f"runtime_flag_invalid:{flag}")
     if mode != "live":
         reasons.append("runtime_mode_not_live")
     if not allow_live_orders:
@@ -80,7 +163,7 @@ def validate_live_action_authority(
         reasons.append("action_receipt_missing")
     else:
         try:
-            loaded_receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
+            loaded_receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_object)
             if isinstance(loaded_receipt, dict):
                 receipt = loaded_receipt
             else:
@@ -119,8 +202,17 @@ def validate_live_action_authority(
             receipt_age_sec = (reference.astimezone(timezone.utc) - generated_at).total_seconds()
             if receipt_age_sec < -5.0:
                 reasons.append("action_receipt_timestamp_in_future")
-            if receipt_age_sec > max(1, int(ttl_seconds)):
+        if receipt_age_sec > max(1, int(ttl_seconds)):
                 reasons.append("action_receipt_expired")
+
+        expected_audit_hash = receipt.get("safety_audit_sha256")
+        if (not isinstance(expected_audit_hash, str) or len(expected_audit_hash) != 64
+                or any(c not in "0123456789abcdef" for c in expected_audit_hash)):
+            reasons.append("action_receipt_safety_audit_hash_invalid")
+        else:
+            audit_path = runtime_path.parent.parent / "out" / "ops" / "trading_stack_safety_audit_latest.json"
+            promotion = validate_promotion_audit(audit_path, expected_sha256=expected_audit_hash, now=now)
+            reasons.extend(promotion["reasons"])
 
     return {
         "authorized": not reasons,
@@ -136,3 +228,14 @@ def validate_live_action_authority(
         "receipt_age_sec": round(receipt_age_sec, 3) if receipt_age_sec is not None else None,
         "receipt_ttl_sec": max(1, int(ttl_seconds)),
     }
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Read-only live-promotion eligibility check")
+    parser.add_argument("--check-promotion-audit", type=Path, required=True)
+    args = parser.parse_args()
+    result = validate_promotion_audit(args.check_promotion_audit)
+    print(json.dumps(result, sort_keys=True))
+    raise SystemExit(0 if result["eligible"] else 1)
