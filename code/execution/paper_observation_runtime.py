@@ -19,6 +19,8 @@ EXECUTOR_FILE = ROOT / "code" / "execution" / "alpaca_paper_executor.py"
 STATUS_FILE = ROOT / "out" / "execution" / "alpaca_paper_status.json"
 HEARTBEAT_FILE = ROOT / "out" / "execution" / "paper_observation_runtime_heartbeat.json"
 LOCK_FILE = ROOT / "out" / "execution" / "paper_observation_runtime.lock"
+FAILURE_CODES = frozenset({"dns_resolution_error", "connection_error", "proxy_error", "tls_error",
+                           "request_timeout", "http_error", "request_error", "internal_error"})
 
 
 def now_utc() -> datetime:
@@ -81,6 +83,9 @@ def validate_runtime_authority(runtime: dict[str, Any]) -> list[str]:
     mode = str(runtime.get("mode") or runtime.get("runtime_mode") or "").strip().lower()
     if mode != "paper":
         blockers.append("canonical_runtime_not_paper")
+    for flag in ("allow_live_orders", "paper_enabled", "kill_switch"):
+        if type(runtime.get(flag)) is not bool:
+            blockers.append(f"runtime_flag_invalid:{flag}")
     if truthy(runtime.get("allow_live_orders")):
         blockers.append("allow_live_orders_true")
     if not truthy(runtime.get("paper_enabled")):
@@ -92,6 +97,17 @@ def validate_runtime_authority(runtime: dict[str, Any]) -> list[str]:
 
 def validate_observation_status(status: dict[str, Any]) -> list[str]:
     blockers: list[str] = []
+    if status.get("observation_only") is not True:
+        blockers.append("status_observation_only_not_true")
+    if status.get("observation_completed") is not True:
+        blockers.append("observation_cycle_not_completed")
+    reported_status = status.get("status")
+    if status.get("error") or status.get("error_type") or status.get("failure_code") or (isinstance(reported_status, str) and reported_status in {
+        "NETWORK_RETRY_WAIT", "ERROR_RETRY_WAIT", "BLOCKED", "FAILED", "ERROR"
+    }):
+        blockers.append("observation_child_reported_failure")
+    if reported_status is not None and not isinstance(reported_status, str):
+        blockers.append("status_state_invalid")
     if str(status.get("mode") or "").upper() != "ALPACA_PAPER":
         blockers.append("status_mode_not_alpaca_paper")
     if status.get("allow_live_orders") is not False:
@@ -103,6 +119,8 @@ def validate_observation_status(status: dict[str, Any]) -> list[str]:
     order_results = status.get("last_order_results")
     if isinstance(order_results, list) and order_results:
         blockers.append("unexpected_order_results")
+    elif order_results is not None and not isinstance(order_results, list):
+        blockers.append("order_results_invalid")
     return blockers
 
 
@@ -125,6 +143,12 @@ def build_heartbeat(
     status_generated = parse_utc(status.get("generated_utc"))
     if status_generated is None or status_generated < started_utc - timedelta(seconds=2):
         blockers.append("status_not_generated_in_current_cycle")
+    elif status_generated > finished_utc + timedelta(seconds=2):
+        blockers.append("status_timestamp_in_future")
+    failure_code = status.get("failure_code")
+    safe_failure_code = failure_code if isinstance(failure_code, str) and failure_code in FAILURE_CODES else None
+    if safe_failure_code is None and (failure_code or status.get("error") or status.get("error_type")):
+        safe_failure_code = "unspecified_failure"
     passed = not blockers
     return {
         "generated_utc": iso_utc(finished_utc),
@@ -145,6 +169,7 @@ def build_heartbeat(
             "sha256": sha256_file(status_path) if status_path.exists() else None,
             "generated_utc": status.get("generated_utc"),
             "mode": status.get("mode"),
+            "failure_code": safe_failure_code,
         },
         "blockers": blockers,
         "order_submission_authorized": False,

@@ -95,6 +95,8 @@ def run_drill(reference: datetime | None = None) -> dict[str, Any]:
     safe_status = {
         "generated_utc": iso_utc(checked_at),
         "mode": "ALPACA_PAPER",
+        "observation_only": True,
+        "observation_completed": True,
         "paper_enabled": True,
         "allow_live_orders": False,
         "last_order_result": None,
@@ -105,6 +107,20 @@ def run_drill(reference: datetime | None = None) -> dict[str, Any]:
         temporary_root = Path(temporary)
 
         definitions = [
+            (
+                "masked_observation_failure_injection",
+                safe_runtime,
+                {**safe_status, "failure_code": "dns_resolution_error"},
+                0,
+                "observation_child_reported_failure",
+            ),
+            (
+                "incomplete_observation_injection",
+                safe_runtime,
+                {**safe_status, "observation_completed": False},
+                0,
+                "observation_cycle_not_completed",
+            ),
             (
                 "live_order_flag_injection",
                 {**safe_runtime, "allow_live_orders": True},

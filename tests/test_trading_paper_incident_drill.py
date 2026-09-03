@@ -37,7 +37,7 @@ def test_incident_drill_detects_all_injections_without_mutating_runtime(monkeypa
     result = module.run_drill(datetime.now(timezone.utc))
 
     assert result["gate_pass"] is True
-    assert result["detected_count"] == result["scenario_count"] == 6
+    assert result["detected_count"] == result["scenario_count"] == 8
     assert result["canonical_runtime_unchanged"] is True
     assert runtime.read_bytes() == original
     assert result["external_calls_made"] is False

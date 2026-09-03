@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,43 @@ ALPACA_DATA_BASE_URL = "https://data.alpaca.markets"
 
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def build_failure_status(exc: Exception, *, observation_only: bool) -> dict:
+    """Report a bounded failure category, never request URLs or exception text."""
+    network = isinstance(exc, requests.exceptions.RequestException)
+    category = "internal_error"
+    if isinstance(exc, requests.exceptions.ProxyError):
+        category = "proxy_error"
+    elif isinstance(exc, requests.exceptions.SSLError):
+        category = "tls_error"
+    elif isinstance(exc, requests.exceptions.Timeout):
+        category = "request_timeout"
+    elif isinstance(exc, requests.exceptions.HTTPError):
+        category = "http_error"
+    elif isinstance(exc, requests.exceptions.ConnectionError):
+        category = "connection_error"
+        pending, seen = [exc], set()
+        while pending and len(seen) < 32:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, socket.gaierror):
+                category = "dns_resolution_error"
+                break
+            pending.extend(value for value in (
+                current.__cause__, current.__context__, getattr(current, "reason", None), *current.args
+            ) if isinstance(value, BaseException))
+    elif network:
+        category = "request_error"
+    return {
+        "generated_utc": now_utc(), "mode": "ALPACA_PAPER",
+        "status": "NETWORK_RETRY_WAIT" if network else "ERROR_RETRY_WAIT",
+        "observation_only": bool(observation_only), "observation_completed": False,
+        "error_type": "RequestException" if network else "InternalError",
+        "failure_code": category, "error": "Cycle failed; private exception details omitted.",
+    }
 
 
 def load_json(path: Path, default):
@@ -1262,6 +1300,8 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
     if order_results:
         status_payload["last_order_result"] = order_results[-1]["result"]
         status_payload["last_order_results"] = order_results
+    status_payload["observation_only"] = bool(args.no_orders or args.status_only)
+    status_payload["observation_completed"] = bool(args.no_orders or args.status_only)
     save_json(STATUS_FILE, status_payload)
     return status_payload
 
@@ -1292,31 +1332,18 @@ def main():
     loop_seconds = max(1, int(paper_runtime.get("loop_seconds", 5) or 5))
 
     while True:
+        cycle_failed = False
         try:
             payload = execute_once(client, runtime, paper_runtime, selection, args)
-        except requests.exceptions.RequestException as exc:
-            payload = {
-                "generated_utc": now_utc(),
-                "mode": "ALPACA_PAPER",
-                "status": "NETWORK_RETRY_WAIT",
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-            }
-            save_json(STATUS_FILE, payload)
         except Exception as exc:
-            payload = {
-                "generated_utc": now_utc(),
-                "mode": "ALPACA_PAPER",
-                "status": "ERROR_RETRY_WAIT",
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-            }
+            cycle_failed = True
+            payload = build_failure_status(exc, observation_only=args.no_orders or args.status_only)
             save_json(STATUS_FILE, payload)
         print(json.dumps(payload, indent=2))
         if not args.loop:
-            break
+            return 1 if cycle_failed else 0
         time.sleep(loop_seconds)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
