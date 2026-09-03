@@ -1,12 +1,15 @@
 import hashlib
 import importlib.util
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from live_promotion_fixtures import write_promotion_audit, current_process_binding
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "code") not in sys.path:
+    sys.path.insert(0, str(ROOT / "code"))
 RUNTIME_LOCK = ROOT / "code" / "runtime_live_lock.py"
 RISK_AUDIT = ROOT / "code" / "ops" / "BUILD_TRADING_CODE_RISK_AUDIT.py"
 REBUILD = ROOT / "code" / "REBUILD_FULL_ADAPTIVE_LIVE_STACK.py"

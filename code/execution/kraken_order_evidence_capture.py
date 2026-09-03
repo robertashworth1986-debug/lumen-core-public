@@ -114,8 +114,15 @@ class KrakenOrderEvidenceTransport:
 
     def _fetch(self, endpoint, parameters):
         # This second boundary also protects direct callers of the helper.
-        if not isinstance(parameters, dict):
+        if type(parameters) is not dict:
             raise CaptureError("capture_parameters_not_allowed")
+        # Snapshot before validation/approval: caller aliases must not change the
+        # signed request after the callback approved a different parameter set.
+        parameters = parameters.copy()
+        if any(type(key) is not str or type(value) is not str for key, value in parameters.items()):
+            raise CaptureError("capture_parameters_not_allowed")
+        if type(endpoint) is not str:
+            raise CaptureError("capture_endpoint_not_allowed")
         if endpoint == "/0/private/QueryOrders":
             expected = {"txid", "trades", "consolidate_taker", "rebase_multiplier"}
             valid = (set(parameters) == expected and parameters.get("trades") == "true"

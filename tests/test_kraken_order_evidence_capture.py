@@ -147,6 +147,90 @@ def test_approval_callback_cannot_mutate_the_actual_request(monkeypatch):
     assert session.calls[0][0] == module.ORIGIN + "/0/private/QueryOrders"
 
 
+@pytest.mark.parametrize("mutate_on_check", [1, 2])
+@pytest.mark.parametrize("endpoint,parameters,field,replacement", [
+    ("/0/private/QueryOrders", {"txid": "fixture-order", "trades": "true",
+      "consolidate_taker": "false", "rebase_multiplier": "base"}, "txid", "other-order"),
+    ("/0/private/QueryTrades", {"txid": "fixture-fill", "trades": "false",
+      "rebase_multiplier": "base"}, "txid", "other-fill"),
+    ("/0/public/AssetPairs", {"pair": "XBTUSD"}, "pair", "ETHUSD"),
+])
+def test_caller_parameter_alias_cannot_change_approved_scope(monkeypatch, mutate_on_check,
+                                                           endpoint, parameters, field, replacement):
+    parameters = dict(parameters)
+    original = dict(parameters)
+    observed = []
+    def approve(scope):
+        observed.append(deepcopy(scope))
+        if len(observed) == mutate_on_check:
+            parameters[field] = replacement
+            parameters["nonce"] = "unapproved-nonce"
+        return True
+    client, session, _ = transport(monkeypatch, approve)
+    session.on_request = lambda url, kwargs: Response(b'{"error":[],"result":{}}')
+    _, receipt = client._fetch(endpoint, parameters)
+    assert len(observed) == 2
+    assert observed[0] == observed[1]
+    assert observed[0]["parameters"] == original
+    assert receipt["parameters"] == original
+    sent = session.calls[0][1]
+    actual = dict(sent["data"] if "/private/" in endpoint else sent["params"])
+    nonce = actual.pop("nonce", None)
+    assert actual == original
+    if "/private/" in endpoint:
+        assert nonce != "unapproved-nonce"
+        import hmac
+        from urllib.parse import urlencode
+        body = urlencode(sent["data"])
+        message = endpoint.encode() + hashlib.sha256((nonce + body).encode()).digest()
+        expected = base64.b64encode(hmac.new(b"SYNTHETIC_SECRET_ONLY", message, hashlib.sha512).digest()).decode()
+        assert sent["headers"]["API-Sign"] == expected
+
+
+@pytest.mark.parametrize("parameters", [
+    {"txid": None}, {"txid": 1}, {"txid": []}, {"txid": {"id": "fixture-order"}},
+    {"txid": b"fixture-order"}, {"txid": "fixture-order", "trades": True},
+    {1: "fixture-order"}, [], None,
+])
+def test_malformed_parameter_types_fail_before_approval_and_signing(monkeypatch, parameters):
+    client, session, approval = transport(monkeypatch)
+    with pytest.raises(module.CaptureError, match="capture_parameters_not_allowed"):
+        client._fetch("/0/private/QueryOrders", parameters)
+    approval.assert_not_called()
+    assert session.calls == []
+
+
+def test_dictionary_and_string_subclasses_are_not_executed(monkeypatch):
+    class DynamicDictionary(dict):
+        def copy(self):
+            raise AssertionError("untrusted dictionary method executed")
+    class DynamicString(str):
+        def split(self, *args):
+            raise AssertionError("untrusted string method executed")
+    client, session, approval = transport(monkeypatch)
+    for parameters in (DynamicDictionary(pair="XBTUSD"), {"pair": DynamicString("XBTUSD")}):
+        with pytest.raises(module.CaptureError, match="capture_parameters_not_allowed"):
+            client._fetch("/0/public/AssetPairs", parameters)
+    approval.assert_not_called()
+    assert session.calls == []
+
+
+def test_parameters_are_frozen_before_transport_lock_wait(monkeypatch):
+    parameters = {"pair": "XBTUSD"}
+    class MutateDuringLockAcquisition:
+        def __enter__(self):
+            parameters.clear()
+            parameters.update(pair="ETHUSD", extra="unapproved")
+        def __exit__(self, *args):
+            return False
+    client, session, approval = transport(monkeypatch)
+    client._lock = MutateDuringLockAcquisition()
+    _, receipt = client._fetch("/0/public/AssetPairs", parameters)
+    assert receipt["parameters"] == {"pair": "XBTUSD"}
+    assert session.calls[0][1]["params"] == {"pair": "XBTUSD"}
+    assert all(call.args[0]["parameters"] == {"pair": "XBTUSD"} for call in approval.call_args_list)
+
+
 @pytest.mark.parametrize("endpoint", ["/0/private/AddOrder", "/0/private/CancelOrder", "/0/private/Withdraw",
     "/0/private/QueryOrders?txid=other", "/0/private/../private/AddOrder", "https://attacker.invalid"])
 def test_even_direct_helpers_cannot_dispatch_mutations(monkeypatch, endpoint):
