@@ -453,7 +453,7 @@ def test_recovery_window_exposes_current_streak_without_overriding_failed_histor
         },
     }
 
-    summary = module.summarize(rows, {"chain_valid": True}, policy)
+    summary = module.summarize(rows, {"chain_valid": True}, policy, reference=start + timedelta(minutes=10))
     recovery = summary["recovery_window"]
 
     assert summary["paper_history_gate_pass"] is False

@@ -519,7 +519,12 @@ def trailing_recovery_window(
     rows: list[dict[str, Any]],
     verification: dict[str, Any],
     policy: dict[str, Any],
+    *,
+    reference: datetime | None = None,
 ) -> dict[str, Any]:
+    observed_at = reference or now_utc()
+    if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+        raise ValueError("Recovery reference must be timezone-aware")
     interval = max(int(policy.get("sample_interval_seconds") or 300), 1)
     configured_gaps = [
         float((policy.get(name) or {}).get("maximum_gap_seconds") or 0)
@@ -527,12 +532,15 @@ def trailing_recovery_window(
     ]
     positive_gaps = [value for value in configured_gaps if value > 0]
     allowed_gap = min(positive_gaps) if positive_gaps else float(interval * 2)
+    latest_bucket = parse_utc(rows[-1].get("bucket_utc")) if rows else None
+    latest_age = (observed_at - latest_bucket).total_seconds() if latest_bucket else None
+    observation_fresh = latest_age is not None and 0 <= latest_age <= allowed_gap
 
     def qualifies(row: dict[str, Any]) -> bool:
         return bool(
             row.get("healthy") is True
-            and row.get("unsafe_claim_observed") is not True
-            and row.get("execution_authorized_observed") is not True
+            and row.get("unsafe_claim_observed") is False
+            and row.get("execution_authorized_observed") is False
             and parse_utc(row.get("bucket_utc")) is not None
         )
 
@@ -578,6 +586,14 @@ def trailing_recovery_window(
         duration_key="minimum_observation_days",
     )
 
+    freshness_check = check_row(
+        "latest_observation_fresh",
+        observation_fresh,
+        f"age_seconds={latest_age}; maximum={allowed_gap}; future timestamps rejected",
+    )
+    paper_checks.append(dict(freshness_check))
+    production_checks.append(dict(freshness_check))
+
     def last_bucket_for(key: str, expected: Any) -> str | None:
         for row in reversed(rows):
             if row.get(key) is expected:
@@ -588,7 +604,15 @@ def trailing_recovery_window(
     paper_complete = bool(streak) and all(row["passed"] for row in paper_checks)
     production_complete = bool(streak) and all(row["passed"] for row in production_checks)
     status = (
-        "CURRENTLY_UNHEALTHY"
+        "BLOCKED_HISTORY_CHAIN_INVALID"
+        if verification.get("chain_valid") is not True
+        else "NO_HISTORY"
+        if not rows
+        else "INVALID_RECOVERY_OBSERVATION_TIME"
+        if latest_age is None or latest_age < 0
+        else "STALE_RECOVERY_OBSERVATION"
+        if not observation_fresh
+        else "CURRENTLY_UNHEALTHY"
         if not streak and rows
         else "NO_HISTORY"
         if not rows
@@ -604,6 +628,9 @@ def trailing_recovery_window(
         "authoritative_history_gate_override": False,
         "break_reason": break_reason,
         "maximum_contiguous_gap_seconds": allowed_gap,
+        "observation_fresh": observation_fresh,
+        "freshness_checked_utc": iso_utc(observed_at),
+        "latest_observation_age_seconds": latest_age,
         "metrics": metrics,
         "segment_anchor": {
             "first_previous_terminal_sha256": (
@@ -628,7 +655,7 @@ def trailing_recovery_window(
     }
 
 
-def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: dict[str, Any], *, reference: datetime | None = None) -> dict[str, Any]:
     metrics = history_metrics(
         rows,
         chain_valid=verification.get("chain_valid") is True,
@@ -649,7 +676,7 @@ def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: 
         "paper_history_gate_pass": all(row["passed"] for row in paper_checks),
         "production_history_checks": production_checks,
         "production_history_gate_pass": all(row["passed"] for row in production_checks),
-        "recovery_window": trailing_recovery_window(rows, verification, policy),
+        "recovery_window": trailing_recovery_window(rows, verification, policy, reference=reference),
     }
 
 
@@ -728,7 +755,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
     bucket = floor_bucket(observed_at, interval)
     bucket_utc = iso_utc(bucket)
     appended = False
-    pre_append_summary = summarize(rows, verification, policy)
+    pre_append_summary = summarize(rows, verification, policy, reference=observed_at)
     history_sealed = bool(
         policy.get("seal_history_on_production_gate") is True
         and pre_append_summary["production_history_gate_pass"]
@@ -755,7 +782,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         appended = True
         rows, verification = read_history(active_history_file, genesis_previous)
 
-    summary = summarize(rows, verification, policy)
+    summary = summarize(rows, verification, policy, reference=observed_at)
     history_sealed = bool(
         policy.get("seal_history_on_production_gate") is True
         and summary["production_history_gate_pass"]

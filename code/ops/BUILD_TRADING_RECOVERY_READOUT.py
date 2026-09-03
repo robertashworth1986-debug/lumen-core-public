@@ -31,11 +31,16 @@ def assemble_readout(
     history_path: Path,
     rows: list[dict[str, Any]],
     verification: dict[str, Any],
+    *,
+    reference: datetime | None = None,
 ) -> dict[str, Any]:
+    observed_at = reference or datetime.now(timezone.utc)
+    if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+        raise ValueError("Recovery reference must be timezone-aware")
     if verification.get("chain_valid") is not True:
         return {
             "schema": "trading_recovery_window_readout_v1",
-            "generated_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "generated_utc": collector.iso_utc(observed_at),
             "status": "BLOCKED_HISTORY_CHAIN_INVALID",
             "epoch_id": epoch.get("epoch_id"),
             "history": verification,
@@ -43,10 +48,10 @@ def assemble_readout(
             "execution_authorized": False,
         }
 
-    full_summary = collector.summarize(rows, verification, policy)
+    full_summary = collector.summarize(rows, verification, policy, reference=observed_at)
     return {
         "schema": "trading_recovery_window_readout_v1",
-        "generated_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "generated_utc": collector.iso_utc(observed_at),
         "status": full_summary["recovery_window"]["status"],
         "epoch_id": epoch.get("epoch_id"),
         "history_path": collector.relative(history_path),
