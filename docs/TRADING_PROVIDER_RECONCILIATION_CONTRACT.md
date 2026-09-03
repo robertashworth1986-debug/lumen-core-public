@@ -38,10 +38,30 @@ The output binds all five input byte sequences with SHA-256 hashes. It retains `
 - Daily realized PnL, tax accounting, profit, independent validation or permission to resume trading.
 - Automatic recovery. Even consistent records leave the pending-order barrier in place, with `journal_clear_authorized=false` and `execution_authorized=false`.
 
+## Explicit Read-Only Capture API
+
+`code/execution/kraken_order_evidence_capture.py` implements the next capture component without importing the live engine or broadening its transport permissions. Nothing captures on import or through its CLI. A trusted operator integration must explicitly construct `KrakenOrderEvidenceTransport` with credentials and an action-time approval callback, then call `capture_order_bundle` on a newly prepared private export. No environment/key-file discovery is implemented. This callback has NOT been connected to the deployed HumanUnlock controller; an always-true callback is acceptable only in synthetic tests, never as a substitute for real approval.
+
+The callback receives the purpose, fixed origin, exact endpoint/parameters and credential fingerprint before signing and again before dispatch, and must return the literal `True`. Callback exceptions and revocation stop dispatch. The three permitted routes are QueryOrders, QueryTrades and AssetPairs; direct helper calls cannot use order/cancel/funding routes or broaden the parameter sets. Private transport pins `https://api.kraken.com`, requests TLS verification, disables environment proxy configuration and redirects, bounds each response to 4 MB, and does not retry or reset a nonce on errors. Prefer a dedicated query-only key with one owner of its nonce sequence. Key permissions and legal account ownership are not inferred from a successful response.
+
+The prepared export initially contains only the clean rollback-mode `journal.sqlite` backup and `client_order_id.txt`. The API validates the stored acknowledged attempt before any request. It obtains one terminal order with non-consolidated trade IDs and base-unit representation, queries exactly those fill IDs in batches of at most 20 (maximum 1,000 fills for a bounded run), obtains the requested pair metadata, and queries the order again. A changing order, an incomplete batch or a provider error stops the result from being marked consistent. Nonterminal orders are retained for inspection but are not reconciled. No journal clearing is performed.
+
+Original response files and private endpoint/parameter/time/hash receipts are preserved. `query_trades.json` is explicitly a derived exact union of the disjoint raw batches, not a claimed original single HTTP response. For an unfilled cancellation its empty result derives from the explicit empty order fill list; the tool never issues a broad empty-ID trades query. Partial captures remain in place with a blocked manifest. Existing export files are never overwritten or silently retried; prepare a new authorized snapshot for another attempt.
+
+The separate offline capture verifier checks raw-response hashes, exact requested order/fill sets, per-request timestamps, a consistent credential fingerprint, the unchanged initial/final order, pair scope, the derived fill union and a fresh run of the existing offline reconciliation. It rejects inconsistent status/authority assertions. Use this verifier for captured packages rather than treating the five-file check alone as verification of capture provenance:
+
+```powershell
+python C:/LumaTrader/INSTITUTIONAL_STACK_V2/code/execution/kraken_order_evidence_capture.py --verify-bundle E:/LumaProofVault/PRIVATE_ORDER_REVIEW
+```
+
+All export files and manifests are PRIVATE and must remain outside public repositories, dashboards and reviewer mirrors. The capture API expects the operator to supply a directory with appropriate private filesystem permissions; it does not establish Windows ACLs. Only the source, tests and this contract are eligible for the bounded private reviewer mirror.
+
+Validation to date uses mocked HTTP and synthetic journal records only. Local timestamps, credential hashes and TLS-request settings are custody metadata, not provider-signed attestations, independent validation or proof that the API key belongs to the account named by an operator. `provider_authenticity_verified`, `credential_permissions_verified`, `accounting_complete`, `journal_clear_authorized` and `execution_authorized` remain false. Deployment/controller integration, an approved real capture and ledger/inventory reconciliation are still required.
+
 ## Required Next Integration
 
-1. Build a separately reviewed read-only provider capture path with exact account/wallet scope, capture timestamps, request parameters and raw-response custody. Existing transport allowlists are unchanged by this work.
-2. Capture QueryOrders with the related trades included, QueryTrades for exactly those IDs, and AssetPairs alias metadata. Use compatible taker-consolidation and rebase settings; mismatched representations must not be papered over with guessed tolerances.
+1. Review and bind the implemented capture API to the trusted action-time approval controller. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
+2. Run an explicitly approved capture through the fixed QueryOrders/QueryTrades/AssetPairs routes and verify the original batches offline. The current implementation fixes non-consolidated order trade IDs and base-unit representation. Establish account/wallet ownership and resolve provider-specific representation mismatches without guessed tolerances.
 3. Reconcile fee debits and asset movements against the ledger and inventory. Complete pagination, corrections and opening cost basis are required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
 4. Establish an operator-reviewed, durable reconciliation transition that cannot duplicate an order, discard partial exposure or erase unresolved events. No such clearing transition is implemented here.
 5. Exercise the complete capture/reconcile/recovery flow against approved real evidence and independent replay before promotion. Synthetic test passes are not provider validation.
@@ -57,3 +77,5 @@ Checked September 3, 2026:
 - [SQLite database file format](https://www.sqlite.org/fileformat.html) and [read-only WAL databases](https://www.sqlite.org/wal.html): header offsets 18/19 identify WAL mode; a read-only WAL connection can create sidecars, so the offline reviewer rejects this format rather than modifying an export.
 
 Verification: `tests/test_order_record_reconciliation.py` exercises synthetic source responses and temporary journals, including unchanged database bytes, a still-blocked second submission, per-fill buy/sell limit violations, malformed/missing/oversized inputs, changing exports, and the actual offline CLI subprocess. These fixtures are not captured provider evidence or an independent reviewer receipt.
+
+`tests/test_kraken_order_evidence_capture.py` exercises the actual capture/transport code with mocked HTTP, per-request approval/revocation, mutation-route denial, redirects/errors/oversize responses, split fill batches, unfilled cancellation, changing provider records, retained failure manifests, immutable prepared inputs, and the actual offline capture-verifier subprocess.

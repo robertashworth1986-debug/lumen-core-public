@@ -1,0 +1,373 @@
+"""Production capture code with fake HTTP only. No credentials or accounts used."""
+import base64
+import hashlib
+import importlib.util
+import json
+import sqlite3
+import subprocess
+import sys
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from test_order_record_reconciliation import records, encode, bundle as full_bundle
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "code/execution"))
+spec = importlib.util.spec_from_file_location("kraken_evidence_capture_test", ROOT / "code/execution/kraken_order_evidence_capture.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class Response:
+    status_code = 200
+    history = []
+    def __init__(self, raw):
+        self.raw = raw
+        self.closed = False
+    def iter_content(self, size):
+        yield self.raw
+    def close(self):
+        self.closed = True
+
+
+class Session:
+    def __init__(self):
+        self.values = records()
+        self.calls = []
+        self.responses = []
+        self.trust_env = True
+        self.order_calls = 0
+        self.on_request = None
+    def _response(self, url, kwargs):
+        self.calls.append((url, deepcopy(kwargs)))
+        if self.on_request:
+            return self.on_request(url, kwargs)
+        if url.endswith("/QueryOrders"):
+            self.order_calls += 1
+            raw = encode(self.values[2])
+        elif url.endswith("/QueryTrades"):
+            raw = encode({key: self.values[3][key] for key in kwargs["data"]["txid"].split(",")})
+        elif url.endswith("/AssetPairs"):
+            raw = encode(self.values[4])
+        else:
+            raise AssertionError("Unapproved endpoint")
+        response = Response(raw)
+        self.responses.append(response)
+        return response
+    def post(self, url, **kwargs):
+        return self._response(url, kwargs)
+    def get(self, url, **kwargs):
+        return self._response(url, kwargs)
+    def close(self):
+        pass
+
+
+def transport(monkeypatch, approval=None):
+    session = Session()
+    monkeypatch.setattr(module.requests, "Session", lambda: session)
+    approve = approval if approval is not None else Mock(return_value=True)
+    client = module.KrakenOrderEvidenceTransport(api_key="SYNTHETIC_KEY_ONLY",
+        api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(), approval_check=approve)
+    return client, session, approve
+
+
+def prepared(tmp_path):
+    client_id = full_bundle(tmp_path)
+    for name in ("query_orders.json", "query_trades.json", "asset_pairs.json"):
+        (tmp_path / name).unlink()
+    return client_id
+
+
+def test_approved_capture_flows_into_existing_offline_reviewer_without_clearing(tmp_path, monkeypatch):
+    client_id = prepared(tmp_path)
+    journal_before = (tmp_path / "journal.sqlite").read_bytes()
+    client, session, approval = transport(monkeypatch)
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["status"] == "CAPTURED_CONSISTENT" and result["consistent"]
+    assert result["captured_response_count"] == 4
+    assert len(session.calls) == 4 and approval.call_count == 8
+    assert session.trust_env is False
+    assert all(response.closed for response in session.responses)
+    for url, kwargs in session.calls:
+        assert url.startswith("https://api.kraken.com/0/")
+        assert kwargs["allow_redirects"] is False and kwargs["verify"] is True
+        assert kwargs["stream"] is True
+        if "/public/" in url:
+            assert kwargs["headers"] == {}
+    manifest = json.loads((tmp_path / "capture_manifest.json").read_bytes())
+    assert manifest["status"] == "CAPTURED_CONSISTENT"
+    for receipt in manifest["responses"]:
+        raw = (tmp_path / receipt["file"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == receipt["response_sha256"]
+        assert receipt["started_utc"] <= receipt["completed_utc"]
+        assert "nonce" not in receipt["parameters"]
+    persisted = b"".join(p.read_bytes() for p in tmp_path.iterdir())
+    assert b"SYNTHETIC_KEY_ONLY" not in persisted and b"SYNTHETIC_SECRET_ONLY" not in persisted
+    assert client_id not in json.dumps(result) and "fixture-order" not in json.dumps(result)
+    assert (tmp_path / "journal.sqlite").read_bytes() == journal_before
+    assert module.reconcile_bundle(tmp_path)["consistent"]
+    assert module.verify_captured_bundle(tmp_path)["capture_custody_verified"]
+    from order_submission_journal import OrderSubmissionJournal
+    send = Mock()
+    assert OrderSubmissionJournal(tmp_path / "journal.sqlite").submit(records()[0], send)["submission_state"] == "BLOCKED_PENDING"
+    send.assert_not_called()
+    for flag in ("execution_authorized", "journal_clear_authorized", "accounting_complete",
+                 "provider_authenticity_verified", "credential_permissions_verified"):
+        assert result[flag] is False
+
+
+@pytest.mark.parametrize("approval", [False, 1, "true", None, {"approved": True}])
+def test_approval_must_be_exact_true_before_any_http(tmp_path, monkeypatch, approval):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch, Mock(return_value=approval))
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["exact_capture_approval_required"]
+    assert not session.calls and result["captured_response_count"] == 0
+
+
+def test_approval_revocation_between_signing_and_dispatch_blocks_http(monkeypatch):
+    client, session, _ = transport(monkeypatch, Mock(side_effect=[True, False]))
+    with pytest.raises(module.CaptureError, match="exact_capture_approval_required"):
+        client.query_order("fixture-order")
+    assert not session.calls
+
+
+def test_approval_callback_cannot_mutate_the_actual_request(monkeypatch):
+    def approve(scope):
+        scope["origin"] = "https://attacker.invalid"
+        scope["parameters"]["txid"] = "wrong"
+        return True
+    client, session, _ = transport(monkeypatch, approve)
+    client.query_order("fixture-order")
+    assert session.calls[0][1]["data"]["txid"] == "fixture-order"
+    assert session.calls[0][0] == module.ORIGIN + "/0/private/QueryOrders"
+
+
+@pytest.mark.parametrize("endpoint", ["/0/private/AddOrder", "/0/private/CancelOrder", "/0/private/Withdraw",
+    "/0/private/QueryOrders?txid=other", "/0/private/../private/AddOrder", "https://attacker.invalid"])
+def test_even_direct_helpers_cannot_dispatch_mutations(monkeypatch, endpoint):
+    client, session, approval = transport(monkeypatch)
+    with pytest.raises(module.CaptureError, match="capture_endpoint_not_allowed"):
+        client._fetch(endpoint, {})
+    assert not session.calls
+    approval.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["redirect", "http_error", "oversize", "network", "nonce_error", "malformed"])
+def test_provider_failures_are_not_retried_or_relabelled_consistent(tmp_path, monkeypatch, kind):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    def fail(url, kwargs):
+        if kind == "network":
+            raise OSError("PRIVATE_EXCEPTION_KEY")
+        response = Response(encode(session.values[2]))
+        if kind == "redirect":
+            response.status_code = 302
+        elif kind == "http_error":
+            response.status_code = 503
+        elif kind == "oversize":
+            response.raw = b"x" * (module.MAX_RESPONSE + 1)
+        elif kind == "nonce_error":
+            response.raw = b'{"error":["EAPI:Invalid nonce"],"result":{}}'
+        elif kind == "malformed":
+            response.raw = b"PRIVATE_EXCEPTION_KEY"
+        return response
+    session.on_request = fail
+    result = module.capture_order_bundle(tmp_path, client)
+    assert not result["consistent"] and result["status"] == "BLOCKED"
+    assert len(session.calls) == 1
+    assert "PRIVATE_EXCEPTION_KEY" not in json.dumps(result)
+    assert (tmp_path / "capture_manifest.json").exists()
+
+
+def test_full_fill_set_is_captured_in_twenty_id_batches(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    fill = session.values[3]["fixture-fill-1"]
+    session.values[3].clear()
+    for i in range(40):
+        session.values[3][f"fill-{i}"] = {**fill, "vol": "0.05", "price": "99.5", "cost": "4.975", "fee": "0.01"}
+    session.values[2]["fixture-order"]["trades"] = list(session.values[3])
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["consistent"] and result["captured_response_count"] == 5
+    batches = [kwargs["data"]["txid"].split(",") for url, kwargs in session.calls if url.endswith("/QueryTrades")]
+    assert list(map(len, batches)) == [20, 20]
+    assert set(batches[0]).isdisjoint(batches[1])
+    aggregate = json.loads((tmp_path / "query_trades.json").read_bytes())
+    assert len(aggregate["result"]) == 40
+
+
+def test_unfilled_cancellation_records_empty_union_without_querying_all_trades(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    session.values[2]["fixture-order"].update(status="canceled", vol_exec="0", cost="0", fee="0", trades=[])
+    session.values[3].clear()
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["consistent"] and len(session.calls) == 3
+    assert not any(url.endswith("/QueryTrades") for url, _ in session.calls)
+    manifest = json.loads((tmp_path / "capture_manifest.json").read_bytes())
+    assert manifest["derived_files"]["query_trades.json"]["empty_fill_set_from_order"] is True
+
+
+def test_changed_order_and_incomplete_fill_response_fail_closed(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    call_count = 0
+    def change(url, kwargs):
+        nonlocal call_count
+        call_count += 1
+        if url.endswith("/QueryOrders"):
+            order = deepcopy(session.values[2])
+            if call_count > 1:
+                order["fixture-order"]["fee"] = "1"
+            return Response(encode(order))
+        if url.endswith("/QueryTrades"):
+            return Response(encode(session.values[3]))
+        return Response(encode(session.values[4]))
+    session.on_request = change
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["order_changed_during_capture"]
+    assert not (tmp_path / "query_trades.json").exists()
+
+
+def test_capture_never_overwrites_or_reuses_a_previous_attempt(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    session.calls.clear()
+    assert module.capture_order_bundle(tmp_path, client)["reasons"] == ["fresh_prepared_export_required"]
+    assert not session.calls and before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def test_prepared_journal_tampering_is_rejected_before_network(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    with sqlite3.connect(tmp_path / "journal.sqlite") as connection:
+        connection.execute("UPDATE attempts SET request_json='{}'")
+    client, session, _ = transport(monkeypatch)
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["acknowledged_prepared_export_required"]
+    assert not session.calls
+
+
+@pytest.mark.parametrize("damage", ["raw_batch", "derived_fill", "missing_receipt", "request_scope",
+    "timestamp", "fingerprint", "traversal", "stale_review", "duplicate_json", "pair_scope", "summary_authority"])
+def test_capture_verifier_rejects_broken_custody(tmp_path, monkeypatch, damage):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    path = tmp_path / "capture_manifest.json"
+    manifest = json.loads(path.read_bytes())
+    if damage == "raw_batch":
+        (tmp_path / "query_trades_batch_000.json").write_bytes(b"changed")
+    elif damage == "derived_fill":
+        (tmp_path / "query_trades.json").write_bytes(encode({}))
+    elif damage == "missing_receipt":
+        manifest["responses"].pop(1)
+    elif damage == "request_scope":
+        manifest["responses"][0]["parameters"]["txid"] = "another-order"
+    elif damage == "timestamp":
+        manifest["responses"][0]["started_utc"] = "2999-01-01T00:00:00+00:00"
+    elif damage == "fingerprint":
+        manifest["responses"][1]["credential_sha256"] = "0" * 64
+    elif damage == "traversal":
+        manifest["responses"][1]["file"] = "../../private-file"
+    elif damage == "stale_review":
+        manifest["offline_review"]["execution_authorized"] = True
+    elif damage == "pair_scope":
+        manifest["responses"][-2]["parameters"]["pair"] = "WRONG"
+    elif damage == "summary_authority":
+        manifest["summary"]["journal_clear_authorized"] = True
+    if damage == "duplicate_json":
+        raw = json.dumps(manifest)
+        path.write_text('{"status":"CAPTURED_CONSISTENT",' + raw[1:])
+    else:
+        path.write_text(json.dumps(manifest))
+    result = module.verify_captured_bundle(tmp_path)
+    assert result["capture_custody_verified"] is False and result["consistent"] is False
+
+
+def test_actual_capture_verifier_cli_is_offline_and_does_not_mutate_bundle(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    completed = subprocess.run([sys.executable, str(ROOT / "code/execution/kraken_order_evidence_capture.py"),
+                                "--verify-bundle", str(tmp_path)], capture_output=True, text=True, timeout=15)
+    assert completed.returncode == 0 and not completed.stderr
+    assert json.loads(completed.stdout)["capture_custody_verified"]
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert str(tmp_path) not in completed.stdout and "fixture-order" not in completed.stdout
+
+
+def test_missing_fill_in_batch_retains_raw_failure_and_never_builds_union(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    def incomplete(url, kwargs):
+        return Response(encode(session.values[2] if url.endswith("/QueryOrders") else {}))
+    session.on_request = incomplete
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["captured_fill_set_mismatch"]
+    assert len(session.calls) == 2
+    assert (tmp_path / "query_trades_batch_000.json").is_file()
+    assert not (tmp_path / "query_trades.json").exists()
+    assert json.loads((tmp_path / "capture_manifest.json").read_bytes())["status"] == "BLOCKED"
+
+
+def test_nonterminal_order_stops_after_first_read(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    session.values[2]["fixture-order"]["status"] = "open"
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["captured_order_not_terminal"]
+    assert len(session.calls) == 1 and (tmp_path / "query_orders_initial.json").is_file()
+
+
+def test_storage_failure_does_not_report_a_successful_capture(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    original = Path.open
+    def failing_open(path, *args, **kwargs):
+        if path.name == "capture_manifest.json":
+            raise OSError("PRIVATE_STORAGE_DETAIL")
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", failing_open)
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["capture_manifest_not_persisted"]
+    assert result["consistent"] is False and result["status"] == "BLOCKED"
+    assert "PRIVATE_STORAGE_DETAIL" not in json.dumps(result)
+
+
+def test_approval_exception_is_redacted_and_cannot_reach_network(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch, Mock(side_effect=RuntimeError("PRIVATE_CONTROLLER_DETAIL")))
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["exact_capture_approval_required"]
+    assert not session.calls and "PRIVATE_CONTROLLER_DETAIL" not in json.dumps(result)
+
+
+def test_private_nonces_increase_and_are_not_saved_in_scope(monkeypatch):
+    monkeypatch.setattr(module.time, "time_ns", lambda: 1000)
+    client, session, _ = transport(monkeypatch)
+    _, first = client.query_order("fixture-order")
+    _, second = client.query_order("fixture-order")
+    assert [kwargs["data"]["nonce"] for _, kwargs in session.calls] == ["1000", "1001"]
+    assert "nonce" not in first["parameters"] and "nonce" not in second["parameters"]
+    assert session.calls[0][1]["headers"]["API-Sign"] != session.calls[1][1]["headers"]["API-Sign"]
+
+
+def test_raw_batch_changed_during_offline_review_cannot_retain_custody_pass(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    original = module.reconcile_bundle
+    def change(root):
+        result = original(root)
+        (root / "query_trades_batch_000.json").write_bytes(b"changed-after-first-read")
+        return result
+    monkeypatch.setattr(module, "reconcile_bundle", change)
+    assert not module.verify_captured_bundle(tmp_path)["capture_custody_verified"]
