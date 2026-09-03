@@ -71,7 +71,8 @@ def transport(monkeypatch, approval=None):
     monkeypatch.setattr(module.requests, "Session", lambda: session)
     approve = approval if approval is not None else Mock(return_value=True)
     client = module.KrakenOrderEvidenceTransport(api_key="SYNTHETIC_KEY_ONLY",
-        api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(), approval_check=approve)
+        api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(), approval_check=approve,
+        approval_consume=Mock(return_value=True))
     return client, session, approve
 
 

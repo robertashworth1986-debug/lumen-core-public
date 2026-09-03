@@ -35,6 +35,11 @@ SOURCE_FILES = (
 )
 ZERO_HASH = "0" * 64
 RECONCILIATION_SOURCES = (
+    "code/governance/__init__.py",
+    "code/governance/external_action_gate.py",
+    "code/governance/kraken_capture_approval.py",
+    "tests/test_external_action_gate.py",
+    "tests/test_kraken_capture_approval.py",
     "code/execution/order_submission_journal.py",
     "code/execution/kraken_order_evidence_capture.py",
     "code/execution/kraken_ledger_reconciliation.py",
@@ -224,7 +229,8 @@ This section inventories source and tests only. The kit builder does not run the
 contact a provider, or establish successful reconciliation of a real account.
 When included, start with `snapshot/docs/TRADING_PROVIDER_RECONCILIATION_CONTRACT.md`.
 Inspect acknowledged-order intent and fills, native-asset ledger replay, whole-window linkage,
-partial/unfilled terminal orders, duplicate prevention, and source-mutation rejection.
+partial/unfilled terminal orders, duplicate prevention, source-mutation rejection, and
+the receipt-store binding that consumes one exact approval before each capture request.
 The included tests use synthetic records or mocked HTTP; do not run capture against a real
 account as part of this review. No credentials or raw account exports belong in this kit.
 

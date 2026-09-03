@@ -40,7 +40,7 @@ The output binds all five input byte sequences with SHA-256 hashes. It retains `
 
 ## Explicit Read-Only Capture API
 
-`code/execution/kraken_order_evidence_capture.py` implements the next capture component without importing the live engine or broadening its transport permissions. Nothing captures on import or through its CLI. A trusted operator integration must explicitly construct `KrakenOrderEvidenceTransport` with credentials and an action-time approval callback, then call `capture_order_bundle` on a newly prepared private export. No environment/key-file discovery is implemented. This callback has NOT been connected to the deployed HumanUnlock controller; an always-true callback is acceptable only in synthetic tests, never as a substitute for real approval.
+`code/execution/kraken_order_evidence_capture.py` implements the next capture component without importing the live engine or broadening its transport permissions. Nothing captures on import or through its CLI. A trusted operator integration must explicitly construct `KrakenOrderEvidenceTransport` with credentials, an action-time `approval_check` and a single-use `approval_consume` hook, then call `capture_order_bundle` on a newly prepared private export. Missing consumption hooks deny dispatch even when both checks return true. No environment/key-file discovery is implemented. The receipt-store adapter described below is implemented and tested but has NOT been connected to the deployed HumanUnlock controller; always-true hooks are acceptable only in synthetic tests, never as substitutes for real approval.
 
 The callback receives the purpose, fixed origin, exact endpoint/parameters and credential fingerprint before signing and again before dispatch, and must return the literal `True`. Callback exceptions and revocation stop dispatch. The three permitted routes are QueryOrders, QueryTrades and AssetPairs; direct helper calls cannot use order/cancel/funding routes or broaden the parameter sets. Private transport pins `https://api.kraken.com`, requests TLS verification, disables environment proxy configuration and redirects, bounds each response to 4 MB, and does not retry or reset a nonce on errors. Prefer a dedicated query-only key with one owner of its nonce sequence. Key permissions and legal account ownership are not inferred from a successful response.
 
@@ -118,11 +118,41 @@ HumanUnlock confirmation, rejects consumption before approval or at/after expiry
 and rejects timezone-naive consumption clocks. The default clock is sampled after
 the database write lock so a wait cannot silently preserve an expired approval.
 These checks are not authentication: the caller must authenticate the human and
-protect the database and injected clock. This generic store has not been bound to
-the capture callback, and its action allowlist was not expanded to enable capture.
+protect the database and injected clock.
+
+`code/governance/kraken_capture_approval.py` now binds this store to the capture
+hooks through `CaptureRequestApproval.check` and `.consume`. Its action type is
+`capture_order_evidence`, not live execution. The target fingerprint is the exact
+credential hash; the artifact hash binds purpose, pinned origin, endpoint, and
+exact string-valued parameters without case-folding record identifiers. Both the
+adapter and transport reject mutation routes and widened query parameters.
+`ExternalActionGate.check` validates but does not reserve or consume a receipt.
+Final consumption repeats the full scope/time/status checks atomically and commits
+before HTTP dispatch. Two callers sharing one receipt cannot both dispatch. A
+timeout, storage error or uncertain response after consumption does not restore it.
+
+One pre-issued receipt is required for EACH HTTP call, including separate receipts
+for the initial and final identical order query, and for each exact fill batch.
+A trusted controller must route each call to its matching receipt; these hooks do
+not issue approvals or authorize as-yet-unknown fill IDs automatically. The controller
+must authenticate the operator, bind and revalidate a reviewed `source_sha256`
+context containing implementation/prepared-export hashes and the private destination,
+check account scope/ACLs and maintain revocation policy. The adapter compares that
+supplied context digest; it does not derive, inspect or authenticate the context.
+Receipt checks are not reservations, and a completed consumption cannot cancel an
+already-dispatched request. There is no deployed issuance UI, controller route,
+capture-resumption mechanism or approved real-account capture in this change.
+
+The existing capture manifest format still establishes local custody only; its
+offline verifier does not cross-check the private approval database or certify
+human consent. Preserve the private receipt database for operator audit. Neither
+the database nor raw captures belong in public or private reviewer-source mirrors.
+Tests use temporary receipt databases and fake HTTP, including a complete four-call
+synthetic capture, replay/concurrency denial, scope mismatch, expiry at dispatch,
+and permanently consumed approval after network failure.
 
 The existing operational review kit now requires the journal, capture and ledger sources,
-their four focused test modules, and this contract in its hash-bound snapshot. Its
+their focused test modules, the receipt store/adapter and their tests, and this contract in its hash-bound snapshot. Its
 `provider_reconciliation_review` section records the copied source hashes and explicitly
 labels the evidence as source plus synthetic tests, not an authenticated account result.
 The kit builder does not execute these tests or perform a capture. The existing return
@@ -130,7 +160,7 @@ verifier rejects missing required snapshots and drift in any required current so
 Raw account exports remain excluded. This packaging does not change production gates,
 certify accounting completeness, clear the journal or grant execution authority.
 
-1. Review and bind the implemented capture API to the trusted action-time approval controller. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
+1. Review and deploy the implemented receipt adapter through the trusted action-time approval controller, including exact per-call receipt routing and source-context revalidation. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
 2. Run an explicitly approved capture through the fixed QueryOrders/QueryTrades/AssetPairs routes and verify the original batches offline. The current implementation fixes non-consolidated order trade IDs and base-unit representation. Establish account/wallet ownership and resolve provider-specific representation mismatches without guessed tolerances.
 3. Bind approved ledger/boundary capture and order capture to the implemented composed order/fill/ledger reviewer, using a complete common window and authenticated account scope. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
 4. Establish an operator-reviewed, durable reconciliation transition that cannot duplicate an order, discard partial exposure or erase unresolved events. No such clearing transition is implemented here.

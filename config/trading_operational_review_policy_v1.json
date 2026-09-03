@@ -2,6 +2,11 @@
   "schema": "trading_operational_review_policy_v1",
   "prospective_protocol_path": "config/trading_prospective_after_cost_protocol_v1.json",
   "required_sources": [
+    "code/governance/__init__.py",
+    "code/governance/external_action_gate.py",
+    "code/governance/kraken_capture_approval.py",
+    "tests/test_external_action_gate.py",
+    "tests/test_kraken_capture_approval.py",
     "code/execution/benchmark_beater.py",
     "code/execution/fblh_alpaca_daily_adapter.py",
     "config/trading_fblh_candidate_v1.json",

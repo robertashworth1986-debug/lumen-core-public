@@ -20,6 +20,7 @@ ALLOWED_ACTION_TYPES = {
     "spend_money",
     "accept_terms",
     "file_legal_record",
+    "capture_order_evidence",
 }
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PROHIBITED_FIELDS = {
@@ -253,6 +254,31 @@ class ExternalActionGate:
         expected_source_sha256: str,
         now: datetime | None = None,
     ) -> ConsumedReceipt:
+        return self._access_receipt(
+            receipt_id, expected_action_type=expected_action_type,
+            expected_target_fingerprint=expected_target_fingerprint,
+            expected_artifact_sha256=expected_artifact_sha256,
+            expected_source_sha256=expected_source_sha256, now=now, consume=True,
+        )
+
+    def check(
+        self, receipt_id: str, *, expected_action_type: str,
+        expected_target_fingerprint: str, expected_artifact_sha256: str,
+        expected_source_sha256: str, now: datetime | None = None,
+    ) -> None:
+        """Validate an unused receipt without reserving it; consume before dispatch."""
+        self._access_receipt(
+            receipt_id, expected_action_type=expected_action_type,
+            expected_target_fingerprint=expected_target_fingerprint,
+            expected_artifact_sha256=expected_artifact_sha256,
+            expected_source_sha256=expected_source_sha256, now=now, consume=False,
+        )
+
+    def _access_receipt(
+        self, receipt_id: str, *, expected_action_type: str,
+        expected_target_fingerprint: str, expected_artifact_sha256: str,
+        expected_source_sha256: str, now: datetime | None, consume: bool,
+    ) -> ConsumedReceipt | None:
         if now is not None and (
             not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None
         ):
@@ -298,6 +324,9 @@ class ExternalActionGate:
             if current >= _parse_utc(str(claims["expires_utc"])):
                 connection.rollback()
                 raise ExternalActionGateError("Receipt has expired")
+            if not consume:
+                connection.rollback()
+                return None
             updated = connection.execute(
                 """
                 UPDATE external_action_receipts

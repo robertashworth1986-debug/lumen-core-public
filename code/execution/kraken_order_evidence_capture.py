@@ -36,7 +36,7 @@ REASONS = {
     "acknowledged_prepared_export_required", "prepared_order_identity_invalid",
     "unsupported_prepared_order", "captured_order_identity_mismatch", "captured_order_not_terminal",
     "captured_fill_set_invalid", "captured_fill_set_mismatch", "order_changed_during_capture",
-    "prepared_export_changed", "aggregate_response_too_large",
+    "prepared_export_changed", "aggregate_response_too_large", "single_use_capture_approval_required",
 }
 
 
@@ -68,10 +68,11 @@ class KrakenOrderEvidenceTransport:
     """A caller supplies credentials and a trusted, action-time approval callback.
 
     The callback receives the exact endpoint, parameters and credential fingerprint.
-    It must return the literal True at each check; no approval is cached here.
-    The callback is an integration boundary, not proof of human consent by itself.
+    Both checks and the final approval_consume hook must return literal True.
+    A missing consumer denies dispatch. Hooks are trusted controller boundaries,
+    not proof of human consent by themselves; use the receipt-store adapter.
     """
-    def __init__(self, *, api_key, api_secret, approval_check):
+    def __init__(self, *, api_key, api_secret, approval_check, approval_consume=None):
         if (not isinstance(api_key, str) or not api_key or not isinstance(api_secret, str)
                 or not api_secret or not callable(approval_check)):
             raise CaptureError("capture_configuration_invalid")
@@ -83,6 +84,7 @@ class KrakenOrderEvidenceTransport:
         if not self._secret:
             raise CaptureError("capture_configuration_invalid")
         self._approve = approval_check
+        self._consume = approval_consume
         self._fingerprint = _hash(api_key.encode())
         self._nonce = 0
         self._lock = threading.Lock()
@@ -160,6 +162,14 @@ class KrakenOrderEvidenceTransport:
                                "API-Sign": base64.b64encode(hmac.new(self._secret, message, hashlib.sha512).digest()).decode()}
                 if not self._approved(scope):
                     raise CaptureError("exact_capture_approval_required")
+                # Commit a single-use receipt before any possible external effect.
+                # A later timeout/failure never restores authority for a retry.
+                try:
+                    consumed = callable(self._consume) and self._consume(json.loads(json.dumps(scope))) is True
+                except Exception:
+                    consumed = False
+                if not consumed:
+                    raise CaptureError("single_use_capture_approval_required")
                 started = _utc()
                 options = {"headers": headers, "timeout": (10, 20), "allow_redirects": False,
                            "verify": True, "stream": True}
