@@ -30,6 +30,7 @@ def configure(tmp_path: Path, monkeypatch):
     source = root / "code" / "source.py"
     history = root / "out" / "ops" / "trading_production_slo_history.jsonl"
     slo = root / "out" / "ops" / "slo.json"
+    recovery = root / "out" / "ops" / "recovery.json"
     prospective = root / "out" / "ops" / "prospective.json"
     output_root = root / "out" / "review"
     kit_receipt = root / "out" / "ops" / "kit_receipt.json"
@@ -86,6 +87,34 @@ def configure(tmp_path: Path, monkeypatch):
             "capital_movement_allowed": False,
         },
     )
+    write_json(
+        recovery,
+        {
+            "schema": "trading_recovery_window_readout_v1",
+            "generated_utc": "2026-08-20T00:05:00Z",
+            "status": "ACCUMULATING_CURRENT_HEALTHY_STREAK",
+            "epoch_id": "fixture_epoch_v1",
+            "history_terminal_sha256": terminal,
+            "recovery_window": {
+                "status": "ACCUMULATING_CURRENT_HEALTHY_STREAK",
+                "visibility_only": True,
+                "authoritative_history_gate_override": False,
+                "metrics": {
+                    "sample_count": 1,
+                    "healthy_sample_count": 1,
+                    "availability_pct": 100.0,
+                    "observation_hours": 0.0,
+                    "maximum_gap_seconds": 0.0,
+                    "unsafe_claim_observation_count": 0,
+                    "execution_authorized_observation_count": 0,
+                },
+                "paper_window_complete": False,
+                "production_window_complete": False,
+            },
+            "authoritative_history_gate_override": False,
+            "execution_authorized": False,
+        },
+    )
     required_true = [
         "independence_declared",
         "input_manifest_verified",
@@ -106,6 +135,7 @@ def configure(tmp_path: Path, monkeypatch):
             "required_receipts": [
                 "out/ops/trading_production_slo_history.jsonl",
                 "out/ops/slo.json",
+                "out/ops/recovery.json",
                 "out/ops/prospective.json",
             ],
             "required_true_attestations": required_true,
@@ -117,6 +147,7 @@ def configure(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(builder, "POLICY_FILE", policy)
     monkeypatch.setattr(builder, "RUNTIME_FILE", runtime)
     monkeypatch.setattr(builder, "SLO_FILE", slo)
+    monkeypatch.setattr(builder, "RECOVERY_FILE", recovery)
     monkeypatch.setattr(builder, "PROSPECTIVE_ALPHA_FILE", prospective)
     monkeypatch.setattr(builder, "OUTPUT_ROOT", output_root)
     monkeypatch.setattr(builder, "RECEIPT_FILE", kit_receipt)
@@ -124,6 +155,7 @@ def configure(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(verifier, "ROOT", root)
     monkeypatch.setattr(verifier, "POLICY_FILE", policy)
     monkeypatch.setattr(verifier, "SLO_FILE", slo)
+    monkeypatch.setattr(verifier, "RECOVERY_FILE", recovery)
     monkeypatch.setattr(verifier, "PROSPECTIVE_ALPHA_FILE", prospective)
     monkeypatch.setattr(verifier, "KIT_RECEIPT_FILE", kit_receipt)
     monkeypatch.setattr(verifier, "OUTPUT_FILE", review_receipt)
@@ -144,8 +176,13 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
     manifest = json.loads((kit / "input_manifest.json").read_text(encoding="utf-8"))
     assert context["prospective_economic_gate"]["protocol_id"] == "fixture_protocol_v1"
     assert context["prospective_economic_gate"]["execution_authorized"] is False
+    assert context["recovery_window"]["sample_count"] == 1
+    assert context["recovery_window"]["availability_pct"] == 100.0
+    assert context["recovery_window"]["authoritative_history_gate_override"] is False
+    assert context["recovery_window"]["execution_authorized"] is False
     assert receipt["reviewed_prospective_receipt_sha256"] == manifest["reviewed_prospective_receipt_sha256"]
     assert "does not establish alpha" in (kit / "README.md").read_text(encoding="utf-8")
+    assert "visibility-only" in (kit / "README.md").read_text(encoding="utf-8")
     blank = verifier.verify_return(kit, output_file=review_receipt)
     assert blank["independent_review_pass"] is False
 
@@ -175,6 +212,8 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
     assert verified["reviewed_history_terminal_sha256"] == terminal
     assert verified["checks"]["current_prospective_receipt_matches_reviewed_snapshot"] is True
     assert verified["checks"]["prospective_snapshot_preserves_no_execution_authority"] is True
+    assert verified["checks"]["recovery_snapshot_matches_reviewed_history_terminal"] is True
+    assert verified["checks"]["recovery_snapshot_preserves_visibility_only_authority"] is True
     assert verified["checks"]["required_source_snapshots_current"] is True
     assert verified["execution_authorized"] is False
     assert "Independent Fixture Reviewer" not in json.dumps(verified)
@@ -234,6 +273,24 @@ def test_preliminary_history_cannot_produce_passing_review(tmp_path, monkeypatch
     assert result["checks"]["kit_is_production_reviewable"] is False
 
 
+def test_stale_recovery_terminal_cannot_produce_production_reviewable_kit(tmp_path, monkeypatch):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    recovery = json.loads(builder.RECOVERY_FILE.read_text(encoding="utf-8"))
+    recovery["history_terminal_sha256"] = "f" * 64
+    write_json(builder.RECOVERY_FILE, recovery)
+
+    blocked = builder.build_kit(kit_id="stale_recovery_blocked")
+    preliminary = builder.build_kit(
+        kit_id="stale_recovery_preliminary",
+        allow_preliminary=True,
+    )
+
+    assert blocked["kit_built"] is False
+    assert preliminary["reviewable_for_production"] is False
+    assert preliminary["recovery_window"]["history_terminal_matches_authoritative_slo"] is False
+    assert preliminary["recovery_window"]["authoritative_history_gate_override"] is False
+
+
 def test_epoch_review_kit_carries_and_verifies_predecessor_anchor(tmp_path, monkeypatch):
     builder, verifier, prior_terminal, review_receipt = configure(tmp_path, monkeypatch)
     root = builder.ROOT
@@ -279,6 +336,11 @@ def test_epoch_review_kit_carries_and_verifies_predecessor_anchor(tmp_path, monk
         },
     }
     write_json(builder.SLO_FILE, slo)
+    recovery = json.loads(builder.RECOVERY_FILE.read_text(encoding="utf-8"))
+    recovery["history_terminal_sha256"] = active_terminal
+    recovery["recovery_window"]["metrics"]["sample_count"] = 1
+    recovery["recovery_window"]["metrics"]["healthy_sample_count"] = 1
+    write_json(builder.RECOVERY_FILE, recovery)
 
     receipt = builder.build_kit(kit_id="epoch_fixture")
     result = verifier.verify_return(Path(receipt["kit_dir"]), output_file=review_receipt)

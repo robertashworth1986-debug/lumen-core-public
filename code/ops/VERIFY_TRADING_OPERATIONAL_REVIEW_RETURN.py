@@ -13,6 +13,7 @@ ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2
 POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
 EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+RECOVERY_FILE = ROOT / "out" / "ops" / "trading_recovery_window_latest.json"
 PROSPECTIVE_ALPHA_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json"
 KIT_RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
 OUTPUT_FILE = ROOT / "out" / "ops" / "trading_production_independent_review_latest.json"
@@ -207,6 +208,16 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
     expected_terminal = str(manifest.get("reviewed_history_terminal_sha256") or "")
     current_terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
     try:
+        recovery_relative = RECOVERY_FILE.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        recovery_relative = Path("__unsafe_recovery_receipt__")
+    recovery_snapshot_path = kit_dir / "snapshot" / recovery_relative
+    recovery_snapshot_present = recovery_snapshot_path.is_file()
+    recovery_snapshot = load_object(recovery_snapshot_path) if recovery_snapshot_present else {}
+    recovery_snapshot_window = recovery_snapshot.get("recovery_window") or {}
+    recovery_snapshot_metrics = recovery_snapshot_window.get("metrics") or {}
+    context_recovery = context.get("recovery_window") or {}
+    try:
         prospective_relative = PROSPECTIVE_ALPHA_FILE.resolve().relative_to(ROOT.resolve())
     except ValueError:
         prospective_relative = Path("__unsafe_prospective_receipt__")
@@ -263,6 +274,30 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         "current_history_is_sealed": slo.get("history_sealed") is True,
         "current_production_history_gate_pass": slo.get("production_history_gate_pass") is True,
         "current_terminal_matches_reviewed_terminal": current_terminal == expected_terminal,
+        "recovery_snapshot_present": recovery_snapshot_present,
+        "recovery_snapshot_schema_valid": (
+            recovery_snapshot.get("schema") == "trading_recovery_window_readout_v1"
+        ),
+        "recovery_snapshot_matches_reviewed_history_terminal": (
+            recovery_snapshot.get("history_terminal_sha256") == expected_terminal
+        ),
+        "recovery_context_matches_snapshot": (
+            context_recovery.get("status")
+            == (recovery_snapshot_window.get("status") or recovery_snapshot.get("status"))
+            and context_recovery.get("sample_count")
+            == int(recovery_snapshot_metrics.get("sample_count") or 0)
+            and context_recovery.get("history_terminal_sha256")
+            == recovery_snapshot.get("history_terminal_sha256")
+            and context_recovery.get("history_terminal_matches_authoritative_slo") is True
+        ),
+        "recovery_snapshot_preserves_visibility_only_authority": (
+            recovery_snapshot.get("authoritative_history_gate_override") is False
+            and recovery_snapshot.get("execution_authorized") is False
+            and recovery_snapshot_window.get("authoritative_history_gate_override") is False
+            and recovery_snapshot_window.get("visibility_only") is True
+            and context_recovery.get("authoritative_history_gate_override") is False
+            and context_recovery.get("execution_authorized") is False
+        ),
         "prospective_snapshot_present": prospective_snapshot_present,
         "prospective_snapshot_schema_valid": (
             prospective_snapshot.get("schema")

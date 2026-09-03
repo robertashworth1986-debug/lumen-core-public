@@ -4,6 +4,7 @@
     "code/execution/paper_observation_runtime.py",
     "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
     "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
+    "code/ops/BUILD_TRADING_RECOVERY_READOUT.py",
     "code/ops/INSTALL_TRADING_CONTROL_PLANE_MONITORS.ps1",
     "code/ops/VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
     "code/ops/REFRESH_TRADING_DAILY_ASSURANCE.py",
@@ -25,6 +26,7 @@
   "required_receipts": [
     "out/ops/trading_production_slo_history.jsonl",
     "out/ops/trading_production_slo_latest.json",
+    "out/ops/trading_recovery_window_latest.json",
     "out/ops/trading_control_plane_monitor_verification_latest.json",
     "out/ops/trading_daily_assurance_latest.json",
     "out/ops/trading_security_review_latest.json",

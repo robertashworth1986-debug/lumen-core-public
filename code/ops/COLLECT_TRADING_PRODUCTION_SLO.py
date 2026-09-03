@@ -481,7 +481,11 @@ def gate_rows(metrics: dict[str, Any], thresholds: dict[str, Any], *, duration_k
     ]
 
 
-def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+def history_metrics(
+    rows: list[dict[str, Any]],
+    *,
+    chain_valid: bool,
+) -> dict[str, Any]:
     buckets = [parse_utc(row.get("bucket_utc")) for row in rows]
     valid_buckets = [value for value in buckets if value is not None]
     gaps = [
@@ -495,8 +499,8 @@ def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: 
         if len(valid_buckets) >= 2
         else 0.0
     )
-    metrics = {
-        "chain_valid": verification.get("chain_valid") is True,
+    return {
+        "chain_valid": chain_valid,
         "sample_count": sample_count,
         "healthy_sample_count": healthy_count,
         "unhealthy_sample_count": sample_count - healthy_count,
@@ -509,6 +513,126 @@ def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: 
         "unsafe_claim_observation_count": sum(1 for row in rows if row.get("unsafe_claim_observed") is True),
         "execution_authorized_observation_count": sum(1 for row in rows if row.get("execution_authorized_observed") is True),
     }
+
+
+def trailing_recovery_window(
+    rows: list[dict[str, Any]],
+    verification: dict[str, Any],
+    policy: dict[str, Any],
+) -> dict[str, Any]:
+    interval = max(int(policy.get("sample_interval_seconds") or 300), 1)
+    configured_gaps = [
+        float((policy.get(name) or {}).get("maximum_gap_seconds") or 0)
+        for name in ("paper_operations_history_gate", "production_slo_history_gate")
+    ]
+    positive_gaps = [value for value in configured_gaps if value > 0]
+    allowed_gap = min(positive_gaps) if positive_gaps else float(interval * 2)
+
+    def qualifies(row: dict[str, Any]) -> bool:
+        return bool(
+            row.get("healthy") is True
+            and row.get("unsafe_claim_observed") is not True
+            and row.get("execution_authorized_observed") is not True
+            and parse_utc(row.get("bucket_utc")) is not None
+        )
+
+    streak: list[dict[str, Any]] = []
+    break_reason = "NO_HISTORY"
+    if rows and not qualifies(rows[-1]):
+        break_reason = "LATEST_SAMPLE_NOT_HEALTHY"
+    elif rows:
+        break_reason = "BEGINNING_OF_HISTORY"
+        streak.append(rows[-1])
+        current_bucket = parse_utc(rows[-1].get("bucket_utc"))
+        for candidate in reversed(rows[:-1]):
+            candidate_bucket = parse_utc(candidate.get("bucket_utc"))
+            if candidate_bucket is None or current_bucket is None:
+                break_reason = "INVALID_BUCKET"
+                break
+            gap = (current_bucket - candidate_bucket).total_seconds()
+            if gap <= 0:
+                break_reason = "NON_MONOTONIC_BUCKET"
+                break
+            if gap > allowed_gap:
+                break_reason = "EXCESSIVE_GAP"
+                break
+            if not qualifies(candidate):
+                break_reason = "UNHEALTHY_OR_UNSAFE_SAMPLE"
+                break
+            streak.append(candidate)
+            current_bucket = candidate_bucket
+        streak.reverse()
+
+    metrics = history_metrics(
+        streak,
+        chain_valid=verification.get("chain_valid") is True,
+    )
+    paper_checks = gate_rows(
+        metrics,
+        policy.get("paper_operations_history_gate") or {},
+        duration_key="minimum_observation_hours",
+    )
+    production_checks = gate_rows(
+        metrics,
+        policy.get("production_slo_history_gate") or {},
+        duration_key="minimum_observation_days",
+    )
+
+    def last_bucket_for(key: str, expected: Any) -> str | None:
+        for row in reversed(rows):
+            if row.get(key) is expected:
+                parsed = parse_utc(row.get("bucket_utc"))
+                return iso_utc(parsed) if parsed is not None else None
+        return None
+
+    paper_complete = bool(streak) and all(row["passed"] for row in paper_checks)
+    production_complete = bool(streak) and all(row["passed"] for row in production_checks)
+    status = (
+        "CURRENTLY_UNHEALTHY"
+        if not streak and rows
+        else "NO_HISTORY"
+        if not rows
+        else "PRODUCTION_LENGTH_RECOVERY_WINDOW_OBSERVED"
+        if production_complete
+        else "PAPER_LENGTH_RECOVERY_WINDOW_OBSERVED"
+        if paper_complete
+        else "ACCUMULATING_CURRENT_HEALTHY_STREAK"
+    )
+    return {
+        "status": status,
+        "visibility_only": True,
+        "authoritative_history_gate_override": False,
+        "break_reason": break_reason,
+        "maximum_contiguous_gap_seconds": allowed_gap,
+        "metrics": metrics,
+        "segment_anchor": {
+            "first_previous_terminal_sha256": (
+                streak[0].get("previous_terminal_sha256") if streak else None
+            ),
+            "terminal_sha256": streak[-1].get("terminal_sha256") if streak else None,
+        },
+        "last_unhealthy_bucket_utc": last_bucket_for("healthy", False),
+        "last_unsafe_claim_bucket_utc": last_bucket_for("unsafe_claim_observed", True),
+        "last_execution_authorized_bucket_utc": last_bucket_for(
+            "execution_authorized_observed", True
+        ),
+        "paper_window_checks": paper_checks,
+        "paper_window_complete": paper_complete,
+        "production_window_checks": production_checks,
+        "production_window_complete": production_complete,
+        "claim_boundary": (
+            "This trailing view exposes current recovery continuity while retaining every prior row. "
+            "It cannot pass, replace, reset, seal, or override the authoritative epoch history gate, "
+            "and it does not prove production readiness, alpha, profitability, fill quality, or permission to trade."
+        ),
+    }
+
+
+def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+    metrics = history_metrics(
+        rows,
+        chain_valid=verification.get("chain_valid") is True,
+    )
     paper_checks = gate_rows(
         metrics,
         policy.get("paper_operations_history_gate") or {},
@@ -525,6 +649,7 @@ def summarize(rows: list[dict[str, Any]], verification: dict[str, Any], policy: 
         "paper_history_gate_pass": all(row["passed"] for row in paper_checks),
         "production_history_checks": production_checks,
         "production_history_gate_pass": all(row["passed"] for row in production_checks),
+        "recovery_window": trailing_recovery_window(rows, verification, policy),
     }
 
 

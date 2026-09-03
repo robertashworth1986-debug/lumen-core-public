@@ -16,12 +16,14 @@ POLICY_FILE = ROOT / "config" / "trading_operational_review_policy_v1.json"
 EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
 SLO_FILE = ROOT / "out" / "ops" / "trading_production_slo_latest.json"
+RECOVERY_FILE = ROOT / "out" / "ops" / "trading_recovery_window_latest.json"
 PROSPECTIVE_ALPHA_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_latest.json"
 OUTPUT_ROOT = ROOT / "out" / "trading_operational_review"
 RECEIPT_FILE = ROOT / "out" / "ops" / "trading_operational_review_kit_latest.json"
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
+    ROOT / "code" / "ops" / "BUILD_TRADING_RECOVERY_READOUT.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
     POLICY_FILE,
@@ -112,6 +114,7 @@ def readme(
     terminal: str,
     boundary: str,
     prospective: dict[str, Any],
+    recovery: dict[str, Any],
 ) -> str:
     status = "PRODUCTION_REVIEWABLE" if reviewable else "PRELIMINARY_NOT_PRODUCTION_REVIEWABLE"
     evaluator = prospective.get("independent_evaluator_validation") or {}
@@ -127,6 +130,12 @@ Prospective economic status: `{prospective.get('status') or 'UNAVAILABLE'}`
 
 Independent evaluator gate: `{evaluator.get('status') or 'UNAVAILABLE'}`
 
+Recovery-window status: `{recovery.get('status') or 'UNAVAILABLE'}`
+
+Recovery-window duration: `{recovery.get('observation_hours') or 0} hours`
+
+Recovery-window authority override: `{recovery.get('authoritative_history_gate_override') is True}`
+
 1. Run `python VERIFY_INPUTS.py` before reviewing any content.
 2. Review the source snapshot, paper-only authority context, monitor recovery design, security receipt,
    incident drill, safety audit, SLO history, prospective after-cost protocol, and evaluator gate.
@@ -136,6 +145,7 @@ Independent evaluator gate: `{evaluator.get('status') or 'UNAVAILABLE'}`
 
 This operational kit may be reviewable while the prospective economic gate remains blocked. A review of
 controls does not establish alpha, after-cost profitability, capacity, or permission to trade live capital.
+The recovery window is visibility-only and cannot erase failed history or override the authoritative gate.
 
 {boundary}
 """
@@ -170,10 +180,20 @@ raise SystemExit(0 if passed else 1)
 def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]:
     policy = load_object(POLICY_FILE)
     slo = load_object(SLO_FILE)
+    recovery = load_object(RECOVERY_FILE)
     runtime = load_object(RUNTIME_FILE)
     history_sealed = slo.get("history_sealed") is True
     production_gate = slo.get("production_history_gate_pass") is True
     terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
+    recovery_window = recovery.get("recovery_window") or {}
+    recovery_bound = bool(
+        recovery.get("schema") == "trading_recovery_window_readout_v1"
+        and recovery.get("history_terminal_sha256") == terminal
+        and recovery.get("authoritative_history_gate_override") is False
+        and recovery.get("execution_authorized") is False
+        and recovery_window.get("authoritative_history_gate_override") is False
+        and recovery_window.get("visibility_only") is True
+    )
     epoch = slo.get("epoch") or {}
     active_history_relative = safe_relative(
         str(epoch.get("active_history_path") or "out/ops/trading_production_slo_history.jsonl")
@@ -181,12 +201,17 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
     genesis_previous_terminal = str(
         epoch.get("genesis_previous_terminal_sha256") or "0" * 64
     )
-    reviewable = history_sealed and production_gate and len(terminal) == 64
+    reviewable = history_sealed and production_gate and len(terminal) == 64 and recovery_bound
     if not reviewable and not allow_preliminary:
+        blocked_status = (
+            "BLOCKED_RECOVERY_RECEIPT_UNBOUND"
+            if history_sealed and production_gate and len(terminal) == 64 and not recovery_bound
+            else "BLOCKED_HISTORY_NOT_SEALED"
+        )
         result = {
             "schema": "trading_operational_review_kit_receipt_v1",
             "generated_utc": iso_utc(now_utc()),
-            "status": "BLOCKED_HISTORY_NOT_SEALED",
+            "status": blocked_status,
             "kit_built": False,
             "reviewable_for_production": False,
             "sample_count": int((slo.get("metrics") or {}).get("sample_count") or 0),
@@ -252,6 +277,32 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
             "alpha evidence, and a passing operational review cannot convert it into alpha evidence."
         ),
     }
+    recovery_metrics = recovery_window.get("metrics") or {}
+    recovery_context = {
+        "schema": recovery.get("schema"),
+        "generated_utc": recovery.get("generated_utc"),
+        "status": recovery_window.get("status") or recovery.get("status"),
+        "epoch_id": recovery.get("epoch_id"),
+        "history_terminal_sha256": recovery.get("history_terminal_sha256"),
+        "history_terminal_matches_authoritative_slo": recovery_bound,
+        "sample_count": int(recovery_metrics.get("sample_count") or 0),
+        "healthy_sample_count": int(recovery_metrics.get("healthy_sample_count") or 0),
+        "availability_pct": recovery_metrics.get("availability_pct"),
+        "observation_hours": recovery_metrics.get("observation_hours"),
+        "max_gap_seconds": recovery_metrics.get("maximum_gap_seconds"),
+        "unsafe_claim_count": int(recovery_metrics.get("unsafe_claim_observation_count") or 0),
+        "execution_authorized_count": int(
+            recovery_metrics.get("execution_authorized_observation_count") or 0
+        ),
+        "paper_window_complete": recovery_window.get("paper_window_complete") is True,
+        "production_window_complete": recovery_window.get("production_window_complete") is True,
+        "authoritative_history_gate_override": False,
+        "execution_authorized": False,
+        "claim_boundary": (
+            "Visibility-only trailing health evidence. It does not erase prior failed observations, "
+            "override the authoritative epoch gate, establish alpha, or authorize live execution."
+        ),
+    }
 
     context = {
         "schema": "trading_operational_review_context_v1",
@@ -265,6 +316,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "active_history_path": active_history_relative.as_posix(),
         "genesis_previous_terminal_sha256": genesis_previous_terminal,
         "metrics": slo.get("metrics") or {},
+        "recovery_window": recovery_context,
         "prospective_economic_gate": prospective_context,
         "runtime_authority": {
             "mode": runtime.get("mode"),
@@ -279,7 +331,13 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
     atomic_json(kit_dir / "review_context.json", context)
     write_text(
         kit_dir / "README.md",
-        readme(reviewable, terminal, str(policy.get("claim_boundary") or ""), prospective_context),
+        readme(
+            reviewable,
+            terminal,
+            str(policy.get("claim_boundary") or ""),
+            prospective_context,
+            recovery_context,
+        ),
     )
     write_text(kit_dir / "VERIFY_INPUTS.py", input_verifier_script())
     atomic_json(
@@ -352,6 +410,7 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "reviewable_for_production": reviewable,
         "independently_reviewed": False,
         "prospective_economic_gate": prospective_context,
+        "recovery_window": recovery_context,
         "source_hashes": {
             path.relative_to(ROOT).as_posix(): sha256_file(path)
             for path in SOURCE_FILES

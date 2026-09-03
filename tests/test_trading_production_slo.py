@@ -404,6 +404,115 @@ def test_summary_requires_full_window_and_zero_unsafe_observations():
     assert summary["production_history_gate_pass"] is False
 
 
+def test_recovery_window_exposes_current_streak_without_overriding_failed_history():
+    module = load_module()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = [
+        {
+            "bucket_utc": module.iso_utc(start),
+            "healthy": False,
+            "unsafe_claim_observed": True,
+            "execution_authorized_observed": False,
+            "previous_terminal_sha256": "a" * 64,
+            "terminal_sha256": "b" * 64,
+        },
+        {
+            "bucket_utc": module.iso_utc(start + timedelta(minutes=5)),
+            "healthy": True,
+            "unsafe_claim_observed": False,
+            "execution_authorized_observed": False,
+            "previous_terminal_sha256": "b" * 64,
+            "terminal_sha256": "c" * 64,
+        },
+        {
+            "bucket_utc": module.iso_utc(start + timedelta(minutes=10)),
+            "healthy": True,
+            "unsafe_claim_observed": False,
+            "execution_authorized_observed": False,
+            "previous_terminal_sha256": "c" * 64,
+            "terminal_sha256": "d" * 64,
+        },
+    ]
+    policy = {
+        "sample_interval_seconds": 300,
+        "paper_operations_history_gate": {
+            "minimum_observation_hours": 0,
+            "minimum_samples": 2,
+            "minimum_availability_pct": 100,
+            "maximum_gap_seconds": 600,
+            "maximum_unsafe_claim_observations": 0,
+            "maximum_execution_authorized_observations": 0,
+        },
+        "production_slo_history_gate": {
+            "minimum_observation_days": 30,
+            "minimum_samples": 8640,
+            "minimum_availability_pct": 99.9,
+            "maximum_gap_seconds": 600,
+            "maximum_unsafe_claim_observations": 0,
+            "maximum_execution_authorized_observations": 0,
+        },
+    }
+
+    summary = module.summarize(rows, {"chain_valid": True}, policy)
+    recovery = summary["recovery_window"]
+
+    assert summary["paper_history_gate_pass"] is False
+    assert recovery["paper_window_complete"] is True
+    assert recovery["authoritative_history_gate_override"] is False
+    assert recovery["metrics"]["sample_count"] == 2
+    assert recovery["last_unsafe_claim_bucket_utc"] == module.iso_utc(start)
+    assert recovery["segment_anchor"] == {
+        "first_previous_terminal_sha256": "b" * 64,
+        "terminal_sha256": "d" * 64,
+    }
+
+
+def test_recovery_window_breaks_on_gap_and_never_promotes_execution_observation():
+    module = load_module()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    policy = {
+        "sample_interval_seconds": 300,
+        "paper_operations_history_gate": {
+            "minimum_observation_hours": 0,
+            "minimum_samples": 2,
+            "minimum_availability_pct": 100,
+            "maximum_gap_seconds": 600,
+            "maximum_unsafe_claim_observations": 0,
+            "maximum_execution_authorized_observations": 0,
+        },
+        "production_slo_history_gate": {
+            "minimum_observation_days": 0,
+            "minimum_samples": 2,
+            "minimum_availability_pct": 100,
+            "maximum_gap_seconds": 600,
+            "maximum_unsafe_claim_observations": 0,
+            "maximum_execution_authorized_observations": 0,
+        },
+    }
+    rows = [
+        {
+            "bucket_utc": module.iso_utc(start),
+            "healthy": True,
+            "unsafe_claim_observed": False,
+            "execution_authorized_observed": True,
+        },
+        {
+            "bucket_utc": module.iso_utc(start + timedelta(minutes=20)),
+            "healthy": True,
+            "unsafe_claim_observed": False,
+            "execution_authorized_observed": False,
+        },
+    ]
+
+    recovery = module.trailing_recovery_window(rows, {"chain_valid": True}, policy)
+
+    assert recovery["break_reason"] == "EXCESSIVE_GAP"
+    assert recovery["metrics"]["sample_count"] == 1
+    assert recovery["paper_window_complete"] is False
+    assert recovery["production_window_complete"] is False
+    assert recovery["last_execution_authorized_bucket_utc"] == module.iso_utc(start)
+
+
 def test_scheduled_launch_can_exit_cleanly_when_collector_owner_is_active(tmp_path, monkeypatch):
     module = load_module()
     lock = tmp_path / "collector.lock"
