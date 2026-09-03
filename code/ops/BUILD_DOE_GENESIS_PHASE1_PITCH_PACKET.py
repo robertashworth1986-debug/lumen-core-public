@@ -14,6 +14,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 
@@ -334,7 +335,6 @@ def validate_watcher(as_of: datetime) -> dict[str, Any]:
         "parse_complete": True,
         "active_solicitation": True,
         "topic_4_present": True,
-        "application_portal_state": "COMING_SOON",
     }
     for field, expected in required.items():
         if watcher.get(field) != expected:
@@ -347,6 +347,30 @@ def validate_watcher(as_of: datetime) -> dict[str, Any]:
     checked = parse_utc(watcher.get("checked_utc", ""), "watcher checked_utc")
     if as_of - checked > timedelta(hours=48) or checked - as_of > timedelta(minutes=5):
         raise PacketError("DOE watcher receipt is stale or future-dated")
+    portal_state = watcher.get("application_portal_state")
+    portal_url = watcher.get("application_portal_url")
+    if portal_state == "COMING_SOON":
+        if portal_url is not None:
+            raise PacketError("Coming-soon portal must not contain an application URL")
+    elif portal_state == "LINKED":
+        if not isinstance(portal_url, str):
+            raise PacketError("Linked portal requires the official AMP URL")
+        parsed = urlsplit(portal_url)
+        if not (
+            parsed.scheme == "https"
+            and parsed.netloc == "sbirsttr-amp.ati.org"
+            and parsed.path in {"", "/"}
+            and not parsed.query
+            and not parsed.fragment
+        ):
+            raise PacketError("Linked portal requires the official AMP URL")
+    else:
+        raise PacketError("DOE watcher application portal state is unknown")
+    deadline = parse_utc(watcher.get("deadline_iso", ""), "watcher deadline_iso")
+    if deadline <= as_of:
+        raise PacketError("DOE pitch deadline has passed; new submission staging is closed")
+    # Recompute urgency at build time rather than trusting the watcher's cached age.
+    watcher["days_to_deadline"] = round((deadline - as_of).total_seconds() / 86400, 3)
     return watcher
 
 
@@ -678,6 +702,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         "official_state": {
             "source_url": watcher["url"],
             "source_checked_utc": watcher["checked_utc"],
+            "watcher_receipt_sha256": sha256_file(WATCH_PATH),
+            "source_html_sha256": watcher.get("source_html_sha256"),
             "active_solicitation": watcher["active_solicitation"],
             "deadline_literal": watcher["deadline_literal"],
             "deadline_iso": watcher["deadline_iso"],
@@ -710,8 +736,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         ),
         "safest_next_action": (
             "Resolve the company, PI, registration, laboratory-domain, and "
-            "commercialization facts; then red-team the bounded pitch before "
-            "the AMP portal opens."
+            "commercialization facts; then red-team the bounded pitch and "
+            "obtain exact action-time approval before any portal submission."
         ),
     }
     payload["control_sha256"] = canonical_sha256(
@@ -744,6 +770,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
         f"- Topic: `{payload['topic']}`",
         f"- Deadline: **{state['deadline_literal']}**",
         f"- Application portal: `{state['application_portal_state']}`",
+        f"- Verified portal URL: {state['application_portal_url'] or 'Not yet linked'}",
         "- Route: pitch first; only invited applicants proceed to a full application.",
         "- External action taken by this builder: `0`.",
         "",

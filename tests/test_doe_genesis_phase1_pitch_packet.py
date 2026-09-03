@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +17,7 @@ def load_module():
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
+    module.WATCH_PATH = ROOT / "tests" / "fixtures" / "doe_genesis_watcher_coming_soon.json"
     return module
 
 
@@ -120,3 +124,54 @@ def test_markdown_names_every_open_gate_and_refuses_false_claims():
     assert "BORDERLINE_NOT_INVITE_READY_TODAY" in rendered
     assert "post-hoc log inspection without pre-dispatch command mediation" in rendered
     assert "External action taken by this builder: `0`." in rendered
+
+
+def linked_watcher(module, tmp_path, **changes):
+    receipt = json.loads(module.WATCH_PATH.read_text(encoding="utf-8"))
+    receipt.update({
+        "checked_utc": "2026-09-03T18:00:00Z",
+        "application_portal_state": "LINKED",
+        "application_portal_url": "https://sbirsttr-amp.ati.org/",
+        **changes,
+    })
+    module.WATCH_PATH = tmp_path / "watch.json"
+    module.WATCH_PATH.write_text(json.dumps(receipt), encoding="utf-8")
+
+
+def test_linked_portal_updates_routing_without_unlocking_submission(tmp_path):
+    module = load_module()
+    linked_watcher(module, tmp_path)
+    payload = module.build_packet(as_of_utc="2026-09-03T18:00:00Z")
+    assert payload["official_state"]["application_portal_state"] == "LINKED"
+    assert payload["official_state"]["days_to_deadline_at_generation"] == 7.0
+    assert payload["submission_ready"] is False
+    assert payload["send_now"] is False
+    assert payload["external_action_count"] == 0
+    assert payload["portal_submit_allowed_without_human"] is False
+    assert payload["autonomous_upload_allowed"] is False
+    assert payload["autonomous_certification_allowed"] is False
+    assert payload["open_gates"]
+    rendered = module.render_markdown(payload)
+    assert "https://sbirsttr-amp.ati.org/" in rendered
+    assert "before the AMP portal opens" not in rendered
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"checked_utc": "2026-08-31T18:00:00Z"}, "stale or future"),
+    ({"checked_utc": "2026-09-04T18:00:00Z"}, "stale or future"),
+    ({"deadline_iso": "2026-09-03T18:00:00Z"}, "deadline has passed"),
+    ({"deadline_iso": "2026-09-03T17:59:59Z"}, "deadline has passed"),
+    ({"deadline_iso": "2026-09-10T14:00:00"}, "timezone-aware"),
+    ({"application_portal_url": None}, "official AMP URL"),
+    ({"application_portal_url": "https://register.ati.org/"}, "official AMP URL"),
+    ({"application_portal_url": "https://sbirsttr-amp.ati.org.evil.example/"}, "official AMP URL"),
+    ({"application_portal_state": "UNKNOWN"}, "state is unknown"),
+    ({"application_portal_state": "COMING_SOON"}, "must not contain"),
+    ({"active_solicitation": False}, "active_solicitation"),
+    ({"parse_complete": False}, "parse_complete"),
+])
+def test_invalid_current_routing_receipts_fail_closed(tmp_path, changes, message):
+    module = load_module()
+    linked_watcher(module, tmp_path, **changes)
+    with pytest.raises(module.PacketError, match=message):
+        module.validate_watcher(module.parse_utc("2026-09-03T18:00:00Z", "as_of"))

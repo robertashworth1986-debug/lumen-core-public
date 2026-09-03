@@ -1,0 +1,14 @@
+{
+  "schema": "lumencore.doe_genesis_watch.v2",
+  "status": "ok",
+  "checked_utc": "2026-07-29T19:29:43Z",
+  "url": "https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/",
+  "active_solicitation": true,
+  "topic_4_present": true,
+  "parse_complete": true,
+  "application_portal_state": "COMING_SOON",
+  "application_portal_url": null,
+  "deadline_literal": "September 10, 2026 at 2 PM ET",
+  "deadline_iso": "2026-09-10T14:00:00-04:00",
+  "days_to_deadline": 42.938
+}

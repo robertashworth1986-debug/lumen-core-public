@@ -26,7 +26,7 @@ def sample_html(*, portal_link: bool = False, include_topic_4: bool = True) -> s
         else ""
     )
     portal = (
-        '<a href="https://amp.connectwerx.org/genesis">Application Management Portal</a>'
+        '<a href="https://sbirsttr-amp.ati.org/">SBIR/STTR Acquisition Management Portal (AMP)</a>'
         if portal_link
         else "<p>AMP application portal (application link coming soon).</p>"
     )
@@ -84,7 +84,7 @@ def test_detects_application_portal_transition_and_alerts_once():
 
     assert state["application_portal_state"] == "LINKED"
     assert state["application_portal_url"] == (
-        "https://amp.connectwerx.org/genesis"
+        "https://sbirsttr-amp.ati.org/"
     )
     assert module.alert_reasons(state, previous) == [
         "APPLICATION_PORTAL_BECAME_LINKED"
@@ -128,5 +128,29 @@ def test_unknown_portal_state_fails_closed():
         "<p>AMP application portal (application link coming soon).</p>",
         "<p>Application details will be posted later.</p>",
     )
+    with pytest.raises(module.GenesisParseError, match="portal state"):
+        module.detect_state(html)
+
+
+def test_registration_and_navigation_links_do_not_override_application_route():
+    module = load_module()
+    html = sample_html(portal_link=True).replace(
+        "<body>",
+        '<body><a href="https://register.ati.org/">Request AMP Access</a>'
+        '<a href="https://identity.ati.org/">AMP</a>',
+    )
+    state = module.detect_state(html)
+    assert state["application_portal_url"] == "https://sbirsttr-amp.ati.org/"
+
+
+@pytest.mark.parametrize("url", [
+    "https://register.ati.org/", "https://identity.ati.org/",
+    "https://example.org/amp", "http://sbirsttr-amp.ati.org/",
+    "https://sbirsttr-amp.ati.org.evil.example/",
+    "https://user@sbirsttr-amp.ati.org/", "https://sbirsttr-amp.ati.org/?token=private",
+])
+def test_unverified_application_destinations_fail_closed(url):
+    module = load_module()
+    html = sample_html(portal_link=True).replace("https://sbirsttr-amp.ati.org/", url)
     with pytest.raises(module.GenesisParseError, match="portal state"):
         module.detect_state(html)

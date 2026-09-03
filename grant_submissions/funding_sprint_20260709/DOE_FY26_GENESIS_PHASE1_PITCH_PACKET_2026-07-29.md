@@ -1,6 +1,6 @@
 # DOE FY26 Genesis Mission Phase I Pitch Packet
 
-Generated UTC: `2026-07-29T19:37:29.234983Z`
+Generated UTC: `2026-09-03T18:48:32.343676Z`
 Decision: **CONDITIONAL_FIT_NOT_YET_SUBMISSION_READY**
 Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 
@@ -9,7 +9,8 @@ Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 - Opportunity: [DOE FY26 Phase I - Genesis Mission](https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/)
 - Topic: `Achieving AI-Driven Autonomous Laboratories`
 - Deadline: **September 10, 2026 at 2 PM ET**
-- Application portal: `COMING_SOON`
+- Application portal: `LINKED`
+- Verified portal URL: https://sbirsttr-amp.ati.org/
 - Route: pitch first; only invited applicants proceed to a full application.
 - External action taken by this builder: `0`.
 
@@ -161,6 +162,6 @@ This packet is a source-bound R&D pitch draft. It does not establish DOE eligibi
 
 ## Safest Next Action
 
-Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch before the AMP portal opens.
+Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.
 
-Control SHA-256: `77EB8FB975AF8B32DB830091D1838FDBE380894F0391DA381B4D37ECA91623DA`
+Control SHA-256: `AA1993ACCF22701F808E62016C1067289B5B5F01DB994C7C4169BFB96605BF77`

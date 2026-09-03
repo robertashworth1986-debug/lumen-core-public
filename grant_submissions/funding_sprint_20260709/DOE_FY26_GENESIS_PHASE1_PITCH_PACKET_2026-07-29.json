@@ -1,6 +1,6 @@
 {
   "schema": "lumencore.doe_genesis_phase1_pitch_packet.v1",
-  "generated_utc": "2026-07-29T19:37:29.234983Z",
+  "generated_utc": "2026-09-03T18:48:32.343676Z",
   "status": "CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN",
   "opportunity": "DOE FY26 Phase I - Genesis Mission",
   "topic": "Achieving AI-Driven Autonomous Laboratories",
@@ -9,13 +9,15 @@
   "fit_basis": "The current stack supports evidence contracts, provenance, replay, adversarial testing, and fail-closed promotion. It does not yet establish laboratory integration or autonomous-lab performance.",
   "official_state": {
     "source_url": "https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/",
-    "source_checked_utc": "2026-07-29T19:29:43.519358+00:00",
+    "source_checked_utc": "2026-09-03T18:47:33.203766+00:00",
+    "watcher_receipt_sha256": "4C7C43DC403DCDD29227741C156DB64D4AB222EFFBF5918A0E876CDC9B5E1899",
+    "source_html_sha256": "c4204846be6d6f48bf215562f897130a38b000e2a39d60972cddf884e951df17",
     "active_solicitation": true,
     "deadline_literal": "September 10, 2026 at 2 PM ET",
     "deadline_iso": "2026-09-10T14:00:00-04:00",
-    "days_to_deadline_at_generation": 42.938,
-    "application_portal_state": "COMING_SOON",
-    "application_portal_url": null,
+    "days_to_deadline_at_generation": 6.966,
+    "application_portal_state": "LINKED",
+    "application_portal_url": "https://sbirsttr-amp.ati.org/",
     "full_application_invitation_required": true,
     "pitch_stage_first": true
   },
@@ -320,6 +322,6 @@
   "autonomous_certification_allowed": false,
   "autonomous_upload_allowed": false,
   "claim_boundary": "This packet is a source-bound R&D pitch draft. It does not establish DOE eligibility, invitation, laboratory integration, autonomous-lab performance, adoption, savings, field validation, award, or authority to sign in, certify, upload, or submit.",
-  "safest_next_action": "Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch before the AMP portal opens.",
-  "control_sha256": "77EB8FB975AF8B32DB830091D1838FDBE380894F0391DA381B4D37ECA91623DA"
+  "safest_next_action": "Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.",
+  "control_sha256": "AA1993ACCF22701F808E62016C1067289B5B5F01DB994C7C4169BFB96605BF77"
 }

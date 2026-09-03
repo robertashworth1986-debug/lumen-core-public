@@ -122,7 +122,13 @@ def _extract_deadline(text: str) -> tuple[str, str]:
 def _valid_external_link(href: str) -> bool:
     resolved = urljoin(URL, href)
     split = urlsplit(resolved)
-    return split.scheme == "https" and bool(split.hostname)
+    return (
+        split.scheme == "https"
+        and split.netloc == "sbirsttr-amp.ati.org"
+        and split.path in {"", "/"}
+        and not split.query
+        and not split.fragment
+    )
 
 
 def _application_portal(
@@ -133,9 +139,14 @@ def _application_portal(
         return "COMING_SOON", None
 
     for anchor_text, href in links:
-        combined = f"{anchor_text} {href}".lower()
+        label = anchor_text.lower()
         if (
-            ("application management portal" in combined or "amp" in combined)
+            (
+                "application portal" in label
+                or "management portal" in label
+                or "apply here" in label
+                or label.strip() == "amp"
+            )
             and _valid_external_link(href)
         ):
             return "LINKED", urljoin(URL, href)
@@ -258,7 +269,9 @@ def main() -> int:
         ),
     }
     try:
-        state = detect_state(fetch(), now=now)
+        html = fetch()
+        record["source_html_sha256"] = hashlib.sha256(html.encode("utf-8")).hexdigest()
+        state = detect_state(html, now=now)
         reasons = alert_reasons(state, previous)
         record.update(state)
         record["alert_reasons"] = reasons
