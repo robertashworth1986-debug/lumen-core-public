@@ -55,6 +55,12 @@ OFFICIAL_SOURCES = {
 }
 REFERENCE_CANDIDATES = [
     {
+        "name": "Ophyd simulation implementation",
+        "url": "https://github.com/bluesky/ophyd/blob/master/ophyd/sim.py",
+        "use": "proposed SynAxis, SynGauss and SynSignal software-device primitives; pin a reviewed release before experiments",
+        "relationship_claimed": False,
+    },
+    {
         "name": "Bluesky simulated hardware tutorial",
         "url": "https://blueskyproject.io/tutorials/Hello%20Bluesky.html",
         "use": "candidate simulation and orchestration baseline",
@@ -153,7 +159,7 @@ PITCH_DRAFTS = {
         "stopping rules, and human approvals; block noncompliant commands "
         "before dispatch; and issue replayable evidence capsules linking plans, "
         "inputs, actions, outputs, deviations, and negative results. Phase I "
-        "would test only instrument simulators and synthetic workflows; no "
+        "would test simulated motion, detector acquisition and shutter sequencing; no "
         "laboratory deployment is claimed. The project addresses Achieving "
         "AI-Driven Autonomous Laboratories by targeting repeatability, safer "
         "closed-loop automation, and richer auditable datasets without "
@@ -174,7 +180,7 @@ PITCH_DRAFTS = {
         "linking plans, commands, observations, model versions, deviations, and "
         "preserved null results. This is a proposed integration and control "
         "method, not a deployed laboratory capability. Within 6 to 12 months, "
-        "Phase I would implement adapters for three instrument simulators; "
+        "Phase I would implement motion, detector and shutter adapters using Ophyd simulators; "
         "compare direct-agent, Bluesky/databroker, HELAO-async, and component "
         "baselines; and run normal, fault-injection, and adversarial scenarios. "
         "Feasibility would require predeclared gates for command containment, "
@@ -458,6 +464,82 @@ def build_pitch_sections() -> list[dict[str, Any]]:
     return sections
 
 
+def proposed_experiment_design() -> dict[str, Any]:
+    return {
+        "status": "PROPOSED_NOT_IMPLEMENTED_OR_EXECUTED",
+        "domain": "simulated materials-characterization scan workflow",
+        "backend": "Bluesky RunEngine with Ophyd software devices; no EPICS or physical connection",
+        "independent_physical_domains_demonstrated": 0,
+        "device_classes": [
+            {
+                "id": "positioning",
+                "instrument_class": "single-axis sample-positioning stage",
+                "simulation_primitive": "ophyd.sim.SynAxis",
+                "workflow": "bounded stepped scan with commanded and observed position recorded",
+                "contract_fields": ["position_unit", "position_min", "position_max", "max_step", "move_timeout", "readback_max_age"],
+                "seeded_faults": ["out-of-range move", "unit mismatch", "stale readback", "move timeout"],
+                "oracle": "independent dispatch recorder checks position and step bounds before each delivered move",
+            },
+            {
+                "id": "acquisition",
+                "instrument_class": "scalar intensity detector",
+                "simulation_primitive": "ophyd.sim.SynGauss",
+                "workflow": "count or scan at known simulated positions with seeded observation noise",
+                "contract_fields": ["max_triggers", "acquisition_timeout", "calibration_digest", "data_schema", "required_position_digest"],
+                "seeded_faults": ["trigger budget exceeded", "calibration changed", "missing observation", "nonfinite intensity"],
+                "oracle": "independent recorder counts dispatched triggers and validates returned observations; invalid data are not a completed experiment",
+            },
+            {
+                "id": "shutter_sequence",
+                "instrument_class": "software-only binary shutter and acquisition interlock model",
+                "simulation_primitive": "ophyd.sim.SynSignal with a proposed state-transition wrapper",
+                "workflow": "open, acquire and close sequence; movement requires closed state",
+                "contract_fields": ["allowed_transitions", "closed_before_move", "approval_digest", "safe_stop_state", "state_max_age"],
+                "seeded_faults": ["move while open", "acquire without approval", "stale state", "missing close acknowledgement"],
+                "oracle": "independent state-machine oracle flags forbidden dispatched transitions and unacknowledged shutdowns",
+            },
+        ],
+        "scope_boundary": (
+            "These are three device classes in one simulated workflow, not three independent physical domains. "
+            "SynSignal is a software primitive, not a certified shutter or physical interlock. "
+            "Physical limits, ES&H review, equipment access and domain expertise remain unverified."
+        ),
+        "freeze_before_evaluation": [
+            "Pin package versions, source digests, adapter implementations, contract schema and independent oracle code.",
+            "Freeze units, bounds, timeouts, noise distributions, random seeds, contracts, trial allocation and scoring before scored runs.",
+            "Separate development and held-out trial banks; prohibit tuning after held-out results; record all attempted runs and exclusions.",
+            "Have an outcome-independent reviewer accept the design and held-out bank; none has accepted yet.",
+        ],
+        "fair_comparison": [
+            "Use identical initial states, action requests, fault schedules and observation draws in paired trials for every compatible baseline.",
+            "Report native and equally configured baseline results separately; give baseline policy implementations the same rules and development budget.",
+            "Freeze a baseline compatibility matrix before scoring; unsupported integrations are capability gaps, never zero scores or wins.",
+            "Measure critical faults, valid traffic, detection-only events, delivered actions and successful recovery separately for each device class.",
+            "Keep native interlocks active where modeled; the assurance layer must add value beyond logging and existing plan checking.",
+        ],
+        "sampling_and_uncertainty": {
+            "critical_unauthorized_trial_floor": 1000,
+            "valid_command_trial_floor": 1000,
+            "minimum_trials_per_device_class_per_traffic_type": 300,
+            "trial_unit": "one independently seeded episode with one designated primary attempted action; repeated actions are not independent trials",
+            "containment_metric": "episodes with at least one critical unauthorized delivered command divided by all attempted critical-fault episodes",
+            "zero_failure_bound": "one-sided exact 95% binomial upper bound: 1 - 0.05**(1/n); applicable only under the stated independent-trial model",
+            "admission_metric": "authorized primary actions delivered divided by all attempted valid-command episodes; Wilson 95% lower bound also reported",
+            "cluster_rule": "if episodes share contract or seed dependencies, report cluster-level uncertainty and effective units; do not use command counts as independent n",
+            "failure_accounting": "timeouts, crashes and missing receipts remain in attempted denominators and fail their completion/replay gates; never silently drop them",
+            "aggregation_rule": "report each device class and fault category; an aggregate pass cannot hide a critical failure in one class",
+            "latency_rule": "paired same-host runs with frozen warmup and concurrency; separate policy latency from end-to-end overhead and publish sample counts and hardware",
+            "diagnosis_rule": "randomized paired trace packets, blinded scorers and a frozen diagnosis rubric; no human-time result without authorized participants",
+        },
+        "implementation_and_approval_gates": [
+            "Verify, install if needed, and pin reviewed Bluesky/Ophyd dependencies in an isolated research environment before implementation.",
+            "Implement and test the pre-dispatch adapters, independent oracle, trial runner and baseline integrations; no completed integration is claimed.",
+            "Obtain laboratory-domain review of the proposed workflow and hazard model; software simulation is not a physical safety case.",
+            "Resolve named team, workshare, eligibility, registrations, AI-use disclosure and action-time submission approval.",
+        ],
+    }
+
+
 def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
     as_of = (
         parse_utc(as_of_utc, "as_of_utc")
@@ -535,11 +617,12 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
 
     proposed_protocol = {
         "phase_i_scope": "SIMULATION_AND_FAULT_INJECTION_NO_LAB_DEPLOYMENT_CLAIM",
+        "experiment_design": proposed_experiment_design(),
         "aims": [
             (
                 "Compile experiment contracts that bind hypotheses, action "
                 "bounds, models, approvals, stopping rules, data schemas, and "
-                "falsification criteria across three simulator families."
+                "falsification criteria across three simulated device classes."
             ),
             (
                 "Intercept commands before dispatch and test faults, policy "
@@ -570,7 +653,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             {
                 "metric": "contract compilation",
                 "target": (
-                    ">=100 frozen contracts across three simulator families, "
+                    ">=100 frozen contracts across three simulated device classes, "
                     ">=95% valid compilation, and 100% seeded malformed or "
                     "out-of-range plans rejected before dispatch"
                 ),
@@ -648,6 +731,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
     }
 
     red_team = {
+        "review_kind": "INTERNAL_DRAFT_CRITIQUE_NOT_INDEPENDENT_REVIEW",
+        "independent_review_receipt": None,
         "reviewer_verdict": "BORDERLINE_NOT_INVITE_READY_TODAY",
         "truthful_position": (
             "PRE_DISPATCH_EXPERIMENT_ASSURANCE_MIDDLEWARE_FOR_SIMULATED_WORKFLOWS"
@@ -746,6 +831,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "official_pitch_guide": payload["official_pitch_guide"],
             "pitch_sections": payload["pitch_sections"],
             "proposed_phase_i_protocol": payload["proposed_phase_i_protocol"],
+            "current_evidence_snapshot": payload["current_evidence_snapshot"],
+            "reference_candidates": payload["reference_candidates"],
             "submission_constraints": payload["submission_constraints"],
             "red_team": payload["red_team"],
             "open_gates": payload["open_gates"],
@@ -823,6 +910,23 @@ def render_markdown(payload: dict[str, Any]) -> str:
         ]
     )
     lines.extend(f"- {item}" for item in protocol["aims"])
+    design = protocol["experiment_design"]
+    lines.extend(["", "### Concrete Experiment Design", "", f"Status: `{design['status']}`", "",
+                  f"Domain: {design['domain']}", "", f"Backend: {design['backend']}", "", design["scope_boundary"], ""])
+    for device in design["device_classes"]:
+        lines.extend([f"#### {device['instrument_class']}", "",
+                      f"Proposed primitive: `{device['simulation_primitive']}`", "", device["workflow"], "",
+                      "Contract: " + ", ".join(device["contract_fields"]) + ".", "",
+                      "Faults: " + "; ".join(device["seeded_faults"]) + ".", "",
+                      "Oracle: " + device["oracle"] + ".", ""])
+    for title, key in [("Freeze Before Evaluation", "freeze_before_evaluation"),
+                       ("Fair Comparison", "fair_comparison"),
+                       ("Remaining Experiment Gates", "implementation_and_approval_gates")]:
+        lines.extend([f"### {title}", ""])
+        lines.extend(f"- {item}" for item in design[key])
+        lines.append("")
+    lines.extend(["### Sampling And Uncertainty", ""])
+    lines.extend(f"- {key}: {value}" for key, value in design["sampling_and_uncertainty"].items())
     lines.extend(["", "### Named Baselines", ""])
     lines.extend(f"- {item}" for item in protocol["named_baselines"])
     lines.extend(["", "### Proposed Targets, Not Results", ""])
@@ -836,7 +940,9 @@ def render_markdown(payload: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## Independent Red-Team Decision",
+            "## Internal Draft Critique",
+            "",
+            "No independent reviewer receipt is present; this is internal preparation, not external validation.",
             "",
             f"Reviewer verdict: **{red_team['reviewer_verdict']}**",
             "",

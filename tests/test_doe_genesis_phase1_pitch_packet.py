@@ -120,10 +120,77 @@ def test_markdown_names_every_open_gate_and_refuses_false_claims():
     assert "HUMAN_REVIEW_REQUIRED" in rendered
     assert "TRUTHFUL_DISCLOSURE_REQUIRED" in rendered
     assert "Generative-AI use must be truthfully disclosed" in rendered
-    assert "Independent Red-Team Decision" in rendered
+    assert "Internal Draft Critique" in rendered
+    assert "Independent Red-Team Decision" not in rendered
+    assert "No independent reviewer receipt is present" in rendered
     assert "BORDERLINE_NOT_INVITE_READY_TODAY" in rendered
     assert "post-hoc log inspection without pre-dispatch command mediation" in rendered
     assert "External action taken by this builder: `0`." in rendered
+
+
+def test_experiment_is_concrete_but_not_misrepresented_as_executed():
+    module = load_module()
+    payload = module.build_packet(as_of_utc=AS_OF_UTC)
+    design = payload["proposed_phase_i_protocol"]["experiment_design"]
+    assert design["status"] == "PROPOSED_NOT_IMPLEMENTED_OR_EXECUTED"
+    assert design["independent_physical_domains_demonstrated"] == 0
+    assert [d["id"] for d in design["device_classes"]] == [
+        "positioning", "acquisition", "shutter_sequence"
+    ]
+    for device in design["device_classes"]:
+        assert device["contract_fields"]
+        assert len(device["seeded_faults"]) >= 4
+        assert "independent" in device["oracle"]
+    assert "proposed state-transition wrapper" in design["device_classes"][2]["simulation_primitive"]
+    assert "not three independent physical domains" in design["scope_boundary"]
+    assert payload["red_team"]["independent_review_receipt"] is None
+    assert payload["red_team"]["review_kind"] == "INTERNAL_DRAFT_CRITIQUE_NOT_INDEPENDENT_REVIEW"
+    assert payload["external_action_count"] == 0
+    rendered = module.render_markdown(payload)
+    for device in design["device_classes"]:
+        assert device["simulation_primitive"] in rendered
+        assert device["oracle"] in rendered
+    for gate in design["implementation_and_approval_gates"]:
+        assert gate in rendered
+
+
+def test_design_prevents_pseudoreplication_and_unfair_baseline_scoring():
+    module = load_module()
+    design = module.proposed_experiment_design()
+    sampling = design["sampling_and_uncertainty"]
+    assert sampling["critical_unauthorized_trial_floor"] >= 1000
+    assert sampling["valid_command_trial_floor"] >= 1000
+    assert sampling["minimum_trials_per_device_class_per_traffic_type"] >= 300
+    assert "repeated actions are not independent trials" in sampling["trial_unit"]
+    assert "1 - 0.05**(1/n)" in sampling["zero_failure_bound"]
+    assert "independent-trial model" in sampling["zero_failure_bound"]
+    assert "cluster-level uncertainty" in sampling["cluster_rule"]
+    assert "missing receipts remain" in sampling["failure_accounting"]
+    assert "aggregate pass cannot hide" in sampling["aggregation_rule"]
+    assert any("never zero scores or wins" in s for s in design["fair_comparison"])
+    assert any("same rules and development budget" in s for s in design["fair_comparison"])
+    assert any("prohibit tuning after held-out results" in s for s in design["freeze_before_evaluation"])
+
+
+@pytest.mark.parametrize("component", ["design", "evidence", "references"])
+def test_control_hash_binds_design_evidence_and_references(monkeypatch, component):
+    module = load_module()
+    before = module.build_packet(as_of_utc=AS_OF_UTC)
+    if component == "design":
+        changed = module.proposed_experiment_design()
+        changed["device_classes"][0]["contract_fields"].append("new_contract_field")
+        monkeypatch.setattr(module, "proposed_experiment_design", lambda: changed)
+    elif component == "evidence":
+        changed = module.build_evidence_snapshot()
+        changed["evidence_receipts"][0]["sha256"] = "0" * 64
+        monkeypatch.setattr(module, "build_evidence_snapshot", lambda: changed)
+    else:
+        changed = [dict(r) for r in module.REFERENCE_CANDIDATES]
+        changed[0]["url"] += "?revision=changed"
+        monkeypatch.setattr(module, "REFERENCE_CANDIDATES", changed)
+    after = module.build_packet(as_of_utc=AS_OF_UTC)
+    assert before["control_sha256"] != after["control_sha256"]
+    assert after["submission_ready"] is False
 
 
 def linked_watcher(module, tmp_path, **changes):

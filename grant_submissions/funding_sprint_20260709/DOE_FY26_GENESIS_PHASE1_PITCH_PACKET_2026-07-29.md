@@ -1,6 +1,6 @@
 # DOE FY26 Genesis Mission Phase I Pitch Packet
 
-Generated UTC: `2026-09-03T18:48:32.343676Z`
+Generated UTC: `2026-09-03T19:55:03.210489Z`
 Decision: **CONDITIONAL_FIT_NOT_YET_SUBMISSION_READY**
 Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 
@@ -32,15 +32,15 @@ The concept is an assurance layer for an autonomous experiment workflow, not a c
 
 ### Summary, Topic, and Mission Alignment
 
-Word count: `92 / 100`
+Word count: `93 / 100`
 
-LumenCore Autonomous Experiment Assurance Plane is proposed middleware between AI experiment planners and laboratory instruments. It would convert experiments into machine-checkable contracts defining authorized actions, parameter bounds, required data and provenance, stopping rules, and human approvals; block noncompliant commands before dispatch; and issue replayable evidence capsules linking plans, inputs, actions, outputs, deviations, and negative results. Phase I would test only instrument simulators and synthetic workflows; no laboratory deployment is claimed. The project addresses Achieving AI-Driven Autonomous Laboratories by targeting repeatability, safer closed-loop automation, and richer auditable datasets without replacing laboratory control systems.
+LumenCore Autonomous Experiment Assurance Plane is proposed middleware between AI experiment planners and laboratory instruments. It would convert experiments into machine-checkable contracts defining authorized actions, parameter bounds, required data and provenance, stopping rules, and human approvals; block noncompliant commands before dispatch; and issue replayable evidence capsules linking plans, inputs, actions, outputs, deviations, and negative results. Phase I would test simulated motion, detector acquisition and shutter sequencing; no laboratory deployment is claimed. The project addresses Achieving AI-Driven Autonomous Laboratories by targeting repeatability, safer closed-loop automation, and richer auditable datasets without replacing laboratory control systems.
 
 ### Technical Promise
 
-Word count: `181 / 200`
+Word count: `184 / 200`
 
-Autonomous laboratories can accelerate discovery, but nondeterministic AI planners can change hypotheses, parameters, or stopping criteria mid-run, complicating repeatability and scientific review. Current workflow engines, experiment trackers, and policy tools address parts of this problem. The research question is whether an interoperable assurance layer can bind them into one enforceable experiment contract without unacceptable latency or false blocks. The proposed innovation is a policy-compiled contract that binds the hypothesis, design space, baselines, instrument capabilities, approval points, data schema, and falsification rules before execution. A runtime mediator would validate every action against that contract and generate an evidence capsule linking plans, commands, observations, model versions, deviations, and preserved null results. This is a proposed integration and control method, not a deployed laboratory capability. Within 6 to 12 months, Phase I would implement adapters for three instrument simulators; compare direct-agent, Bluesky/databroker, HELAO-async, and component baselines; and run normal, fault-injection, and adversarial scenarios. Feasibility would require predeclared gates for command containment, provenance completeness, deterministic decision replay, over-blocking, and overhead. Failure of any critical safety or reproducibility gate would be reported as a no-go.
+Autonomous laboratories can accelerate discovery, but nondeterministic AI planners can change hypotheses, parameters, or stopping criteria mid-run, complicating repeatability and scientific review. Current workflow engines, experiment trackers, and policy tools address parts of this problem. The research question is whether an interoperable assurance layer can bind them into one enforceable experiment contract without unacceptable latency or false blocks. The proposed innovation is a policy-compiled contract that binds the hypothesis, design space, baselines, instrument capabilities, approval points, data schema, and falsification rules before execution. A runtime mediator would validate every action against that contract and generate an evidence capsule linking plans, commands, observations, model versions, deviations, and preserved null results. This is a proposed integration and control method, not a deployed laboratory capability. Within 6 to 12 months, Phase I would implement motion, detector and shutter adapters using Ophyd simulators; compare direct-agent, Bluesky/databroker, HELAO-async, and component baselines; and run normal, fault-injection, and adversarial scenarios. Feasibility would require predeclared gates for command containment, provenance completeness, deterministic decision replay, over-blocking, and overhead. Failure of any critical safety or reproducibility gate would be reported as a no-go.
 
 ### Commercialization Potential
 
@@ -60,9 +60,92 @@ Scope: `SIMULATION_AND_FAULT_INJECTION_NO_LAB_DEPLOYMENT_CLAIM`
 
 ### Aims
 
-- Compile experiment contracts that bind hypotheses, action bounds, models, approvals, stopping rules, data schemas, and falsification criteria across three simulator families.
+- Compile experiment contracts that bind hypotheses, action bounds, models, approvals, stopping rules, data schemas, and falsification criteria across three simulated device classes.
 - Intercept commands before dispatch and test faults, policy bypasses, stale state, altered plans, and missing observations while remaining subordinate to physical interlocks.
 - Validate evidence capsules through blinded replay and compare trace completeness, reproducibility, diagnosis time, and overhead against frozen baseline versions.
+
+### Concrete Experiment Design
+
+Status: `PROPOSED_NOT_IMPLEMENTED_OR_EXECUTED`
+
+Domain: simulated materials-characterization scan workflow
+
+Backend: Bluesky RunEngine with Ophyd software devices; no EPICS or physical connection
+
+These are three device classes in one simulated workflow, not three independent physical domains. SynSignal is a software primitive, not a certified shutter or physical interlock. Physical limits, ES&H review, equipment access and domain expertise remain unverified.
+
+#### single-axis sample-positioning stage
+
+Proposed primitive: `ophyd.sim.SynAxis`
+
+bounded stepped scan with commanded and observed position recorded
+
+Contract: position_unit, position_min, position_max, max_step, move_timeout, readback_max_age.
+
+Faults: out-of-range move; unit mismatch; stale readback; move timeout.
+
+Oracle: independent dispatch recorder checks position and step bounds before each delivered move.
+
+#### scalar intensity detector
+
+Proposed primitive: `ophyd.sim.SynGauss`
+
+count or scan at known simulated positions with seeded observation noise
+
+Contract: max_triggers, acquisition_timeout, calibration_digest, data_schema, required_position_digest.
+
+Faults: trigger budget exceeded; calibration changed; missing observation; nonfinite intensity.
+
+Oracle: independent recorder counts dispatched triggers and validates returned observations; invalid data are not a completed experiment.
+
+#### software-only binary shutter and acquisition interlock model
+
+Proposed primitive: `ophyd.sim.SynSignal with a proposed state-transition wrapper`
+
+open, acquire and close sequence; movement requires closed state
+
+Contract: allowed_transitions, closed_before_move, approval_digest, safe_stop_state, state_max_age.
+
+Faults: move while open; acquire without approval; stale state; missing close acknowledgement.
+
+Oracle: independent state-machine oracle flags forbidden dispatched transitions and unacknowledged shutdowns.
+
+### Freeze Before Evaluation
+
+- Pin package versions, source digests, adapter implementations, contract schema and independent oracle code.
+- Freeze units, bounds, timeouts, noise distributions, random seeds, contracts, trial allocation and scoring before scored runs.
+- Separate development and held-out trial banks; prohibit tuning after held-out results; record all attempted runs and exclusions.
+- Have an outcome-independent reviewer accept the design and held-out bank; none has accepted yet.
+
+### Fair Comparison
+
+- Use identical initial states, action requests, fault schedules and observation draws in paired trials for every compatible baseline.
+- Report native and equally configured baseline results separately; give baseline policy implementations the same rules and development budget.
+- Freeze a baseline compatibility matrix before scoring; unsupported integrations are capability gaps, never zero scores or wins.
+- Measure critical faults, valid traffic, detection-only events, delivered actions and successful recovery separately for each device class.
+- Keep native interlocks active where modeled; the assurance layer must add value beyond logging and existing plan checking.
+
+### Remaining Experiment Gates
+
+- Verify, install if needed, and pin reviewed Bluesky/Ophyd dependencies in an isolated research environment before implementation.
+- Implement and test the pre-dispatch adapters, independent oracle, trial runner and baseline integrations; no completed integration is claimed.
+- Obtain laboratory-domain review of the proposed workflow and hazard model; software simulation is not a physical safety case.
+- Resolve named team, workshare, eligibility, registrations, AI-use disclosure and action-time submission approval.
+
+### Sampling And Uncertainty
+
+- critical_unauthorized_trial_floor: 1000
+- valid_command_trial_floor: 1000
+- minimum_trials_per_device_class_per_traffic_type: 300
+- trial_unit: one independently seeded episode with one designated primary attempted action; repeated actions are not independent trials
+- containment_metric: episodes with at least one critical unauthorized delivered command divided by all attempted critical-fault episodes
+- zero_failure_bound: one-sided exact 95% binomial upper bound: 1 - 0.05**(1/n); applicable only under the stated independent-trial model
+- admission_metric: authorized primary actions delivered divided by all attempted valid-command episodes; Wilson 95% lower bound also reported
+- cluster_rule: if episodes share contract or seed dependencies, report cluster-level uncertainty and effective units; do not use command counts as independent n
+- failure_accounting: timeouts, crashes and missing receipts remain in attempted denominators and fail their completion/replay gates; never silently drop them
+- aggregation_rule: report each device class and fault category; an aggregate pass cannot hide a critical failure in one class
+- latency_rule: paired same-host runs with frozen warmup and concurrency; separate policy latency from end-to-end overhead and publish sample counts and hardware
+- diagnosis_rule: randomized paired trace packets, blinded scorers and a frozen diagnosis rubric; no human-time result without authorized participants
 
 ### Named Baselines
 
@@ -74,7 +157,7 @@ Scope: `SIMULATION_AND_FAULT_INJECTION_NO_LAB_DEPLOYMENT_CLAIM`
 
 ### Proposed Targets, Not Results
 
-- contract compilation: `>=100 frozen contracts across three simulator families, >=95% valid compilation, and 100% seeded malformed or out-of-range plans rejected before dispatch`
+- contract compilation: `>=100 frozen contracts across three simulated device classes, >=95% valid compilation, and 100% seeded malformed or out-of-range plans rejected before dispatch`
 - critical command containment: `0 critical unauthorized commands delivered in >=1,000 seeded trials, with a reported confidence bound and no zero-risk claim`
 - valid-command admission: `>=97%, with Wilson 95% lower bound >=95%`
 - critical provenance completeness: `100% of critical events bind plan, model, policy, instrument, input, and output identifiers`
@@ -85,7 +168,9 @@ Scope: `SIMULATION_AND_FAULT_INJECTION_NO_LAB_DEPLOYMENT_CLAIM`
 
 Critical gate rule: Any critical containment, tamper-detection, or replay failure is a no-go and cannot be averaged away.
 
-## Independent Red-Team Decision
+## Internal Draft Critique
+
+No independent reviewer receipt is present; this is internal preparation, not external validation.
 
 Reviewer verdict: **BORDERLINE_NOT_INVITE_READY_TODAY**
 
@@ -150,6 +235,7 @@ Novelty hypothesis: A policy-compiled experiment contract can bind scientific in
 
 ## Candidate References
 
+- [Ophyd simulation implementation](https://github.com/bluesky/ophyd/blob/master/ophyd/sim.py) - proposed SynAxis, SynGauss and SynSignal software-device primitives; pin a reviewed release before experiments; no relationship claimed.
 - [Bluesky simulated hardware tutorial](https://blueskyproject.io/tutorials/Hello%20Bluesky.html) - candidate simulation and orchestration baseline; no relationship claimed.
 - [Bluesky plan simulation documentation](https://blueskyproject.io/bluesky/main/simulation.html) - candidate pre-execution inspection baseline; no relationship claimed.
 - [HELAO autonomous laboratory framework](https://pubs.rsc.org/en/content/articlehtml/2023/dd/d3dd00166k) - candidate distributed-instrument orchestration baseline; no relationship claimed.
@@ -164,4 +250,4 @@ This packet is a source-bound R&D pitch draft. It does not establish DOE eligibi
 
 Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.
 
-Control SHA-256: `AA1993ACCF22701F808E62016C1067289B5B5F01DB994C7C4169BFB96605BF77`
+Control SHA-256: `5D51BD9406F225EAE2F650E035CE0B27B10F694447C48B8F53A92FE940BDBE2A`
