@@ -8,6 +8,7 @@ import json
 import math
 import sqlite3
 import uuid
+from decimal import Decimal, InvalidOperation, localcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -56,9 +57,147 @@ def _utc():
     return datetime.now(timezone.utc).isoformat()
 
 
+def reconcile_order_records(request, acknowledgement, order_raw, trades_raw, pairs_raw):
+    """Compare supplied Kraken records, not their authenticity or account completeness.
+
+    QueryOrders must include trades; QueryTrades must use that exact fill set.
+    AssetPairs resolves provider pair aliases without guessing from symbol strings.
+    """
+    result = {"schema": "kraken_order_record_reconciliation_v1", "consistent": False,
+              "reasons": [], "fill_count": 0, "terminal": False,
+              "execution_authorized": False, "journal_clear_authorized": False,
+              "accounting_complete": False, "provider_authenticity_verified": False}
+
+    def require(condition, reason):
+        if not condition:
+            raise ValueError(reason)
+
+    def amount(value):
+        require(isinstance(value, str) and 0 < len(value) <= 80, "decimal_value_required")
+        number = Decimal(value)
+        require(number.is_finite() and 0 <= number <= Decimal("1e18")
+                and number.as_tuple().exponent >= -18, "decimal_value_invalid")
+        return number
+
+    try:
+        require(isinstance(request, dict) and isinstance(acknowledgement, dict), "journal_record_invalid")
+        require(set(request).issubset({"pair", "type", "ordertype", "volume", "price", "cl_ord_id"}),
+                "unsupported_order_parameters")
+        require(not acknowledgement.get("error"), "acknowledgement_conflict")
+        ids = acknowledgement.get("txid")
+        require(isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str)
+                and bool(ids[0]), "single_acknowledged_order_required")
+        order_id = ids[0]
+        envelopes = [parse_private_response(raw) for raw in (order_raw, trades_raw, pairs_raw)]
+        require(all(not value["error"] for value in envelopes), "provider_response_error")
+        orders, trades, pairs = [value["result"] for value in envelopes]
+        require(set(orders) == {order_id}, "order_identity_mismatch")
+        order = orders[order_id]
+        require(isinstance(order, dict), "order_record_invalid")
+        description = order.get("descr")
+        require(isinstance(description, dict), "order_description_missing")
+        require(request.get("type") in ("buy", "sell")
+                and request.get("type") == description.get("type")
+                and request.get("ordertype") in ("market", "limit")
+                and request.get("ordertype") == description.get("ordertype"), "order_intent_mismatch")
+        require(description.get("leverage") == "none", "margin_order_not_supported")
+        if "cl_ord_id" in order:
+            require(order["cl_ord_id"] == request.get("cl_ord_id"), "client_order_identity_mismatch")
+        matches = []
+        for name, pair in pairs.items():
+            require(isinstance(pair, dict), "pair_metadata_invalid")
+            aliases = {value for value in (name, pair.get("altname"), pair.get("wsname"))
+                       if isinstance(value, str) and value}
+            if request.get("pair") in aliases:
+                matches.append(aliases)
+        require(len(matches) == 1 and description.get("pair") in matches[0], "pair_identity_mismatch")
+        requested = amount(request.get("volume"))
+        volume, executed = amount(order.get("vol")), amount(order.get("vol_exec"))
+        require(requested > 0 and requested == volume and executed <= volume, "order_volume_mismatch")
+        if request["ordertype"] == "limit":
+            require(amount(request.get("price")) == amount(description.get("price")), "limit_price_mismatch")
+        status = order.get("status")
+        require(status in ("closed", "canceled", "expired"), "order_not_terminal")
+        require(status != "closed" or executed == volume, "closed_order_incomplete")
+        fill_ids = order.get("trades")
+        require(isinstance(fill_ids, list) and all(isinstance(item, str) and item for item in fill_ids),
+                "explicit_fill_list_required")
+        require(len(set(fill_ids)) == len(fill_ids) and set(trades) == set(fill_ids), "fill_set_mismatch")
+        with localcontext() as context:
+            context.prec = 80
+            total_volume = total_cost = total_fee = Decimal(0)
+            for fill_id in fill_ids:
+                fill = trades[fill_id]
+                require(isinstance(fill, dict), "fill_record_invalid")
+                require(fill.get("ordertxid") == order_id and fill.get("pair") in matches[0]
+                        and fill.get("type") == request["type"]
+                        and fill.get("ordertype") == request["ordertype"], "fill_identity_mismatch")
+                require(amount(fill.get("margin")) == 0, "margin_fill_not_supported")
+                quantity = amount(fill.get("vol"))
+                require(quantity > 0, "fill_volume_invalid")
+                total_volume += quantity
+                total_cost += amount(fill.get("cost"))
+                total_fee += amount(fill.get("fee"))
+            require(total_volume == executed, "fill_volume_sum_mismatch")
+            require(total_cost == amount(order.get("cost")), "fill_cost_sum_mismatch")
+            require(total_fee == amount(order.get("fee")), "fill_fee_sum_mismatch")
+        result.update(consistent=True, terminal=True, fill_count=len(fill_ids),
+                      order_outcome="filled" if executed == volume else "partial" if executed > 0 else "unfilled")
+    except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError, UnicodeError, RecursionError) as exc:
+        # Parser errors may contain provider data. Only fixed validation reasons leave this function.
+        allowed = {"journal_record_invalid", "unsupported_order_parameters", "acknowledgement_conflict",
+                   "single_acknowledged_order_required", "provider_response_error",
+                   "order_identity_mismatch", "order_record_invalid", "order_description_missing",
+                   "order_intent_mismatch", "margin_order_not_supported", "client_order_identity_mismatch",
+                   "pair_metadata_invalid", "pair_identity_mismatch", "decimal_value_required",
+                   "decimal_value_invalid", "order_volume_mismatch", "limit_price_mismatch",
+                   "order_not_terminal", "closed_order_incomplete", "explicit_fill_list_required",
+                   "fill_set_mismatch", "fill_record_invalid", "fill_identity_mismatch",
+                   "margin_fill_not_supported", "fill_volume_invalid", "fill_volume_sum_mismatch",
+                   "fill_cost_sum_mismatch", "fill_fee_sum_mismatch"}
+        result["reasons"] = [str(exc) if type(exc) is ValueError and str(exc) in allowed else "record_parse_invalid"]
+    return result
+
+
 class OrderSubmissionJournal:
     def __init__(self, path):
         self.path = Path(path)
+
+    def reconcile_readonly(self, client_order_id, *, order_raw, trades_raw, pairs_raw):
+        """Inspect an existing acknowledged attempt without creating or clearing state."""
+        failed = {"consistent": False, "reasons": ["journal_evidence_unavailable_or_invalid"],
+                  "execution_authorized": False, "journal_clear_authorized": False,
+                  "accounting_complete": False, "provider_authenticity_verified": False}
+        try:
+            if self.path.is_symlink() or not self.path.is_file():
+                return failed
+            uri = self.path.resolve().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=5)
+            try:
+                row = connection.execute(
+                    "SELECT state,request_json,request_sha256,response_json,response_sha256 "
+                    "FROM attempts WHERE client_order_id=?", (client_order_id,)
+                ).fetchone()
+            finally:
+                connection.close()
+            if not row or row[0] != "ACKNOWLEDGED":
+                return {**failed, "reasons": ["acknowledged_journal_attempt_required"]}
+            for raw, expected_hash in ((row[1], row[2]), (row[3], row[4])):
+                if not isinstance(raw, str) or hashlib.sha256(raw.encode()).hexdigest() != expected_hash:
+                    return failed
+            # Reuse the duplicate-member rejecting parser for stored payloads as well.
+            request = parse_private_response(('{"error":[],"result":' + row[1] + '}').encode())["result"]
+            ack = parse_private_response(('{"error":[],"result":' + row[3] + '}').encode())["result"]
+            if request.get("cl_ord_id") != client_order_id:
+                return failed
+            result = reconcile_order_records(request, ack, order_raw, trades_raw, pairs_raw)
+            result["source_hashes"] = {"request": row[2], "acknowledgement": row[4],
+                                       "query_orders": hashlib.sha256(order_raw).hexdigest(),
+                                       "query_trades": hashlib.sha256(trades_raw).hexdigest(),
+                                       "asset_pairs": hashlib.sha256(pairs_raw).hexdigest()}
+            return result
+        except (OSError, sqlite3.Error, ValueError, TypeError, UnicodeError, RecursionError):
+            return failed
 
     def _connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
