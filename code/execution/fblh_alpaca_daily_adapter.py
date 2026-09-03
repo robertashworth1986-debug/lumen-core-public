@@ -43,9 +43,11 @@ def load_keys() -> tuple[str, str]:
 
 
 def parse_utc(value: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("timestamp must be a nonempty timezone-aware string")
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        raise ValueError("timestamp must include an explicit timezone")
     return parsed.astimezone(timezone.utc)
 
 
@@ -62,28 +64,39 @@ def validate_window(start: str, end: str, reference: datetime | None = None) -> 
 
 def normalize_bars(payload: dict[str, Any], allowed_symbols: set[str]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    bars = payload.get("bars") if isinstance(payload.get("bars"), dict) else {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("bars"), dict):
+        raise ValueError("Alpaca daily-bar response schema is invalid")
+    bars = payload["bars"]
     for symbol, raw_rows in bars.items():
         normalized_symbol = str(symbol).upper().strip()
-        if normalized_symbol not in allowed_symbols or not isinstance(raw_rows, list):
+        if normalized_symbol not in allowed_symbols:
             continue
+        if not isinstance(raw_rows, list):
+            raise ValueError("Alpaca daily-bar symbol rows must be a list")
         for raw in raw_rows:
             if not isinstance(raw, dict):
-                continue
-            values = [raw.get(name) for name in ("o", "h", "l", "c", "v")]
-            if not all(isinstance(value, (int, float)) and math.isfinite(float(value)) for value in values):
-                continue
+                raise ValueError("Alpaca daily bar must be an object")
+            values = [raw.get(name) for name in ("o", "h", "l", "c", "v", "vw")]
+            if not all(type(value) in (int, float) and math.isfinite(value) for value in values):
+                raise ValueError("Alpaca daily bar has missing or invalid numeric fields")
+            if any(raw[name] <= 0 for name in ("o", "h", "l", "c", "vw")) or raw["v"] < 0:
+                raise ValueError("Alpaca daily bar has nonpositive prices or negative volume")
+            if not (raw["l"] <= min(raw["o"], raw["c"]) <= max(raw["o"], raw["c"]) <= raw["h"]):
+                raise ValueError("Alpaca daily bar has inconsistent OHLC bounds")
+            if type(raw.get("n")) is not int or raw["n"] < 0:
+                raise ValueError("Alpaca daily bar trade count must be a nonnegative integer")
+            timestamp = parse_utc(raw.get("t"))
             rows.append(
                 {
                     "symbol": normalized_symbol,
-                    "timestamp_utc": str(raw.get("t") or ""),
+                    "timestamp_utc": timestamp.isoformat().replace("+00:00", "Z"),
                     "open": float(raw["o"]),
                     "high": float(raw["h"]),
                     "low": float(raw["l"]),
                     "close": float(raw["c"]),
                     "volume": float(raw["v"]),
-                    "trade_count": int(raw.get("n") or 0),
-                    "vwap": float(raw.get("vw") or raw["c"]),
+                    "trade_count": raw["n"],
+                    "vwap": float(raw["vw"]),
                 }
             )
     return rows
@@ -103,7 +116,10 @@ def fetch_daily_bars(
         raise ValueError("max_pages must be a positive integer")
     if type(max_rate_limit_retries) is not int or max_rate_limit_retries < 0:
         raise ValueError("max_rate_limit_retries must be a nonnegative integer")
-    validate_window(start, end)
+    reference = datetime.now(timezone.utc)
+    validate_window(start, end, reference)
+    start_dt, end_dt = parse_utc(start), parse_utc(end)
+    current_day_start = reference.replace(hour=0, minute=0, second=0, microsecond=0)
     allowed = {symbol.upper().strip() for symbol in symbols}
     deduplicated: dict[tuple[str, str], dict[str, Any]] = {}
     page_token: str | None = None
@@ -139,6 +155,9 @@ def fetch_daily_bars(
             if not timestamp:
                 raise ValueError("Alpaca daily bar is missing its timestamp")
             parsed_timestamp = parse_utc(timestamp)
+            # Alpaca's endpoints are inclusive; incomplete current-day bars are never accepted.
+            if not start_dt <= parsed_timestamp <= end_dt or parsed_timestamp >= current_day_start:
+                raise ValueError("Alpaca daily bar is outside the eligible requested window")
             row["timestamp_utc"] = parsed_timestamp.isoformat().replace("+00:00", "Z")
             identity = (row["symbol"], row["timestamp_utc"])
             if identity in deduplicated and deduplicated[identity] != row:
@@ -182,7 +201,7 @@ def main() -> int:
     )
     output = Path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    body = "".join(json.dumps(row, separators=(",", ":"), ensure_ascii=True) + "\n" for row in rows)
+    body = "".join(json.dumps(row, separators=(",", ":"), ensure_ascii=True, allow_nan=False) + "\n" for row in rows)
     temporary = output.with_suffix(output.suffix + ".tmp")
     temporary.write_text(body, encoding="utf-8")
     os.replace(temporary, output)

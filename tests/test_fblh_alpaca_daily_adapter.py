@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,11 +69,11 @@ def test_window_excludes_current_potentially_incomplete_daily_bar():
         module.validate_window("2026-08-20T00:00:00Z", "2026-08-22T00:00:01Z", reference)
 
 
-def test_normalization_filters_unapproved_and_nonfinite_rows():
+def test_normalization_filters_unapproved_symbols():
     module = load_module()
     payload = {
         "bars": {
-            "SPY": [bar("2026-08-20T04:00:00Z"), {**bar("2026-08-21T04:00:00Z"), "c": float("nan")}],
+            "SPY": [bar("2026-08-20T04:00:00Z")],
             "NOT_APPROVED": [bar("2026-08-20T04:00:00Z")],
         }
     }
@@ -191,3 +192,80 @@ def test_invalid_budgets_fail_before_network_access(kwargs):
     with pytest.raises(ValueError):
         fetch_fixture(module, session, **kwargs)
     assert session.calls == []
+
+
+@pytest.mark.parametrize("field,value", [
+    ("o", True), ("c", float("nan")), ("h", float("inf")),
+    ("vw", float("nan")), ("vw", None), ("vw", 0),
+    ("v", -1), ("v", False), ("o", 0), ("c", -1),
+    ("h", 98), ("l", 101), ("n", -1), ("n", True),
+    ("n", 1.5), ("n", None), ("t", None),
+    ("t", "2026-08-20T04:00:00"), ("t", "not-a-date"),
+])
+def test_malformed_bar_rejects_entire_fetch_after_valid_page(field, value):
+    module = load_module()
+    session = FakeSession([
+        {"bars": {"SPY": [bar("2026-08-20T04:00:00Z")]}, "next_page_token": "p2"},
+        {"bars": {"SPY": [{**bar("2026-08-21T04:00:00Z"), field: value}]}},
+    ])
+    with pytest.raises(ValueError):
+        fetch_fixture(module, session)
+    assert len(session.calls) == 2
+
+
+@pytest.mark.parametrize("rows", [None, {}, [None], ["invalid"]])
+def test_malformed_symbol_rows_are_not_silently_dropped(rows):
+    module = load_module()
+    with pytest.raises(ValueError):
+        fetch_fixture(module, FakeSession([{"bars": {"SPY": rows}}]))
+
+
+@pytest.mark.parametrize("timestamp", ["2026-08-19T23:59:59Z", "2026-08-22T00:00:01Z"])
+def test_response_outside_requested_window_rejected(timestamp):
+    module = load_module()
+    with pytest.raises(ValueError, match="outside the eligible"):
+        fetch_fixture(module, FakeSession([{"bars": {"SPY": [bar(timestamp)]}}]))
+
+
+def test_provider_inclusive_window_endpoints_are_accepted():
+    module = load_module()
+    session = FakeSession([{"bars": {"SPY": [
+        bar("2026-08-20T00:00:00Z"), bar("2026-08-22T00:00:00Z")
+    ]}}])
+    assert len(fetch_fixture(module, session)) == 2
+
+
+def test_current_day_midnight_is_rejected_even_at_inclusive_end(monkeypatch):
+    module = load_module()
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 8, 22, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(module, "datetime", FrozenDatetime)
+    with pytest.raises(ValueError, match="outside the eligible"):
+        fetch_fixture(module, FakeSession([{"bars": {"SPY": [bar("2026-08-22T00:00:00Z")]}}]))
+
+
+def test_naive_request_timestamp_rejected_before_network():
+    module = load_module()
+    session = FakeSession([])
+    with pytest.raises(ValueError, match="explicit timezone"):
+        module.fetch_daily_bars(session, {}, ["SPY"], "2026-08-20", "2026-08-22")
+    assert session.calls == []
+
+
+def test_rejected_download_does_not_replace_existing_data_or_receipt(tmp_path, monkeypatch):
+    module = load_module()
+    output, receipt = tmp_path / "bars.jsonl", tmp_path / "receipt.json"
+    output.write_text("existing data\n", encoding="utf-8")
+    receipt.write_text("existing receipt\n", encoding="utf-8")
+    monkeypatch.setattr(module, "load_json", lambda path: {"symbols": ["SPY"]})
+    monkeypatch.setattr(module, "load_keys", lambda: ("placeholder", "placeholder"))
+    session = FakeSession([{"bars": {"SPY": [{**bar("2026-08-20T04:00:00Z"), "c": True}]}}])
+    monkeypatch.setattr(module.requests, "Session", lambda: session)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--start", "2026-08-20T00:00:00Z",
+        "--end", "2026-08-22T00:00:00Z", "--output", str(output), "--receipt", str(receipt)])
+    with pytest.raises(ValueError, match="invalid numeric"):
+        module.main()
+    assert output.read_text(encoding="utf-8") == "existing data\n"
+    assert receipt.read_text(encoding="utf-8") == "existing receipt\n"

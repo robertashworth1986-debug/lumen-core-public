@@ -46,9 +46,9 @@
     "target_paper_venue": "ALPACA_PAPER",
     "provider_aligned_market_data_adapter": {
       "source_path": "code/execution/fblh_alpaca_daily_adapter.py",
-      "source_sha256": "f81c7f0e6945c1b2772e9eae8f1590b0cd69b914faf9c035f47ac054163cf368",
-      "qualification_receipt_path": "docs/receipts/FBLH_ALPACA_DAILY_ADAPTER_QUALIFICATION_2026-09-03.json",
-      "qualification_receipt_sha256": "92aad8e27059a441606c0185f93ce477b66909e989054fe48c33573ae161b0fa"
+      "source_sha256": "10fb3d63d37d8b102dc2b7fe555e4db8f1e06bdb9bbd5ea7ab0d0320719cb983",
+      "qualification_receipt_path": "docs/receipts/FBLH_ALPACA_DAILY_ADAPTER_INTEGRITY_QUALIFICATION_2026-09-03.json",
+      "qualification_receipt_sha256": "f1a4704db467795f3e70201701ffa6cf2b85336c5aaee856d3646dca9d97244c"
     },
     "intended_universe_manifest": {
       "path": "config/trading_fblh_universe_v1.json",
