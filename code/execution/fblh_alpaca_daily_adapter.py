@@ -95,11 +95,21 @@ def fetch_daily_bars(
     symbols: list[str],
     start: str,
     end: str,
+    *,
+    max_pages: int = 1000,
+    max_rate_limit_retries: int = 3,
 ) -> list[dict[str, Any]]:
+    if type(max_pages) is not int or max_pages < 1:
+        raise ValueError("max_pages must be a positive integer")
+    if type(max_rate_limit_retries) is not int or max_rate_limit_retries < 0:
+        raise ValueError("max_rate_limit_retries must be a nonnegative integer")
     validate_window(start, end)
     allowed = {symbol.upper().strip() for symbol in symbols}
-    rows: list[dict[str, Any]] = []
+    deduplicated: dict[tuple[str, str], dict[str, Any]] = {}
     page_token: str | None = None
+    seen_tokens: set[str] = set()
+    pages = 0
+    rate_limit_retries = 0
     while True:
         params = {
             "symbols": ",".join(symbols),
@@ -115,19 +125,36 @@ def fetch_daily_bars(
             params["page_token"] = page_token
         response = session.get(DATA_ENDPOINT, headers=headers, params=params, timeout=30)
         if response.status_code == 429:
+            if rate_limit_retries >= max_rate_limit_retries:
+                raise RuntimeError("Alpaca data rate-limit retry budget exhausted; no dataset accepted")
+            rate_limit_retries += 1
             time.sleep(2)
             continue
         response.raise_for_status()
         payload = response.json()
-        rows.extend(normalize_bars(payload, allowed))
+        if not isinstance(payload, dict) or not isinstance(payload.get("bars"), dict):
+            raise ValueError("Alpaca daily-bar response schema is invalid")
+        for row in normalize_bars(payload, allowed):
+            timestamp = row["timestamp_utc"]
+            if not timestamp:
+                raise ValueError("Alpaca daily bar is missing its timestamp")
+            parsed_timestamp = parse_utc(timestamp)
+            row["timestamp_utc"] = parsed_timestamp.isoformat().replace("+00:00", "Z")
+            identity = (row["symbol"], row["timestamp_utc"])
+            if identity in deduplicated and deduplicated[identity] != row:
+                raise ValueError("Conflicting duplicate Alpaca daily bar; no dataset accepted")
+            deduplicated[identity] = row
+        pages += 1
         page_token = payload.get("next_page_token")
-        if not page_token:
+        if page_token is None or page_token == "":
             break
-    deduplicated = {
-        (row["symbol"], row["timestamp_utc"]): row
-        for row in rows
-        if row["timestamp_utc"]
-    }
+        if not isinstance(page_token, str):
+            raise ValueError("Alpaca pagination token has an invalid type")
+        if page_token in seen_tokens:
+            raise RuntimeError("Alpaca pagination cycle detected; no dataset accepted")
+        seen_tokens.add(page_token)
+        if pages >= max_pages:
+            raise RuntimeError("Alpaca page budget exhausted; no dataset accepted")
     return [deduplicated[key] for key in sorted(deduplicated)]
 
 

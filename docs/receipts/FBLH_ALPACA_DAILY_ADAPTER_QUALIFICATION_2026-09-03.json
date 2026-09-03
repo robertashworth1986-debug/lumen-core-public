@@ -1,0 +1,63 @@
+{
+  "schema": "fblh_alpaca_daily_adapter_receipt_v1",
+  "generated_utc": "2026-09-03T18:53:33.753327+00:00",
+  "candidate_id": "fblh_lagged_daily_forward_net_alpha_v1",
+  "endpoint": "https://data.alpaca.markets/v2/stocks/bars",
+  "feed": "iex",
+  "timeframe": "1Day",
+  "adjustment": "all",
+  "start_utc": "2025-08-01T00:00:00Z",
+  "end_utc": "2026-08-22T00:00:00Z",
+  "symbols": [
+    "SPY",
+    "QQQ",
+    "IWM",
+    "DIA",
+    "GLD",
+    "TLT"
+  ],
+  "row_count": 1596,
+  "per_symbol": {
+    "SPY": {
+      "row_count": 266,
+      "first_timestamp_utc": "2025-08-01T04:00:00Z",
+      "last_timestamp_utc": "2026-08-21T04:00:00Z"
+    },
+    "QQQ": {
+      "row_count": 266,
+      "first_timestamp_utc": "2025-08-01T04:00:00Z",
+      "last_timestamp_utc": "2026-08-21T04:00:00Z"
+    },
+    "IWM": {
+      "row_count": 266,
+      "first_timestamp_utc": "2025-08-01T04:00:00Z",
+      "last_timestamp_utc": "2026-08-21T04:00:00Z"
+    },
+    "DIA": {
+      "row_count": 266,
+      "first_timestamp_utc": "2025-08-01T04:00:00Z",
+      "last_timestamp_utc": "2026-08-21T04:00:00Z"
+    },
+    "GLD": {
+      "row_count": 266,
+      "first_timestamp_utc": "2025-08-01T04:00:00Z",
+      "last_timestamp_utc": "2026-08-21T04:00:00Z"
+    },
+    "TLT": {
+      "row_count": 266,
+      "first_timestamp_utc": "2025-08-01T04:00:00Z",
+      "last_timestamp_utc": "2026-08-21T04:00:00Z"
+    }
+  },
+  "minimum_rows_per_symbol": 266,
+  "missing_symbols": [],
+  "data_sha256": "f5567fd9e11220e88ea73478260a863f52373a3f74f165d2c849f24205b15ae9",
+  "adapter_source_path": "code/execution/fblh_alpaca_daily_adapter.py",
+  "adapter_source_sha256": "f81c7f0e6945c1b2772e9eae8f1590b0cd69b914faf9c035f47ac054163cf368",
+  "universe_manifest_path": "config/trading_fblh_universe_v1.json",
+  "universe_manifest_sha256": "1f046f3c8604668d3e04be972e6cf3e9c75a36899ab0695864f5725229f7fe62",
+  "provider_alignment_gate_pass": true,
+  "credentials_recorded": false,
+  "execution_authorized": false,
+  "claim_boundary": "Read-only provider data receipt; not a prospective result or trading authorization."
+}

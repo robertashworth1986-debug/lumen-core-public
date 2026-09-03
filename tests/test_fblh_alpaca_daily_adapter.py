@@ -42,7 +42,8 @@ class FakeSession:
 
     def get(self, url, *, headers, params, timeout):
         self.calls.append({"url": url, "headers": headers, "params": dict(params), "timeout": timeout})
-        return FakeResponse(self.payloads.pop(0))
+        payload = self.payloads.pop(0)
+        return payload if isinstance(payload, FakeResponse) else FakeResponse(payload)
 
 
 def bar(timestamp: str, close: float = 100.0) -> dict[str, object]:
@@ -122,3 +123,71 @@ def test_candidate_hashes_bind_current_adapter_and_qualification_receipt():
     assert receipt["adapter_source_sha256"] == reference["source_sha256"]
     assert receipt["provider_alignment_gate_pass"] is True
     assert receipt["execution_authorized"] is False
+
+
+def fetch_fixture(module, session, **kwargs):
+    return module.fetch_daily_bars(session, {}, ["SPY"],
+        "2026-08-20T00:00:00Z", "2026-08-22T00:00:00Z", **kwargs)
+
+
+def test_conflicting_duplicates_are_not_silently_overwritten():
+    module = load_module()
+    session = FakeSession([
+        {"bars": {"SPY": [bar("2026-08-20T04:00:00Z")]}, "next_page_token": "p2"},
+        {"bars": {"SPY": [bar("2026-08-20T00:00:00-04:00", 101.0)]}},
+    ])
+    with pytest.raises(ValueError, match="Conflicting duplicate"):
+        fetch_fixture(module, session)
+
+
+def test_equivalent_timestamp_formats_deduplicate_identical_bars():
+    module = load_module()
+    session = FakeSession([{"bars": {"SPY": [
+        bar("2026-08-20T04:00:00Z"), bar("2026-08-20T00:00:00-04:00")
+    ]}}])
+    assert len(fetch_fixture(module, session)) == 1
+
+
+def test_repeated_page_token_stops_without_returning_partial_rows():
+    module = load_module()
+    session = FakeSession([{"bars": {}, "next_page_token": "p2"}] * 2)
+    with pytest.raises(RuntimeError, match="pagination cycle"):
+        fetch_fixture(module, session)
+    assert len(session.calls) == 2
+
+
+def test_page_budget_stops_without_requesting_another_page():
+    module = load_module()
+    session = FakeSession([{"bars": {}, "next_page_token": "p2"}])
+    with pytest.raises(RuntimeError, match="page budget"):
+        fetch_fixture(module, session, max_pages=1)
+    assert len(session.calls) == 1
+
+
+def test_rate_limit_retry_budget_is_bounded_across_pages(monkeypatch):
+    module = load_module()
+    sleeps = []
+    monkeypatch.setattr(module.time, "sleep", sleeps.append)
+    session = FakeSession([FakeResponse({}, 429), {"bars": {}, "next_page_token": "p2"},
+                           FakeResponse({}, 429)])
+    with pytest.raises(RuntimeError, match="retry budget"):
+        fetch_fixture(module, session, max_rate_limit_retries=1)
+    assert len(session.calls) == 3
+    assert sleeps == [2]
+
+
+@pytest.mark.parametrize("payload", [[], {}, {"bars": None}, {"bars": []}])
+def test_malformed_page_is_not_an_empty_success(payload):
+    module = load_module()
+    with pytest.raises(ValueError, match="schema"):
+        fetch_fixture(module, FakeSession([payload]))
+
+
+@pytest.mark.parametrize("kwargs", [{"max_pages": 0}, {"max_pages": True},
+                                    {"max_rate_limit_retries": -1}])
+def test_invalid_budgets_fail_before_network_access(kwargs):
+    module = load_module()
+    session = FakeSession([])
+    with pytest.raises(ValueError):
+        fetch_fixture(module, session, **kwargs)
+    assert session.calls == []

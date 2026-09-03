@@ -10,10 +10,10 @@
     "venue": "ALPACA_PAPER",
     "implementation_entrypoint": "code/execution/benchmark_beater.py",
     "parameter_manifest_path": "config/trading_fblh_candidate_v1.json",
-    "parameter_manifest_sha256": "9f9f34da39291b78d914c19ba885a0f9850f48b527d6ff8383252a28c4b76861",
+    "parameter_manifest_sha256": "8ec398c86e8fb3bf336eb82e6c977b2d022abcc34ee2beda2291f0fe1f177bb1",
     "source_hashes": {
       "code/execution/benchmark_beater.py": "8e6e7d02a8c8032b0c9ecc5c992daf6758fa11881e91aabb94727feeedf217c3",
-      "code/execution/fblh_alpaca_daily_adapter.py": "5f67088cdbde24d5676b0a8332294a38149935cee22fa7ca754d88a746e6f616"
+      "code/execution/fblh_alpaca_daily_adapter.py": "f81c7f0e6945c1b2772e9eae8f1590b0cd69b914faf9c035f47ac054163cf368"
     }
   },
   "universe": {

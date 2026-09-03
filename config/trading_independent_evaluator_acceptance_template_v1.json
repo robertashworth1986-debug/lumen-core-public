@@ -9,11 +9,11 @@
   "outcome_access_before_acceptance": null,
   "evaluation_independence_attested": null,
   "protocol_commitment": {
-    "sha256": "9525597e8581b9538f3c4545c095dc72b515793fc89dcf741faf8efa0bf29c89",
+    "sha256": "8c13e6c1ffa2bc94f5b9cf9813b55d0fe89297e50e6941de77874180cecf7e82",
     "source_artifacts": {
       "code/execution/benchmark_beater.py": "8e6e7d02a8c8032b0c9ecc5c992daf6758fa11881e91aabb94727feeedf217c3",
-      "code/execution/fblh_alpaca_daily_adapter.py": "5f67088cdbde24d5676b0a8332294a38149935cee22fa7ca754d88a746e6f616",
-      "config/trading_fblh_candidate_v1.json": "9f9f34da39291b78d914c19ba885a0f9850f48b527d6ff8383252a28c4b76861",
+      "code/execution/fblh_alpaca_daily_adapter.py": "f81c7f0e6945c1b2772e9eae8f1590b0cd69b914faf9c035f47ac054163cf368",
+      "config/trading_fblh_candidate_v1.json": "8ec398c86e8fb3bf336eb82e6c977b2d022abcc34ee2beda2291f0fe1f177bb1",
       "config/trading_fblh_cost_capacity_v1.json": "8957ef827d0e156939f8e9d33648b42117483be1f00c4a84c6940098faa7ed6c",
       "config/trading_fblh_passive_baseline_v1.json": "a3c2fc5e38a120b5375ee483161c958c0ac04565f122b3e218dc4e51572ac2d4",
       "config/trading_fblh_universe_v1.json": "1f046f3c8604668d3e04be972e6cf3e9c75a36899ab0695864f5725229f7fe62",
