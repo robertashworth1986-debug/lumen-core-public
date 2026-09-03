@@ -3,10 +3,12 @@
 No settlement or clearing API is provided: provider reconciliation is still required.
 The private database contains order request/response data and must not be published.
 """
+import argparse
 import hashlib
 import json
 import math
 import sqlite3
+import stat
 import uuid
 from decimal import Decimal, InvalidOperation, localcontext
 from datetime import datetime, timezone
@@ -115,7 +117,8 @@ def reconcile_order_records(request, acknowledgement, order_raw, trades_raw, pai
         volume, executed = amount(order.get("vol")), amount(order.get("vol_exec"))
         require(requested > 0 and requested == volume and executed <= volume, "order_volume_mismatch")
         if request["ordertype"] == "limit":
-            require(amount(request.get("price")) == amount(description.get("price")), "limit_price_mismatch")
+            limit = amount(request.get("price"))
+            require(limit > 0 and limit == amount(description.get("price")), "limit_price_mismatch")
         status = order.get("status")
         require(status in ("closed", "canceled", "expired"), "order_not_terminal")
         require(status != "closed" or executed == volume, "closed_order_incomplete")
@@ -135,6 +138,11 @@ def reconcile_order_records(request, acknowledgement, order_raw, trades_raw, pai
                 require(amount(fill.get("margin")) == 0, "margin_fill_not_supported")
                 quantity = amount(fill.get("vol"))
                 require(quantity > 0, "fill_volume_invalid")
+                price = amount(fill.get("price"))
+                require(price > 0, "fill_price_invalid")
+                if request["ordertype"] == "limit":
+                    require(price <= limit if request["type"] == "buy" else price >= limit,
+                            "fill_limit_price_violation")
                 total_volume += quantity
                 total_cost += amount(fill.get("cost"))
                 total_fee += amount(fill.get("fee"))
@@ -153,7 +161,8 @@ def reconcile_order_records(request, acknowledgement, order_raw, trades_raw, pai
                    "decimal_value_invalid", "order_volume_mismatch", "limit_price_mismatch",
                    "order_not_terminal", "closed_order_incomplete", "explicit_fill_list_required",
                    "fill_set_mismatch", "fill_record_invalid", "fill_identity_mismatch",
-                   "margin_fill_not_supported", "fill_volume_invalid", "fill_volume_sum_mismatch",
+                   "margin_fill_not_supported", "fill_volume_invalid", "fill_price_invalid",
+                   "fill_limit_price_violation", "fill_volume_sum_mismatch",
                    "fill_cost_sum_mismatch", "fill_fee_sum_mismatch"}
         result["reasons"] = [str(exc) if type(exc) is ValueError and str(exc) in allowed else "record_parse_invalid"]
     return result
@@ -292,3 +301,78 @@ class OrderSubmissionJournal:
         # Legacy consumers treat any error-free response/txid as a fill. Do not return either.
         return {"error": "order_rejected" if state == "REJECTED" else "order_reconciliation_required",
                 "submission_state": state, "fill_confirmed": False}
+
+
+def _bundle_file(path, maximum):
+    # Refuse links/junctions before opening private exported evidence.
+    for component in (path, *path.parents):
+        info = component.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("bundle_link_not_allowed")
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError("bundle_regular_file_required")
+    with path.open("rb") as handle:
+        raw = handle.read(maximum + 1)
+    if len(raw) > maximum:
+        raise ValueError("bundle_file_too_large")
+    return raw
+
+
+def reconcile_bundle(bundle_dir):
+    """Replay a closed, private export with fixed filenames; never capture or trade.
+
+    Source hashes bind this review to supplied bytes, not to an authenticated account.
+    Copy a clean SQLite backup into the bundle, not the active database or WAL files.
+    """
+    failed = {"schema": "kraken_order_bundle_review_v1", "consistent": False,
+              "reasons": ["private_bundle_unavailable_or_invalid"],
+              "execution_authorized": False, "journal_clear_authorized": False,
+              "accounting_complete": False, "provider_authenticity_verified": False,
+              "account_freshness_verified": False, "network_calls_performed": 0}
+    try:
+        root = Path(bundle_dir).absolute()
+        journal_path = root / "journal.sqlite"
+        sidecars = [Path(str(journal_path) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+        if any(path.exists() or path.is_symlink() for path in sidecars):
+            raise ValueError("closed_journal_export_required")
+        limits = {"journal.sqlite": 64_000_000, "client_order_id.txt": 100,
+                  "query_orders.json": 4_000_000, "query_trades.json": 4_000_000,
+                  "asset_pairs.json": 4_000_000}
+        inputs = {name: _bundle_file(root / name, limit) for name, limit in limits.items()}
+        database = inputs["journal.sqlite"]
+        # Read-only WAL connections can still create sidecars. Require a closed
+        # rollback-mode export before SQLite sees the file (header offsets 18/19).
+        if database[:16] != b"SQLite format 3\x00" or database[18:20] != b"\x01\x01":
+            raise ValueError("closed_journal_export_required")
+        client_id = inputs["client_order_id.txt"].decode("ascii").strip()
+        if str(uuid.UUID(client_id)) != client_id:
+            raise ValueError("client_order_id_invalid")
+        result = OrderSubmissionJournal(journal_path).reconcile_readonly(
+            client_id, order_raw=inputs["query_orders.json"],
+            trades_raw=inputs["query_trades.json"], pairs_raw=inputs["asset_pairs.json"])
+        # A moving source is not a reproducible snapshot, even if record sums match.
+        if (any(path.exists() or path.is_symlink() for path in sidecars)
+                or any(_bundle_file(root / name, limits[name]) != raw for name, raw in inputs.items())):
+            raise ValueError("bundle_changed_during_review")
+        return {**failed, **result, "schema": failed["schema"],
+                "input_hashes": {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()}}
+    except (OSError, sqlite3.Error, ValueError, TypeError, UnicodeError, RecursionError) as exc:
+        # Never echo private paths, identifiers, response bodies or exception details.
+        allowed = {"bundle_link_not_allowed", "bundle_regular_file_required", "bundle_file_too_large",
+                   "closed_journal_export_required", "client_order_id_invalid", "bundle_changed_during_review"}
+        if type(exc) is ValueError and str(exc) in allowed:
+            failed["reasons"] = [str(exc)]
+        return failed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Offline order-evidence review; no trading or network access.")
+    parser.add_argument("--bundle", required=True, help="Private directory containing a closed order evidence export")
+    args = parser.parse_args(argv)
+    result = reconcile_bundle(args.bundle)
+    print(json.dumps(result, sort_keys=True, allow_nan=False))
+    return 0 if result.get("consistent") is True else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
