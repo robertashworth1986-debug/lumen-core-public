@@ -24,7 +24,7 @@ from signal_gate import EvolutionarySignalGate, GateInput
 from portfolio_brain import PortfolioBrain, Position
 from liquidity_guard import LiquidityGuard, LiquiditySnapshot
 from risk_kernel import RiskKernel, RiskState
-from live_action_authority import validate_live_action_authority
+from live_action_authority import validate_live_action_authority, trip_inventory_interlock
 from order_submission_journal import OrderSubmissionJournal, parse_private_response
 from sizing_engine import SizingEngine, SizeInput
 from order_router import OrderRouter, RouteIntent
@@ -5396,60 +5396,11 @@ class RobustLiveExecutor:
         symbol: str,
         details: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
-        result: dict[str, Any] = {
-            "attempted": bool(self.auto_trip_kill_switch_on_inventory_discrepancy),
-            "applied": False,
-            "already_on": False,
-            "cooldown_active": False,
-            "reason": str(reason or "inventory_discrepancy"),
-            "symbol": str(symbol or "").upper().strip(),
-            "runtime_control": str(RUNTIME_CONTROL_FILE),
-        }
-
-        if not self.auto_trip_kill_switch_on_inventory_discrepancy:
-            result["disabled"] = True
-            return result
-
-        runtime = load_json(RUNTIME_CONTROL_FILE, {})
-        if not isinstance(runtime, dict):
-            runtime = {}
-
-        runtime_kill_switch = bool(runtime.get("kill_switch", False))
-        result["already_on"] = runtime_kill_switch
-        if runtime_kill_switch:
-            self.auto_kill_switch_last_trip_utc = str(
-                runtime.get("safety_auto_kill_trip_utc", self.auto_kill_switch_last_trip_utc) or ""
-            ).strip()
-            return result
-
-        if self._auto_kill_switch_cooldown_active(now):
-            result["cooldown_active"] = True
-            return result
-
-        runtime["kill_switch"] = True
-        runtime["safety_auto_kill_source"] = "live_executor_inventory_discrepancy"
-        runtime["safety_auto_kill_reason"] = str(reason or "inventory_discrepancy")
-        runtime["safety_auto_kill_symbol"] = str(symbol or "").upper().strip()
-        runtime["safety_auto_kill_trip_utc"] = now.isoformat()
-
-        context: dict[str, Any] = {}
-        if isinstance(details, dict):
-            for key, value in details.items():
-                if isinstance(value, (str, int, float, bool)) or value is None:
-                    context[str(key)] = value
-        if context:
-            runtime["safety_auto_kill_context"] = context
-
-        try:
-            RUNTIME_CONTROL_FILE.write_text(json.dumps(runtime, indent=2), encoding="utf-8")
-            self.runtime_cfg = dict(runtime)
-            self.auto_kill_switch_last_trip_utc = str(runtime.get("safety_auto_kill_trip_utc", "") or "").strip()
-            result["applied"] = True
-            result["kill_switch"] = True
-            result["trip_utc"] = self.auto_kill_switch_last_trip_utc
-        except Exception as exc:
-            result["error"] = str(exc)
-
+        result = trip_inventory_interlock(
+            RUNTIME_CONTROL_FILE, reason=reason, symbol=symbol, now=now, details=details)
+        # Reflect the process stop even when canonical disarm persistence failed.
+        self.runtime_cfg = {**self.runtime_cfg, "kill_switch": True, "allow_live_orders": False}
+        self.auto_kill_switch_last_trip_utc = now.isoformat()
         return result
 
     def _prune_recent_order_windows(self, now: datetime) -> None:

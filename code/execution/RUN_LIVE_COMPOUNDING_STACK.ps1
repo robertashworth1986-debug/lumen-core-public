@@ -50,6 +50,9 @@ function Get-ProcsByPattern {
 }
 
 function Assert-LiveExecutionHumanUnlock {
+    if (Test-Path -LiteralPath "$runtimeControlPath.inventory-halt" -ErrorAction Stop) {
+        throw "Inventory reconciliation remains unresolved; live startup is blocked."
+    }
     if ($ActionTimeApproval -cne $requiredApprovalPhrase) {
         throw "Live execution requires the exact action-time phrase: $requiredApprovalPhrase"
     }

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -11,6 +14,84 @@ DEFAULT_AUTHORITY_TTL_SEC = 300
 RECEIPT_SCHEMA = "live_action_time_approval_receipt_v1"
 AUTHORIZATION_SCOPE = "single_live_stack_start"
 CANONICAL_RUNTIME_PATH = "config/runtime_control.json"
+_INVENTORY_HALTS: set[str] = set()
+_INVENTORY_HALT_LOCK = threading.Lock()
+
+
+def _inventory_halt_key(runtime_path: Path) -> str:
+    return os.path.normcase(os.path.abspath(runtime_path))
+
+
+def inventory_interlock_status(runtime_path: Path) -> dict[str, bool]:
+    """Any marker, including corrupt/unreadable state, blocks live authority."""
+    key = _inventory_halt_key(runtime_path)
+    with _INVENTORY_HALT_LOCK:
+        if key in _INVENTORY_HALTS:
+            return {"blocked": True, "process_latched": True}
+    marker = Path(runtime_path).with_name(Path(runtime_path).name + ".inventory-halt")
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return {"blocked": False, "process_latched": False}
+    except OSError:
+        return {"blocked": True, "process_latched": False}
+    return {"blocked": True, "process_latched": False}
+
+
+def trip_inventory_interlock(runtime_path: Path, *, reason: str, symbol: str,
+                             now: datetime, details: Optional[dict] = None) -> dict:
+    """Latch before IO; never clear automatically or cancel orders here."""
+    runtime_path = Path(runtime_path)
+    with _INVENTORY_HALT_LOCK:
+        _INVENTORY_HALTS.add(_inventory_halt_key(runtime_path))
+    marker = runtime_path.with_name(runtime_path.name + ".inventory-halt")
+    result = {"attempted": True, "process_latched": True, "persisted": False,
+              "applied": False, "kill_switch": True, "reason": "inventory_reconciliation_required"}
+    try:
+        # Exclusive creation preserves the first incident. Even a partial marker blocks.
+        with marker.open("x", encoding="utf-8") as handle:
+            json.dump({"schema": "inventory_halt_v1", "generated_utc": now.isoformat(),
+                       "reason": "inventory_reconciliation_required"}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        result["persisted"] = True
+    except FileExistsError:
+        result["persisted"] = True
+    except Exception:
+        result["persistence_error"] = "inventory_halt_write_failed"
+    temp_path = None
+    try:
+        raw = runtime_path.read_bytes()
+        runtime = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
+        if not isinstance(runtime, dict):
+            raise ValueError("runtime_not_object")
+        runtime.update({"kill_switch": True, "allow_live_orders": False,
+                        "safety_auto_kill_source": "live_executor_inventory_discrepancy",
+                        "safety_auto_kill_reason": str(reason), "safety_auto_kill_symbol": str(symbol),
+                        "safety_auto_kill_trip_utc": now.isoformat()})
+        if isinstance(details, dict):
+            runtime["safety_auto_kill_context"] = {
+                str(k): v for k, v in details.items() if type(v) in (str, int, float, bool) or v is None}
+        encoded = json.dumps(runtime, indent=2, allow_nan=False)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=runtime_path.parent,
+                                         prefix=".inventory-stop-", suffix=".tmp", delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if runtime_path.read_bytes() != raw:
+            raise ValueError("runtime_changed")
+        os.replace(temp_path, runtime_path)
+        result["applied"] = True
+    except Exception:
+        result["runtime_error"] = "inventory_runtime_disarm_failed"
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return result
 PROMOTION_REQUIREMENTS = {
     "CONTROL_REVIEW": {"paper_safety_pass", "canonical_reconciliation_current", "code_risk_guarded_review", "canonical_runtime_paper_only", "rolling_performance_claim_paper_only", "claim_surface_watchdog_current"},
     "PAPER_OPERATIONS": {"control_review_pass", "paper_observation_heartbeat_fresh", "provider_backed_symbol_universe_current", "operator_queue_lifecycle_reconciled", "operator_queue_empty"},
@@ -124,6 +205,8 @@ def validate_live_action_authority(
     runtime_path = Path(runtime_path)
     receipt_path = Path(receipt_path)
     reasons: list[str] = []
+    if inventory_interlock_status(runtime_path)["blocked"]:
+        reasons.append("inventory_reconciliation_interlock")
     runtime: dict[str, Any] = {}
     receipt: dict[str, Any] = {}
     runtime_sha256 = ""
