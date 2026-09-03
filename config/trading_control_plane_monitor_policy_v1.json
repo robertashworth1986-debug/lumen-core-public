@@ -72,6 +72,18 @@
       "receipt": "out/ops/trading_production_slo_latest.json",
       "receipt_timestamp_field": "generated_utc",
       "receipt_max_age_seconds": 900
+    },
+    {
+      "id": "daily_assurance",
+      "task_mode": "periodic",
+      "task_name": "Luma-Trading-DailyAssurance-v1",
+      "script": "code/ops/REFRESH_TRADING_DAILY_ASSURANCE.py",
+      "arguments": [],
+      "process_arguments": [],
+      "recovery_interval_seconds": 43200,
+      "receipt": "out/ops/trading_daily_assurance_latest.json",
+      "receipt_timestamp_field": "generated_utc",
+      "receipt_max_age_seconds": 46800
     }
   ],
   "forbidden_command_markers": [

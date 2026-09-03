@@ -56,6 +56,18 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
             "receipt_timestamp_field": "generated_utc",
             "receipt_max_age_seconds": 900,
         },
+        {
+            "id": "daily_assurance",
+            "task_mode": "periodic",
+            "task_name": "daily-assurance-task",
+            "script": "code/daily_assurance.py",
+            "arguments": [],
+            "process_arguments": [],
+            "recovery_interval_seconds": 43200,
+            "receipt": "out/daily_assurance.json",
+            "receipt_timestamp_field": "generated_utc",
+            "receipt_max_age_seconds": 46800,
+        },
     ]
     policy = {
         "tasks": task_specs,
@@ -105,6 +117,17 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
             "execution_authorized": False,
         },
     )
+    write_json(
+        root / "out" / "daily_assurance.json",
+        {
+            "generated_utc": reference.isoformat(),
+            "status": "PASS",
+            "gate_pass": True,
+            "external_calls_made": False,
+            "orders_submitted": False,
+            "execution_authorized": False,
+        },
+    )
     monkeypatch.setattr(module, "ROOT", root)
     monkeypatch.setattr(module, "POLICY_FILE", policy_path)
     monkeypatch.setattr(module, "OUTPUT_FILE", output)
@@ -128,7 +151,7 @@ def healthy_task_rows(module, root: Path, specs: list[dict]) -> list[dict]:
                 {"type": "MSFT_TaskLogonTrigger", "repetition_interval_seconds": 0},
                 {
                     "type": "MSFT_TaskTimeTrigger",
-                    "repetition_interval_seconds": 300,
+                    "repetition_interval_seconds": int(spec.get("recovery_interval_seconds") or 300),
                     "repetition_duration_seconds": 3650 * 86400,
                 },
             ],
@@ -151,6 +174,7 @@ def healthy_process_rows(root: Path, specs: list[dict]) -> list[dict]:
             + " ".join(f'"{value}"' for value in spec["process_arguments"]),
         }
         for index, spec in enumerate(specs)
+        if spec.get("task_mode", "daemon") != "periodic"
     ]
 
 
@@ -168,7 +192,11 @@ def test_verifier_passes_only_exact_least_privilege_singletons(monkeypatch, tmp_
     assert result["gate_pass"] is True
     assert result["status"] == "PASS"
     assert result["execution_authorized"] is False
-    assert all(row["matching_process_count"] == 1 for row in result["tasks"])
+    assert all(
+        row["matching_process_count"] == (0 if row["task_mode"] == "periodic" else 1)
+        for row in result["tasks"]
+    )
+    assert all(row["process_count_valid"] for row in result["tasks"])
 
 
 def test_verifier_blocks_order_capable_task_action(monkeypatch, tmp_path):
@@ -227,3 +255,23 @@ def test_verifier_blocks_execution_authority(monkeypatch, tmp_path):
 
     assert result["gate_pass"] is False
     assert "execution_authority_not_false" in result["tasks"][2]["receipt_blockers"]
+
+
+def test_verifier_blocks_unsafe_periodic_assurance_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    daily = json.loads((root / "out" / "daily_assurance.json").read_text(encoding="utf-8"))
+    daily["orders_submitted"] = True
+    write_json(root / "out" / "daily_assurance.json", daily)
+
+    result = module.verify(
+        reference,
+        task_query=lambda names: healthy_task_rows(module, root, specs),
+        process_query=lambda: healthy_process_rows(root, specs),
+    )
+
+    assert result["gate_pass"] is False
+    periodic = next(row for row in result["tasks"] if row["id"] == "daily_assurance")
+    assert periodic["matching_process_count"] == 0
+    assert "daily_assurance_not_isolated" in periodic["receipt_blockers"]

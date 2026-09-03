@@ -49,6 +49,12 @@ foreach ($Spec in $Policy.tasks) {
         working_directory = $RepoRoot
         script = [string]$Spec.script
         receipt = [string]$Spec.receipt
+        task_mode = if ([string]::IsNullOrWhiteSpace([string]$Spec.task_mode)) { 'daemon' } else { [string]$Spec.task_mode }
+        recovery_interval_seconds = if ($null -eq $Spec.recovery_interval_seconds) {
+            [int]$Policy.task_settings.recovery_interval_seconds
+        } else {
+            [int]$Spec.recovery_interval_seconds
+        }
     }
 }
 
@@ -106,7 +112,7 @@ foreach ($Plan in $TaskPlans) {
     $RecoveryTrigger = New-ScheduledTaskTrigger `
         -Once `
         -At (Get-Date).AddSeconds(20) `
-        -RepetitionInterval (New-TimeSpan -Seconds ([int]$Policy.task_settings.recovery_interval_seconds)) `
+        -RepetitionInterval (New-TimeSpan -Seconds ([int]$Plan.recovery_interval_seconds)) `
         -RepetitionDuration (New-TimeSpan -Days ([int]$Policy.task_settings.recovery_duration_days))
     $Task = New-ScheduledTask `
         -Action $Action `
@@ -128,7 +134,7 @@ foreach ($Plan in $TaskPlans) {
     $HasRecoveryTrigger = @($Triggers | Where-Object {
         $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' -and
         [int][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Interval).TotalSeconds -eq
-            [int]$Policy.task_settings.recovery_interval_seconds -and
+            [int]$Plan.recovery_interval_seconds -and
         [long][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Duration).TotalSeconds -eq
             ([long]$Policy.task_settings.recovery_duration_days * 86400)
     }).Count -eq 1
@@ -148,6 +154,8 @@ foreach ($Plan in $TaskPlans) {
     $Registered += [ordered]@{
         task_name = $Plan.task_name
         state = [string]$Task.State
+        task_mode = [string]$Plan.task_mode
+        recovery_interval_seconds = [int]$Plan.recovery_interval_seconds
         enabled = [bool]$Task.Settings.Enabled
         exact_action_verified = $true
         least_privilege_verified = $true

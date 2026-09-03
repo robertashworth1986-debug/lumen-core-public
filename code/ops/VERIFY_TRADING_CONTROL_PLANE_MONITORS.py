@@ -176,6 +176,11 @@ def receipt_safety(task_id: str, receipt: dict[str, Any]) -> tuple[bool, list[st
             blockers.append("production_slo_status_invalid")
         if (receipt.get("history") or {}).get("chain_valid") is not True:
             blockers.append("production_slo_chain_invalid")
+    elif task_id == "daily_assurance":
+        if receipt.get("status") != "PASS" or receipt.get("gate_pass") is not True:
+            blockers.append("daily_assurance_not_pass")
+        if receipt.get("external_calls_made") is not False or receipt.get("orders_submitted") is not False:
+            blockers.append("daily_assurance_not_isolated")
     else:
         blockers.append("unknown_task_id")
     if receipt.get("execution_authorized") is not False:
@@ -205,6 +210,10 @@ def verify(
         script = ROOT / str(spec.get("script") or "")
         expected_arguments = quoted_arguments(script, [str(value) for value in spec.get("arguments") or []])
         process_arguments = [str(value) for value in spec.get("process_arguments") or spec.get("arguments") or []]
+        task_mode = str(spec.get("task_mode") or "daemon").lower()
+        expected_recovery_interval = int(
+            spec.get("recovery_interval_seconds") or settings.get("recovery_interval_seconds") or 0
+        )
         actual = actual_tasks.get(task_name, {"registered": False})
         triggers = list(actual.get("triggers") or [])
         trigger_types = [str(row.get("type") or "").lower() for row in triggers]
@@ -223,7 +232,7 @@ def verify(
             "logon_trigger": sum("logontrigger" in value for value in trigger_types) == 1,
             "periodic_recovery_trigger": (
                 sum("timetrigger" in value for value in trigger_types) == 1
-                and int(settings.get("recovery_interval_seconds") or 0) in recovery_intervals
+                and expected_recovery_interval in recovery_intervals
                 and int(settings.get("recovery_duration_days") or 0) * 86400 in recovery_durations
             ),
             "hidden": actual.get("hidden") is bool(settings.get("hidden")),
@@ -257,14 +266,19 @@ def verify(
             "current": age is not None and age <= float(spec.get("receipt_max_age_seconds") or 0),
             "safe": receipt_safe,
         }
-        passed = all(task_checks.values()) and len(matching_processes) == 1 and all(receipt_checks.values())
+        process_count_valid = (
+            len(matching_processes) <= 1 if task_mode == "periodic" else len(matching_processes) == 1
+        )
+        passed = all(task_checks.values()) and process_count_valid and all(receipt_checks.values())
         rows.append(
             {
                 "id": task_id,
+                "task_mode": task_mode,
                 "task_name": task_name,
                 "passed": passed,
                 "task_checks": task_checks,
                 "matching_process_count": len(matching_processes),
+                "process_count_valid": process_count_valid,
                 "process_ids": [int(row.get("process_id") or 0) for row in matching_processes],
                 "receipt_path": relative(receipt_path),
                 "receipt_age_seconds": round(age, 3) if age is not None else None,
