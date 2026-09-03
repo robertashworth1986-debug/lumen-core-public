@@ -94,11 +94,27 @@ Native ledger fees already participate in every balance step. The linkage check 
 
 `trade_ledger_link_consistent=true` means only that the supplied fill and ledger representations agree. Output contains counts and byte hashes, not fill, order or asset identifiers. `order_journal_link_verified=false` and `fee_quote_valuation_verified=false` remain explicit. The original order journal is not consumed by this command; a future composition must bind the exact same fill bytes to the acknowledged order records and prove account scope. Native fee valuation, opening cost basis, authenticated capture, corrections and independent replay remain necessary. Synthetic buy/sell, fee-asset, missing/extra/mismatched record, multi-fill and actual CLI tests do not establish provider-tested compatibility or accounting completion.
 
+## Composed Order And Ledger Review
+
+The same offline reviewer now accepts repeatable `--order-bundle` arguments. This implies the trade-link check and consumes existing closed five-file order exports alongside the ledger export; it does not build another order journal, capture data, infer missing records or clear pending attempts.
+
+```powershell
+python C:/LumaTrader/INSTITUTIONAL_STACK_V2/code/execution/kraken_ledger_reconciliation.py --bundle E:/LumaProofVault/PRIVATE_LEDGER_REVIEW --order-bundle E:/LumaProofVault/PRIVATE_ORDER_REVIEW
+```
+
+Supply one order bundle for every order referenced by the ledger window's fills. Up to 16 bundles and 128 MB of combined source bytes are permitted per review, with the existing per-file and ledger-export bounds still enforced. The existing order reviewer checks each acknowledged journal entry, stored request/acknowledgement hashes, terminal status, intent, limit prices and exact fill totals. The composition then requires identical decoded AssetPairs metadata and a typed, exact match for each overlapping fill record. Object key order and whitespace may differ; JSON booleans cannot compare equal to numbers. Representation changes such as integer versus fractional timestamps require reviewed normalization outside this component and do not silently pass.
+
+Every referenced order and every window fill must be covered, without duplicate order bundles, reused client-order UUIDs or reused fills. Client identifiers are compared after the existing canonical UUID validation, not by file hash alone; adding whitespace cannot disguise a duplicate. All fills and each supplied order's `closetm` must fall within the start-exclusive/end-inclusive window, and fills cannot occur after closure. Orders spanning the boundary need a wider, complete export; a truncated subset cannot pass. Terminal unfilled cancellations can be reviewed with an empty fill set, but their closure must still be inside the window. The supplied order list is not proof that all unfilled orders in the account were disclosed.
+
+After joining, the tool rechecks every bound file hash and rejects new journal sidecars. The input hashes are grouped by ledger and ordered order bundles, without exposing paths or identifiers. The quiescent/trusted private-export requirement remains; this is not an adversarial filesystem sandbox or a provider attestation.
+
+Only this composed mode can set `order_journal_link_verified=true` and `all_window_order_references_covered=true`. They mean internal record linkage, not account authentication, economic completeness or clearing permission. `authenticated_account_scope_verified`, `provider_authenticity_verified`, `accounting_complete`, `fee_quote_valuation_verified`, `late_corrections_verified`, `realized_pnl_calculated`, `journal_clear_authorized` and `execution_authorized` stay false. Original orders, fills and ledger records from different unauthenticated sources could still be made mutually consistent; approved account-bound capture and independent review remain required.
+
 ## Required Next Integration
 
 1. Review and bind the implemented capture API to the trusted action-time approval controller. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
 2. Run an explicitly approved capture through the fixed QueryOrders/QueryTrades/AssetPairs routes and verify the original batches offline. The current implementation fixes non-consolidated order trade IDs and base-unit representation. Establish account/wallet ownership and resolve provider-specific representation mismatches without guessed tolerances.
-3. Bind approved ledger/boundary capture to the implemented offline balance replay and optional fill-to-ledger cross-check, then bind its exact fill inputs to the acknowledged order journal. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
+3. Bind approved ledger/boundary capture and order capture to the implemented composed order/fill/ledger reviewer, using a complete common window and authenticated account scope. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
 4. Establish an operator-reviewed, durable reconciliation transition that cannot duplicate an order, discard partial exposure or erase unresolved events. No such clearing transition is implemented here.
 5. Exercise the complete capture/reconcile/recovery flow against approved real evidence and independent replay before promotion. Synthetic test passes are not provider validation.
 

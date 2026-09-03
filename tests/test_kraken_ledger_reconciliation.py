@@ -1,5 +1,7 @@
 import copy
+import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 from decimal import getcontext
@@ -11,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 from execution import kraken_ledger_reconciliation as ledger
+from execution.order_submission_journal import OrderSubmissionJournal
 
 
 def raw(value):
@@ -353,6 +356,205 @@ def write_bundle(path, data):
         (path / name).write_bytes(raw(value))
     for index, value in enumerate(pages):
         (path / f"ledger_{index:04d}.json").write_bytes(raw(value))
+
+
+def composed_case(tmp_path, *, unfilled=False, status="closed", order_id="PRIVATE-ORDER", fill_id="PRIVATE-FILL"):
+    data, trades, pairs = trade_case()
+    fill = trades["result"].pop("PRIVATE-FILL")
+    fill["ordertxid"] = order_id
+    trades["result"][fill_id] = fill
+    for row in data[3][0]["result"]["ledger"].values():
+        row["refid"] = fill_id
+    if unfilled:
+        data = case(0)
+        trades["result"] = {}
+    ledger_dir, order_dir = tmp_path / "ledger", tmp_path / "order"
+    write_bundle(ledger_dir, data)
+    (ledger_dir / "query_trades.json").write_bytes(raw(trades))
+    (ledger_dir / "asset_pairs.json").write_bytes(raw(pairs))
+    order_dir.mkdir()
+    journal = OrderSubmissionJournal(order_dir / "journal.sqlite")
+    request = {"pair": "XBTUSD", "type": "buy", "ordertype": "limit", "volume": "0.1", "price": "200"}
+    if status == "canceled" and not unfilled:
+        request["volume"] = "0.2"
+    journal.submit(request, lambda _: {"txid": [order_id]})
+    with sqlite3.connect(journal.path) as connection:
+        client_id = connection.execute("SELECT client_order_id FROM attempts").fetchone()[0]
+    (order_dir / "client_order_id.txt").write_text(client_id, encoding="ascii")
+    order = {"status": "canceled" if unfilled else status, "closetm": 1800,
+        "descr": {"pair": "XBTUSD", "type": "buy", "ordertype": "limit", "price": "200", "leverage": "none"},
+        "vol": request["volume"], "vol_exec": "0" if unfilled else "0.1",
+        "cost": "0" if unfilled else "20", "fee": "0" if unfilled else "0.2",
+        "trades": list(trades["result"])}
+    (order_dir / "query_orders.json").write_bytes(raw({"error": [], "result": {order_id: order}}))
+    (order_dir / "query_trades.json").write_bytes(raw(trades))
+    (order_dir / "asset_pairs.json").write_bytes(raw(pairs))
+    return ledger_dir, order_dir
+
+
+def composed_no_authority(result):
+    for key in ("execution_authorized", "journal_clear_authorized", "accounting_complete",
+                "provider_authenticity_verified", "account_freshness_verified", "late_corrections_verified",
+                "realized_pnl_calculated", "fee_quote_valuation_verified", "authenticated_account_scope_verified"):
+        assert result[key] is False
+    assert result["network_calls_performed"] == 0
+    assert "PRIVATE" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("status,unfilled,outcome", [("closed", False, "filled"),
+    ("canceled", False, "partial"), ("canceled", True, "unfilled")])
+def test_composed_review_cli_binds_journal_to_window_without_mutation(tmp_path, status, unfilled, outcome):
+    ledger_dir, order_dir = composed_case(tmp_path, status=status, unfilled=unfilled)
+    before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    proc = subprocess.run([sys.executable, str(Path(ledger.__file__)), "--bundle", str(ledger_dir),
+                           "--order-bundle", str(order_dir)], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["consistent"] and result["order_journal_link_verified"]
+    assert result["all_window_order_references_covered"]
+    assert result["order_outcome_counts"] == {outcome: 1}
+    assert result["linked_fill_count"] == (0 if unfilled else 1)
+    composed_no_authority(result)
+    assert before == {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    journal = OrderSubmissionJournal(order_dir / "journal.sqlite")
+    assert journal.submit({}, lambda _: pytest.fail("must not submit"))["submission_state"] == "BLOCKED_PENDING"
+
+
+@pytest.mark.parametrize("target,file,key,value,reason", [
+    ("order", "query_trades.json", "price", "199", "order_ledger_fill_mismatch"),
+    ("order", "query_trades.json", "time", True, "order_ledger_fill_mismatch"),
+    ("order", "query_trades.json", "time", 1500.0, "order_ledger_fill_mismatch"),
+    ("order", "query_orders.json", "closetm", 2001, "terminal_order_outside_window"),
+    ("order", "query_orders.json", "closetm", 1400, "fill_after_order_close"),
+    ("order", "query_orders.json", "closetm", True, "ledger_time_invalid"),
+    ("order", "query_orders.json", "status", "open", "order_review_failed"),
+    ("ledger", "query_trades.json", "vol", "9", "ledger_review_failed"),
+])
+def test_composition_rejects_two_reports_that_do_not_bind(tmp_path, target, file, key, value, reason):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    path = (order_dir if target == "order" else ledger_dir) / file
+    data = json.loads(path.read_text())
+    next(iter(data["result"].values()))[key] = value
+    path.write_bytes(raw(data))
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert not result["consistent"] and not result["order_journal_link_verified"]
+    assert result["reasons"] == [reason], result
+    composed_no_authority(result)
+
+
+def test_composed_pair_metadata_cannot_change_under_same_alias(tmp_path):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    path = order_dir / "asset_pairs.json"
+    data = json.loads(path.read_text())
+    data["result"]["XXBTZUSD"]["base"] = "OTHER"
+    path.write_bytes(raw(data))
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["order_ledger_pair_metadata_mismatch"]
+
+
+def test_composed_duplicate_bundle_and_bounds(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    assert ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir, order_dir])["reasons"] == [
+        "duplicate_client_order_identity"]
+    for bad in ([], None, [order_dir] * 17):
+        assert ledger.reconcile_order_ledger_bundles(ledger_dir, bad)["reasons"] == ["order_bundle_count_invalid"]
+    monkeypatch.setattr(ledger, "MAX_COMPOSED_BYTES", 100)
+    assert ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])["reasons"] == [
+        "composed_export_size_exceeded"]
+
+
+def test_composed_change_after_child_review_fails(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    original = ledger.reconcile_order_bundle
+    def changing(root):
+        result = original(root)
+        with (root / "query_trades.json").open("ab") as handle:
+            handle.write(b" ")
+        return result
+    monkeypatch.setattr(ledger, "reconcile_order_bundle", changing)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["composed_source_changed"]
+    assert not result["order_journal_link_verified"]
+
+
+def test_composed_change_at_final_join_fails(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    original = ledger.same_json
+    changed = False
+    def changing(left, right):
+        nonlocal changed
+        if not changed:
+            changed = True
+            with (ledger_dir / "opening.json").open("ab") as handle:
+                handle.write(b" ")
+        return original(left, right)
+    monkeypatch.setattr(ledger, "same_json", changing)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["composed_source_changed"]
+
+
+def test_composed_missing_directory_not_created(tmp_path):
+    result = ledger.reconcile_order_ledger_bundles(tmp_path / "missing", [tmp_path / "other"])
+    assert result["reasons"] == ["ledger_review_failed"]
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("duplicate_client", [False, True])
+def test_composed_all_orders_required_for_multitrade_window(tmp_path, duplicate_client):
+    ledger_dir, first = composed_case(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    _, second = composed_case(other, order_id="SECOND-ORDER", fill_id="SECOND-FILL")
+    if duplicate_client:
+        client_id = (first / "client_order_id.txt").read_text().strip()
+        (second / "client_order_id.txt").write_text(" " + client_id + "\n", encoding="ascii")
+        with sqlite3.connect(second / "journal.sqlite") as connection:
+            request = json.loads(connection.execute("SELECT request_json FROM attempts").fetchone()[0])
+            request["cl_ord_id"] = client_id
+            encoded = json.dumps(request)
+            connection.execute("UPDATE attempts SET client_order_id=?, request_json=?, request_sha256=?",
+                               (client_id, encoded, hashlib.sha256(encoded.encode()).hexdigest()))
+    trades = json.loads((ledger_dir / "query_trades.json").read_text())
+    second_trades = json.loads((second / "query_trades.json").read_text())
+    second_trades["result"]["SECOND-FILL"]["time"] = 1600
+    (second / "query_trades.json").write_bytes(raw(second_trades))
+    trades["result"].update(second_trades["result"])
+    (ledger_dir / "query_trades.json").write_bytes(raw(trades))
+    page = json.loads((ledger_dir / "ledger_0000.json").read_text())
+    closing = json.loads((ledger_dir / "closing.json").read_text())
+    for key, row in list(page["result"]["ledger"].items()):
+        newer = {**row, "refid": "SECOND-FILL", "time": 1600}
+        newer["balance"] = str(ledger.Decimal(row["balance"]) + ledger.Decimal(row["amount"])
+                               - ledger.Decimal(row["fee"]))
+        closing["balances"][row["asset"]] = newer["balance"]
+        page["result"]["ledger"]["SECOND-" + key] = newer
+    page["result"]["count"] = 4
+    (ledger_dir / "ledger_0000.json").write_bytes(raw(page))
+    (ledger_dir / "closing.json").write_bytes(raw(closing))
+    assert ledger.reconcile_bundle(ledger_dir, with_trades=True)["consistent"]
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [first])
+    assert result["reasons"] == ["window_order_coverage_incomplete"]
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [second, first])
+    if duplicate_client:
+        assert result["reasons"] == ["duplicate_client_order_identity"]
+        assert not result["order_journal_link_verified"]
+        return
+    assert result["consistent"], result
+    assert result["checked_order_count"] == result["linked_fill_count"] == 2
+    assert len(result["input_hashes"]["orders"]) == 2
+    composed_no_authority(result)
+
+
+def test_composed_final_sidecar_check(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    original = ledger.same_json
+    def create_sidecar(left, right):
+        (order_dir / "journal.sqlite-wal").write_bytes(b"private-incomplete-wal")
+        return original(left, right)
+    monkeypatch.setattr(ledger, "same_json", create_sidecar)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["composed_journal_sidecar"]
+    assert not result["consistent"] and not result["order_journal_link_verified"]
 
 
 def test_actual_cli_is_readonly_and_redacted(tmp_path):

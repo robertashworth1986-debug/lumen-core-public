@@ -9,15 +9,17 @@ from itertools import groupby
 from pathlib import Path
 
 try:
-    from .order_submission_journal import _bundle_file
+    from .order_submission_journal import _bundle_file, reconcile_bundle as reconcile_order_bundle
 except ImportError:
-    from order_submission_journal import _bundle_file
+    from order_submission_journal import _bundle_file, reconcile_bundle as reconcile_order_bundle
 
 
 MAX_ROWS = 10_000
 PAGE_SIZE = 50
 MAX_BYTES = 4_000_000
 MAX_EXPORT_BYTES = 32_000_000
+MAX_ORDER_BUNDLES = 16
+MAX_COMPOSED_BYTES = 128_000_000
 SCHEMA = "kraken_ledger_window_v1"
 SNAPSHOT_SCHEMA = "kraken_ledger_boundary_v1"
 
@@ -309,13 +311,120 @@ def reconcile_bundle(bundle_dir, *, with_trades=False):
         return {**empty_result(), "reasons": ["private_ledger_bundle_unavailable_or_invalid"]}
 
 
+def same_json(left, right):
+    """Typed comparison: a boolean must never match an integer in private evidence."""
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(same_json(left[key], right[key]) for key in left)
+    if type(left) is list:
+        return len(left) == len(right) and all(same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def reconcile_order_ledger_bundles(ledger_dir, order_dirs):
+    """Compose existing offline reviewers; no capture, clearing or account authority.
+
+    Every referenced order must be covered. A quiescent trusted export is required;
+    final hash checks detect changes but are not protection from hostile OS races.
+    """
+    result = {**empty_result(), "schema": "kraken_order_ledger_review_v1",
+              "all_window_order_references_covered": False,
+              "authenticated_account_scope_verified": False}
+    try:
+        require(type(order_dirs) is list and 1 <= len(order_dirs) <= MAX_ORDER_BUNDLES,
+                "order_bundle_count_invalid")
+        ledger_root = Path(ledger_dir).absolute()
+        ledger_review = reconcile_bundle(ledger_root, with_trades=True)
+        require(ledger_review["consistent"] is True, "ledger_review_failed")
+        bound_sources = []
+        total_bytes = 0
+
+        def bind_sources(root, hashes, *, order=False):
+            nonlocal total_bytes
+            captured = {}
+            for name, expected_hash in hashes.items():
+                maximum = 64_000_000 if order and name == "journal.sqlite" else MAX_BYTES
+                value = _bundle_file(root / name, maximum)
+                total_bytes += len(value)
+                require(total_bytes <= MAX_COMPOSED_BYTES, "composed_export_size_exceeded")
+                require(hashlib.sha256(value).hexdigest() == expected_hash, "composed_source_changed")
+                bound_sources.append((root / name, maximum, expected_hash))
+                if name in ("query_trades.json", "asset_pairs.json", "query_orders.json"):
+                    captured[name] = decode(value)["result"]
+                elif name == "client_order_id.txt":
+                    captured[name] = value.decode("ascii").strip()
+            return captured
+
+        ledger_inputs = bind_sources(ledger_root, ledger_review["input_hashes"])
+        window_fills = ledger_inputs["query_trades.json"]
+        expected_orders = {fill["ordertxid"] for fill in window_fills.values()}
+        covered_orders, covered_fills, covered_clients = set(), set(), set()
+        order_hashes, outcomes = [], Counter()
+        for directory in order_dirs:
+            root = Path(directory).absolute()
+            reviewed = reconcile_order_bundle(root)
+            require(reviewed.get("consistent") is True, "order_review_failed")
+            captured = bind_sources(root, reviewed["input_hashes"], order=True)
+            client_id = captured["client_order_id.txt"]
+            require(client_id not in covered_clients, "duplicate_client_order_identity")
+            require(same_json(captured["asset_pairs.json"], ledger_inputs["asset_pairs.json"]),
+                    "order_ledger_pair_metadata_mismatch")
+            orders, fills = captured["query_orders.json"], captured["query_trades.json"]
+            require(len(orders) == 1, "single_order_bundle_required")
+            order_id = next(iter(orders))
+            require(order_id not in covered_orders, "duplicate_order_bundle")
+            order = orders[order_id]
+            # All fills and terminal closure must fit this window; a window cannot
+            # silently omit early fills or borrow a cancellation from another period.
+            closed = unix_time(order.get("closetm"))
+            require(ledger_review["start_unix"] < closed <= ledger_review["end_unix"],
+                    "terminal_order_outside_window")
+            require(not covered_fills.intersection(fills), "duplicate_order_fill")
+            require(set(fills).issubset(window_fills), "order_fill_missing_from_window")
+            require(all(same_json(fill, window_fills[key]) for key, fill in fills.items()),
+                    "order_ledger_fill_mismatch")
+            require(all(unix_time(fill.get("time")) <= closed for fill in fills.values()),
+                    "fill_after_order_close")
+            covered_orders.add(order_id)
+            covered_clients.add(client_id)
+            covered_fills.update(fills)
+            order_hashes.append(reviewed["input_hashes"])
+            outcomes[reviewed["order_outcome"]] += 1
+        require(covered_fills == set(window_fills) and expected_orders.issubset(covered_orders),
+                "window_order_coverage_incomplete")
+        # Repeat byte checks across both review layers after every join has finished.
+        require(all(hashlib.sha256(_bundle_file(path, maximum)).hexdigest() == expected
+                    for path, maximum, expected in bound_sources), "composed_source_changed")
+        for directory in order_dirs:
+            journal = Path(directory).absolute() / "journal.sqlite"
+            require(not any(Path(str(journal) + suffix).exists() or Path(str(journal) + suffix).is_symlink()
+                            for suffix in ("-wal", "-shm", "-journal")), "composed_journal_sidecar")
+        result.update(consistent=True, pagination_consistent=True, balance_chain_consistent=True,
+                      trade_ledger_link_consistent=True, order_journal_link_verified=True,
+                      all_window_order_references_covered=True,
+                      ledger_count=ledger_review["ledger_count"], asset_count=ledger_review["asset_count"],
+                      linked_fill_count=len(covered_fills), checked_order_count=len(covered_orders),
+                      order_outcome_counts=dict(outcomes),
+                      start_unix=ledger_review["start_unix"], end_unix=ledger_review["end_unix"],
+                      input_hashes={"ledger": ledger_review["input_hashes"], "orders": order_hashes})
+    except LedgerError as exc:
+        result["reasons"] = [str(exc)]
+    except (OSError, ValueError, TypeError, KeyError, InvalidOperation, OverflowError, UnicodeError, RecursionError):
+        result["reasons"] = ["composed_evidence_unavailable_or_invalid"]
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Offline ledger balance replay; no capture, PnL or trading.")
     parser.add_argument("--bundle", required=True)
     parser.add_argument("--with-trades", action="store_true",
                         help="Also require exact fill-to-ledger linkage for all trade entries.")
+    parser.add_argument("--order-bundle", action="append",
+                        help="Compose with an acknowledged order export; repeat for all window orders.")
     args = parser.parse_args(argv)
-    result = reconcile_bundle(args.bundle, with_trades=args.with_trades)
+    result = (reconcile_order_ledger_bundles(args.bundle, args.order_bundle) if args.order_bundle
+              else reconcile_bundle(args.bundle, with_trades=args.with_trades))
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["consistent"] else 1
 
