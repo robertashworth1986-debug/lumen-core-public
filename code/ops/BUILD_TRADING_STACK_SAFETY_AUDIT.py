@@ -82,6 +82,7 @@ SECURITY_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "execution" / "live_executor.py",
     ROOT / "code" / "execution" / "execution_orchestrator.py",
     ROOT / "code" / "execution" / "risk_kernel.py",
+    ROOT / "code" / "execution" / "order_submission_journal.py",
     ROOT / "code" / "execution" / "live_action_authority.py",
     ROOT / "code" / "execution" / "live_runtime_guard.py",
     ROOT / "code" / "execution" / "daily_loss_window.py",

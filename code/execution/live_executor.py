@@ -25,6 +25,7 @@ from portfolio_brain import PortfolioBrain, Position
 from liquidity_guard import LiquidityGuard, LiquiditySnapshot
 from risk_kernel import RiskKernel, RiskState
 from live_action_authority import validate_live_action_authority
+from order_submission_journal import OrderSubmissionJournal, parse_private_response
 from sizing_engine import SizingEngine, SizeInput
 from order_router import OrderRouter, RouteIntent
 from shadow_runner import ShadowRunner, ShadowFill
@@ -692,6 +693,14 @@ class KrakenClient:
         return {"authorized": False}
 
     def _private(self, endpoint: str, data: dict) -> dict:
+        if endpoint == "/0/private/AddOrder":
+            if self._mutation_authority().get("authorized") is not True:
+                return {"error": "live_action_time_authority_required"}
+            journal = OrderSubmissionJournal(ROOT / "out" / "execution" / "private" / "order_attempts.sqlite")
+            return journal.submit(data, lambda request: self._private_transport(endpoint, request))
+        return self._private_transport(endpoint, data)
+
+    def _private_transport(self, endpoint: str, data: dict) -> dict:
         read_only = {"/0/private/Balance", "/0/private/OpenOrders"}
         mutations = {"/0/private/AddOrder", "/0/private/CancelOrder", "/0/private/CancelAll"}
         if self.base_url != "https://api.kraken.com":
@@ -720,9 +729,12 @@ class KrakenClient:
             if 300 <= r.status_code < 400:
                 return {"error": "kraken_private_redirect_rejected"}
             r.raise_for_status()
-            payload = r.json()
+            try:
+                payload = parse_private_response(r.content)
+            except (ValueError, TypeError, UnicodeError, RecursionError):
+                return {"error": "kraken_private_response_ambiguous"}
             errors = payload.get("error") or []
-            if errors and any("Invalid nonce" in str(e) for e in errors) and attempt == 0:
+            if errors == ["EAPI:Invalid nonce"] and attempt == 0:
                 # Jump forward and retry once when Kraken rejects nonce ordering.
                 self._last_nonce = max(self._last_nonce + 10_000_000_000, int(time.time_ns()))
                 continue
@@ -7699,6 +7711,11 @@ class RobustLiveExecutor:
                     result = self.router.place_order(symbol, close_side, float(close_qty), None)
 
             if "error" in result:
+                if result.get("submission_state") in {"ACKNOWLEDGED", "UNKNOWN", "BLOCKED_PENDING"}:
+                    _write_live_heartbeat({"status": "pending_reconciliation",
+                        "reason": "close_reconciliation_required", "symbol": symbol,
+                        "submission_state": result["submission_state"]})
+                    continue
                 _err_str = str(result.get("error"))
                 _is_phantom = "insufficient funds" in _err_str.lower()
                 _write_live_heartbeat(
@@ -9013,6 +9030,11 @@ class RobustLiveExecutor:
             limit_price = float(order_template.get("limit_price") or last)
         result = self.router.place_order(symbol, side, qty, limit_price, close_template=close_template)
         if "error" in result:
+            if result.get("submission_state") in {"ACKNOWLEDGED", "UNKNOWN", "BLOCKED_PENDING"}:
+                _write_live_heartbeat({"status": "pending_reconciliation",
+                    "reason": "order_reconciliation_required", "symbol": symbol,
+                    "submission_state": result["submission_state"]})
+                return
             err_text = str(result.get("error"))
             err_text_l = err_text.lower()
             if "live_orders_disabled" in err_text_l:

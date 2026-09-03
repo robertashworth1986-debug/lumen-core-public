@@ -16,6 +16,7 @@
     "code/execution/live_runtime_guard.py",
     "code/execution/daily_loss_window.py",
     "code/execution/risk_kernel.py",
+    "code/execution/order_submission_journal.py",
     "code/execution/live_executor.py",
     "code/execution/execution_orchestrator.py",
     "code/execution/RUN_LIVE_COMPOUNDING_STACK.ps1",

@@ -1,6 +1,7 @@
 """Exercise extracted production methods with fake transport, never an account."""
 import ast
 import json
+import importlib.util
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -15,16 +16,21 @@ from live_promotion_fixtures import write_promotion_audit
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "code/execution/live_executor.py"
 MUTATIONS = ["/0/private/AddOrder", "/0/private/CancelOrder", "/0/private/CancelAll"]
+_spec = importlib.util.spec_from_file_location("order_journal_test", ROOT / "code/execution/order_submission_journal.py")
+_journal = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_journal)
 
 
 def client_fixture(tmp_path):
     tree = ast.parse(SOURCE.read_text(encoding="utf-8-sig"))
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "KrakenClient")
     methods = [node for node in cls.body if isinstance(node, ast.FunctionDef)
-               and node.name in {"_private", "_mutation_authority"}]
+               and node.name in {"_private", "_private_transport", "_mutation_authority"}]
     safe_class = ast.ClassDef(name="Client", bases=[], keywords=[], body=methods, decorator_list=[])
     namespace = {"ROOT": tmp_path, "RUNTIME_CONTROL_FILE": tmp_path / "config/runtime_control.json",
-                 "validate_live_action_authority": authority.validate_live_action_authority, "time": time}
+                 "validate_live_action_authority": authority.validate_live_action_authority, "time": time,
+                 "OrderSubmissionJournal": _journal.OrderSubmissionJournal,
+                 "parse_private_response": _journal.parse_private_response}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[safe_class], type_ignores=[])),
                  str(SOURCE), "exec"), namespace)
     client = namespace["Client"]()
@@ -35,6 +41,7 @@ def client_fixture(tmp_path):
     client._last_nonce = 0
     response = Mock(status_code=200)
     response.json.return_value = {"error": [], "result": {"test_only": True}}
+    response.content = json.dumps(response.json.return_value).encode()
     client.session = Mock()
     client.session.post.return_value = response
     return client, namespace
@@ -92,7 +99,9 @@ def test_existing_read_only_endpoints_do_not_require_live_arm(tmp_path, endpoint
 def test_fresh_bound_authority_allows_only_fake_dispatch(tmp_path, endpoint):
     write_authority(tmp_path)
     client, _ = client_fixture(tmp_path)
-    assert client._private(endpoint, {}) == {"test_only": True}
+    result = client._private(endpoint, {})
+    assert result == ({"error": "order_reconciliation_required", "submission_state": "UNKNOWN", "fill_confirmed": False}
+                      if endpoint == MUTATIONS[0] else {"test_only": True})
     client.session.post.assert_called_once()
     assert client.session.post.call_args.kwargs["allow_redirects"] is False
 
@@ -131,6 +140,7 @@ def test_nonce_retry_rechecks_authority(tmp_path):
         runtime.write_text('{}')
         response = Mock(status_code=200)
         response.json.return_value = {"error": ["EAPI:Invalid nonce"]}
+        response.content = json.dumps(response.json.return_value).encode()
         return response
     client.session.post.side_effect = reject_nonce
     assert "error" in client._private(MUTATIONS[0], {})
@@ -177,9 +187,10 @@ def test_runtime_binding_change_during_signing_rejected_even_with_two_valid_appr
     client, namespace = client_fixture(tmp_path)
     namespace["validate_live_action_authority"] = Mock(side_effect=[
         {"authorized": True, "runtime_sha256": "a" * 64},
+        {"authorized": True, "runtime_sha256": "a" * 64},
         {"authorized": True, "runtime_sha256": "b" * 64},
     ])
-    assert client._private(MUTATIONS[0], {}) == {"error": "live_action_time_authority_changed"}
+    assert client._private(MUTATIONS[0], {})["submission_state"] == "NOT_SENT"
     client.session.post.assert_not_called()
 
 
