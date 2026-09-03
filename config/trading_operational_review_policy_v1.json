@@ -23,6 +23,7 @@
     "code/ops/BUILD_TRADING_SECURITY_REVIEW.py",
     "code/ops/RUN_TRADING_PAPER_INCIDENT_DRILL.py",
     "code/ops/BUILD_TRADING_STACK_SAFETY_AUDIT.py",
+    "code/ops/BUILD_PAPER_LEDGER_RECONCILIATION.py",
     "code/ops/BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
     "code/ops/VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
     "code/ops/BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
@@ -45,6 +46,7 @@
     "out/ops/trading_security_review_latest.json",
     "out/ops/trading_incident_drill_latest.json",
     "out/ops/trading_stack_safety_audit_latest.json",
+    "out/execution/paper_ledger_reconciliation.json",
     "out/ops/trading_prospective_after_cost_alpha_latest.json"
   ],
   "required_true_attestations": [

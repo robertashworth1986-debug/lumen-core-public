@@ -437,14 +437,16 @@ def reconciliation_summary(
         "path": rel(PAPER_RECONCILIATION_FILE),
         "present": PAPER_RECONCILIATION_FILE.exists(),
         "schema": receipt.get("schema"),
+        "policy_version": receipt.get("policy_version"),
         "status": receipt.get("status"),
-        "raw_evidence_preserved": bool(receipt.get("raw_evidence_preserved", False)),
+        "raw_evidence_preserved": receipt.get("raw_evidence_preserved") is True,
         "ledgers": {},
         "current": False,
     }
     all_current = bool(
         result["present"]
         and result["schema"] == "paper_ledger_reconciliation_v1"
+        and result["policy_version"] == "strict_fill_identity_v2"
         and result["status"] == "PASS"
         and result["raw_evidence_preserved"]
     )
@@ -453,6 +455,19 @@ def reconciliation_summary(
         canonical_integrity = jsonl_integrity(canonical)
         source_integrity = raw_ledgers[key]
         reasons: list[str] = []
+        if receipt.get("policy_version") != "strict_fill_identity_v2":
+            reasons.append("reconciliation_policy_not_current")
+        if receipt_row.get("policy_version") != "strict_fill_identity_v2":
+            reasons.append("receipt_row_policy_not_current")
+        if receipt_row.get("canonical_published") is not True:
+            reasons.append("canonical_not_published")
+        for count_key in ("source_conflicting_fill_rows", "source_invalid_rows", "source_missing_fill_id_rows"):
+            count = receipt_row.get(count_key)
+            if type(count) is not int or count != 0:
+                reasons.append(count_key + "_not_zero")
+        if (not receipt_row.get("consumed_source_sha256")
+                or receipt_row.get("consumed_source_sha256") != receipt_row.get("source_sha256")):
+            reasons.append("consumed_source_hash_mismatch")
         source_sha256 = ""
         canonical_sha256 = ""
         if not source.exists():

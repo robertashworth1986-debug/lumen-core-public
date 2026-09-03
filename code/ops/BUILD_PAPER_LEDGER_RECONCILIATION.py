@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import tempfile
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ REAL_API_LEDGER = ROOT / "out" / "paper_trade_real_api_ledger.jsonl"
 PAPER_CANONICAL = OUT_EXEC / "paper_trade_ledger_canonical.jsonl"
 REAL_API_CANONICAL = OUT_EXEC / "paper_trade_real_api_ledger_canonical.jsonl"
 RECEIPT_FILE = OUT_EXEC / "paper_ledger_reconciliation.json"
+POLICY_VERSION = "strict_fill_identity_v2"
 
 
 def now_utc() -> str:
@@ -56,44 +59,86 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 
 
 def _fill_identity(row: dict[str, Any]) -> str:
-    event_type = str(row.get("event_type") or "").strip().lower()
-    if row.get("fill_id") is None and not event_type.endswith("fill"):
-        return ""
-    return str(row.get("fill_id") or "").strip()
+    value = row.get("fill_id")
+    return value if isinstance(value, str) and value and value == value.strip() else ""
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_json_member")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> Any:
+    raise ValueError("nonfinite_json_number")
+
+
+def _exact_float(value: str) -> float:
+    parsed = float(value)
+    # Never collapse distinct financial values through float overflow or rounding.
+    if not math.isfinite(parsed) or Decimal(value) != Decimal(str(parsed)):
+        raise ValueError("unrepresentable_json_number")
+    return parsed
+
+
+def _paths_alias(source: Path, canonical: Path) -> bool:
+    return source.resolve() == canonical.resolve() or (
+        source.exists() and canonical.exists() and source.samefile(canonical)
+    )
 
 
 def reconcile_ledger(source: Path, canonical: Path) -> dict[str, Any]:
-    if not source.exists():
-        return {
-            "status": "FAIL",
-            "reason": "source_missing",
-            "source_path": rel(source),
-            "canonical_path": rel(canonical),
-        }
-
-    before = source.stat()
-    source_sha256 = sha256_file(source)
-    canonical.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, tmp_name = tempfile.mkstemp(prefix=f".{canonical.name}.", suffix=".tmp", dir=canonical.parent)
-    seen_fill_ids: set[str] = set()
+    result: dict[str, Any] = {
+        "status": "FAIL",
+        "policy_version": POLICY_VERSION,
+        "source_path": rel(source),
+        "canonical_path": rel(canonical),
+        "canonical_published": False,
+        "canonical_sha256": "",
+        "canonical_bytes": 0,
+        "canonical_total_rows": 0,
+        "canonical_fill_rows": 0,
+        "canonical_unique_fill_ids": 0,
+        "canonical_duplicate_fill_rows": 0,
+    }
+    try:
+        if _paths_alias(source, canonical):
+            return {**result, "reason": "source_canonical_alias"}
+        if not source.exists():
+            return {**result, "reason": "source_missing"}
+        before = source.stat()
+        source_sha256 = sha256_file(source)
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, tmp_name = tempfile.mkstemp(prefix=f".{canonical.name}.", suffix=".tmp", dir=canonical.parent)
+    except (OSError, RuntimeError):
+        return {**result, "reason": "reconciliation_io_failure"}
+    seen_fill_ids: dict[str, str] = {}
+    consumed_digest = hashlib.sha256()
+    candidate_digest = hashlib.sha256()
+    candidate_bytes = 0
     total_rows = valid_rows = invalid_rows = fill_rows = duplicate_fill_rows = 0
     missing_fill_id_rows = snapshot_rows = canonical_rows = 0
+    conflicting_fill_rows = 0
     max_snapshot_trade_count = 0
     first_timestamp = ""
     latest_timestamp = ""
 
     try:
-        with source.open("r", encoding="utf-8", errors="replace") as src, os.fdopen(
-            descriptor, "w", encoding="utf-8", newline="\n"
-        ) as dst:
+        with os.fdopen(descriptor, "wb") as dst, source.open("rb") as src:
             for raw_line in src:
-                line = raw_line.strip()
-                if not line:
+                consumed_digest.update(raw_line)
+                if not raw_line.strip():
                     continue
                 total_rows += 1
                 try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
+                    row = json.loads(
+                        raw_line.decode("utf-8"), object_pairs_hook=_unique_object,
+                        parse_constant=_reject_constant, parse_float=_exact_float,
+                    )
+                except (ValueError, UnicodeError, RecursionError):
                     invalid_rows += 1
                     continue
                 if not isinstance(row, dict):
@@ -111,74 +156,81 @@ def reconcile_ledger(source: Path, canonical: Path) -> dict[str, Any]:
                         max_snapshot_trade_count = max(
                             max_snapshot_trade_count, int(float(row.get("trade_count") or 0))
                         )
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         pass
+                encoded = (json.dumps(row, ensure_ascii=True, sort_keys=True, allow_nan=False,
+                                      separators=(",", ":")) + "\n").encode("utf-8")
                 fill_id = _fill_identity(row)
-                is_fill = row.get("fill_id") is not None or event_type.endswith("fill")
+                is_fill = "fill_id" in row or event_type.endswith("fill")
                 if is_fill:
                     fill_rows += 1
                     if not fill_id:
                         missing_fill_id_rows += 1
+                        continue
                     elif fill_id in seen_fill_ids:
-                        duplicate_fill_rows += 1
+                        if seen_fill_ids[fill_id] == hashlib.sha256(encoded).hexdigest():
+                            duplicate_fill_rows += 1
+                        else:
+                            conflicting_fill_rows += 1
                         continue
                     else:
-                        seen_fill_ids.add(fill_id)
-                dst.write(json.dumps(row, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n")
+                        seen_fill_ids[fill_id] = hashlib.sha256(encoded).hexdigest()
+                dst.write(encoded)
+                candidate_digest.update(encoded)
+                candidate_bytes += len(encoded)
                 canonical_rows += 1
             dst.flush()
             os.fsync(dst.fileno())
 
         after = source.stat()
-        source_changed = before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
-        if source_changed or sha256_file(source) != source_sha256:
-            return {
-                "status": "FAIL",
-                "reason": "source_changed_during_reconciliation",
-                "source_path": rel(source),
-                "canonical_path": rel(canonical),
-            }
+        result.update({
+            "source_sha256": source_sha256,
+            "consumed_source_sha256": consumed_digest.hexdigest(),
+            "source_bytes": before.st_size,
+            "source_total_rows": total_rows,
+            "source_valid_rows": valid_rows,
+            "source_invalid_rows": invalid_rows,
+            "source_fill_rows": fill_rows,
+            "source_unique_fill_ids": len(seen_fill_ids),
+            "source_duplicate_fill_rows": duplicate_fill_rows,
+            "source_conflicting_fill_rows": conflicting_fill_rows,
+            "source_missing_fill_id_rows": missing_fill_id_rows,
+            "snapshot_rows": snapshot_rows,
+            "max_snapshot_trade_count": max_snapshot_trade_count,
+            "first_timestamp": first_timestamp,
+            "latest_timestamp": latest_timestamp,
+            "timestamp_ordering": "lexical_source_strings_not_chronological_validation",
+            "source_is_symlink": source.is_symlink(),
+        })
+        source_changed = any(getattr(before, key) != getattr(after, key)
+                             for key in ("st_size", "st_mtime_ns", "st_ino", "st_dev"))
+        if (source_changed or consumed_digest.hexdigest() != source_sha256
+                or sha256_file(source) != source_sha256):
+            return {**result, "reason": "source_changed_during_reconciliation"}
+        if invalid_rows or missing_fill_id_rows or conflicting_fill_rows:
+            return {**result, "reason": "source_integrity_failure"}
+        if _paths_alias(source, canonical):
+            return {**result, "reason": "source_canonical_alias"}
         os.replace(tmp_name, canonical)
+        result.update({
+            "status": "PASS",
+            "reason": "canonical_unique_fill_view_built",
+            "canonical_published": True,
+            "canonical_sha256": candidate_digest.hexdigest(),
+            "canonical_bytes": candidate_bytes,
+            "canonical_total_rows": canonical_rows,
+            "canonical_fill_rows": len(seen_fill_ids),
+            "canonical_unique_fill_ids": len(seen_fill_ids),
+        })
+    except OSError:
+        return {**result, "reason": "reconciliation_io_failure"}
     finally:
         try:
             Path(tmp_name).unlink()
         except FileNotFoundError:
             pass
 
-    status = "PASS" if invalid_rows == 0 and missing_fill_id_rows == 0 else "FAIL"
-    target_basename = ""
-    if source.is_symlink():
-        try:
-            target_basename = source.readlink().name
-        except OSError:
-            pass
-    return {
-        "status": status,
-        "reason": "canonical_unique_fill_view_built" if status == "PASS" else "source_integrity_failure",
-        "source_path": rel(source),
-        "source_is_symlink": source.is_symlink(),
-        "source_target_basename": target_basename,
-        "source_sha256": source_sha256,
-        "source_bytes": before.st_size,
-        "source_total_rows": total_rows,
-        "source_valid_rows": valid_rows,
-        "source_invalid_rows": invalid_rows,
-        "source_fill_rows": fill_rows,
-        "source_unique_fill_ids": len(seen_fill_ids),
-        "source_duplicate_fill_rows": duplicate_fill_rows,
-        "source_missing_fill_id_rows": missing_fill_id_rows,
-        "snapshot_rows": snapshot_rows,
-        "max_snapshot_trade_count": max_snapshot_trade_count,
-        "first_timestamp": first_timestamp,
-        "latest_timestamp": latest_timestamp,
-        "canonical_path": rel(canonical),
-        "canonical_sha256": sha256_file(canonical),
-        "canonical_bytes": canonical.stat().st_size,
-        "canonical_total_rows": canonical_rows,
-        "canonical_fill_rows": len(seen_fill_ids),
-        "canonical_unique_fill_ids": len(seen_fill_ids),
-        "canonical_duplicate_fill_rows": 0,
-    }
+    return result
 
 
 def build_reconciliation() -> dict[str, Any]:
@@ -189,10 +241,11 @@ def build_reconciliation() -> dict[str, Any]:
     status = "PASS" if all(row.get("status") == "PASS" for row in ledgers.values()) else "FAIL"
     receipt = {
         "schema": "paper_ledger_reconciliation_v1",
+        "policy_version": POLICY_VERSION,
         "generated_utc": now_utc(),
         "status": status,
         "raw_evidence_preserved": True,
-        "canonical_policy": "Preserve every valid non-fill event and the first occurrence of each nonempty fill_id; never rewrite the raw ledgers.",
+        "canonical_policy": "Preserve valid non-fill events; exclude only identical parsed fill payloads after JSON member ordering. Reject conflicting fill IDs, malformed input and source drift without replacing the prior canonical file. Never rewrite raw ledgers.",
         "claim_boundary": "Reconciliation proves local row identity and custody consistency only. It does not prove alpha, profitability, independent validation, or live readiness.",
         "ledgers": ledgers,
     }
@@ -214,6 +267,10 @@ def main() -> int:
                         "raw_rows": row.get("source_total_rows", 0),
                         "unique_fills": row.get("source_unique_fill_ids", 0),
                         "duplicates_excluded": row.get("source_duplicate_fill_rows", 0),
+                        "conflicting_fills": row.get("source_conflicting_fill_rows", 0),
+                        "invalid_rows": row.get("source_invalid_rows", 0),
+                        "canonical_published": row.get("canonical_published", False),
+                        "reason": row.get("reason", ""),
                         "canonical_sha256": row.get("canonical_sha256", ""),
                     }
                     for key, row in receipt["ledgers"].items()

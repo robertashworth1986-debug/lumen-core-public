@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "code" / "ops" / "BUILD_PAPER_LEDGER_RECONCILIATION.py"
@@ -78,3 +80,143 @@ def test_reconciliation_fails_closed_on_missing_fill_id(monkeypatch, tmp_path):
 
     assert result["status"] == "FAIL"
     assert result["ledgers"]["paper_ledger"]["source_missing_fill_id_rows"] == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"qty": "2"}, {"price": "101"}, {"fee": "0.02"}, {"side": "sell"},
+    {"timestamp": "2026-09-03T12:01:00Z"}, {"account_scope": "different"},
+])
+def test_conflicting_fill_repetition_is_not_silently_discarded(tmp_path, change):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    fill = {"event_type": "alpaca_fill", "fill_id": "private-id", "qty": "1",
+            "price": "100", "fee": "0.01", "side": "buy", "timestamp": "2026-09-03T12:00:00Z"}
+    write_jsonl(source, [fill, {**fill, **change}])
+    target.write_bytes(b'previous complete canonical\n')
+    original = source.read_bytes()
+    result = module.reconcile_ledger(source, target)
+    assert result["status"] == "FAIL"
+    assert result["source_conflicting_fill_rows"] == 1
+    assert result["canonical_published"] is False
+    assert target.read_bytes() == b'previous complete canonical\n'
+    assert source.read_bytes() == original
+    assert "private-id" not in json.dumps(result)
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+@pytest.mark.parametrize("line", [
+    b'{broken}\n', b'{"event_type":"alpaca_fill"}\n',
+    b'{"fill_id":"a","fill_id":"b"}\n', b'{"price":NaN}\n',
+    b'{"price":Infinity}\n', b'{"event_type":"snapshot","note":"\xff"}\n',
+    b'{"fill_id":42}\n', b'{"fill_id":true}\n', b'{"fill_id":[]}\n',
+    b'{"fill_id":null}\n', b'{"fill_id":" a "}\n',
+    b'{"price":1e999}\n', b'{"price":1e-999}\n',
+    b'{"price":1.00000000000000001}\n', b'{"nested":{"qty":1,"qty":2}}\n',
+])
+def test_invalid_source_never_replaces_previous_canonical(tmp_path, line):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    source.write_bytes(line)
+    target.write_bytes(b'last complete receipt\n')
+    result = module.reconcile_ledger(source, target)
+    assert result["status"] == "FAIL"
+    assert result["canonical_published"] is False
+    assert not result["canonical_sha256"]
+    assert target.read_bytes() == b'last complete receipt\n'
+    assert source.read_bytes() == line
+
+
+def test_exact_duplicate_ignores_only_json_member_order(tmp_path):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    source.write_text('{"fill_id":"a","qty":"1"}\n{"qty":"1","fill_id":"a"}\n', encoding="utf-8")
+    result = module.reconcile_ledger(source, target)
+    assert result["status"] == "PASS"
+    assert result["source_duplicate_fill_rows"] == 1
+    assert result["source_conflicting_fill_rows"] == 0
+    assert result["canonical_published"] is True
+    assert len(target.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_raw_source_cannot_be_its_own_canonical_destination(tmp_path):
+    module = load_module()
+    source = tmp_path / "raw.jsonl"
+    write_jsonl(source, [{"fill_id": "a"}, {"fill_id": "a"}])
+    before = source.read_bytes()
+    result = module.reconcile_ledger(source, source)
+    assert result["status"] == "FAIL"
+    assert result["reason"] == "source_canonical_alias"
+    assert source.read_bytes() == before
+
+
+def test_bytes_consumed_must_match_reported_source_digest(monkeypatch, tmp_path):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    write_jsonl(source, [{"fill_id": "a"}])
+    target.write_bytes(b'previous\n')
+    real_hash = module.sha256_file
+    monkeypatch.setattr(module, "sha256_file", lambda path: "a" * 64 if path == source else real_hash(path))
+    result = module.reconcile_ledger(source, target)
+    assert result["status"] == "FAIL"
+    assert result["reason"] == "source_changed_during_reconciliation"
+    assert target.read_bytes() == b'previous\n'
+
+
+def test_hardlink_alias_preserves_raw_source(tmp_path):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    write_jsonl(source, [{"fill_id": "a"}, {"fill_id": "a"}])
+    target.hardlink_to(source)
+    original = source.read_bytes()
+    result = module.reconcile_ledger(source, target)
+    assert result["reason"] == "source_canonical_alias"
+    assert source.read_bytes() == target.read_bytes() == original
+
+
+def test_failed_replace_preserves_previous_view(monkeypatch, tmp_path):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    write_jsonl(source, [{"fill_id": "a"}])
+    target.write_bytes(b"previous\n")
+    def refuse(*args):
+        raise PermissionError("private path must not leak")
+    monkeypatch.setattr(module.os, "replace", refuse)
+    result = module.reconcile_ledger(source, target)
+    assert result["status"] == "FAIL"
+    assert result["reason"] == "reconciliation_io_failure"
+    assert result["canonical_published"] is False
+    assert target.read_bytes() == b"previous\n"
+    assert "private path" not in json.dumps(result)
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_source_open_error_returns_fail_closed_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    source, target = tmp_path / "raw.jsonl", tmp_path / "canonical.jsonl"
+    write_jsonl(source, [{"fill_id": "a"}])
+    def refuse(path):
+        raise PermissionError("private source")
+    monkeypatch.setattr(module, "sha256_file", refuse)
+    result = module.reconcile_ledger(source, target)
+    assert result["status"] == "FAIL"
+    assert result["reason"] == "reconciliation_io_failure"
+    assert not target.exists()
+
+
+def test_failed_rebuild_invalidates_old_pass_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    monkeypatch.setattr(module, "PAPER_LEDGER", tmp_path / "paper.jsonl")
+    monkeypatch.setattr(module, "REAL_API_LEDGER", tmp_path / "real.jsonl")
+    monkeypatch.setattr(module, "PAPER_CANONICAL", tmp_path / "paper-canonical.jsonl")
+    monkeypatch.setattr(module, "REAL_API_CANONICAL", tmp_path / "real-canonical.jsonl")
+    monkeypatch.setattr(module, "RECEIPT_FILE", tmp_path / "receipt.json")
+    write_jsonl(module.PAPER_LEDGER, [{"fill_id": "a", "qty": 1}])
+    write_jsonl(module.REAL_API_LEDGER, [{"fill_id": "b"}])
+    assert module.build_reconciliation()["status"] == "PASS"
+    canonical = module.PAPER_CANONICAL.read_bytes()
+    write_jsonl(module.PAPER_LEDGER, [{"fill_id": "a", "qty": 1}, {"fill_id": "a", "qty": 2}])
+    result = module.build_reconciliation()
+    assert result["status"] == "FAIL"
+    assert json.loads(module.RECEIPT_FILE.read_text())["status"] == "FAIL"
+    assert result["ledgers"]["paper_ledger"]["canonical_published"] is False
+    assert module.PAPER_CANONICAL.read_bytes() == canonical

@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "code" / "ops" / "BUILD_TRADING_STACK_SAFETY_AUDIT.py"
@@ -346,22 +347,72 @@ def seed_current_reconciliation(module, paths: dict[str, Path], paper_rows: list
         paths["reconciliation"],
         {
             "schema": "paper_ledger_reconciliation_v1",
+            "policy_version": "strict_fill_identity_v2",
             "status": "PASS",
             "raw_evidence_preserved": True,
             "ledgers": {
                 "paper_ledger": {
                     "status": "PASS",
+                    **strict_reconciliation_fields(module, paths["paper_ledger"]),
                     "source_sha256": module.sha256_file(paths["paper_ledger"]),
                     "canonical_sha256": module.sha256_file(paths["paper_canonical"]),
                 },
                 "real_api_ledger": {
                     "status": "PASS",
+                    **strict_reconciliation_fields(module, paths["real_ledger"]),
                     "source_sha256": module.sha256_file(paths["real_ledger"]),
                     "canonical_sha256": module.sha256_file(paths["real_canonical"]),
                 },
             },
         },
     )
+
+
+def strict_reconciliation_fields(module, source: Path) -> dict:
+    return {
+        "policy_version": "strict_fill_identity_v2",
+        "canonical_published": True,
+        "source_conflicting_fill_rows": 0,
+        "source_invalid_rows": 0,
+        "source_missing_fill_id_rows": 0,
+        "consumed_source_sha256": module.sha256_file(source),
+    }
+
+
+@pytest.mark.parametrize("field,value", [
+    ("policy_version", "old"), ("canonical_published", False),
+    ("canonical_published", "true"), ("source_conflicting_fill_rows", 1),
+    ("source_conflicting_fill_rows", False), ("source_invalid_rows", 1),
+    ("source_missing_fill_id_rows", 1), ("consumed_source_sha256", "incorrect"),
+])
+def test_reconciliation_contract_rejects_lax_receipts(monkeypatch, tmp_path, field, value):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_current_reconciliation(module, paths, [{"fill_id": "a"}], [{"fill_id": "b"}])
+    receipt = json.loads(paths["reconciliation"].read_text())
+    receipt["ledgers"]["paper_ledger"][field] = value
+    write_json(paths["reconciliation"], receipt)
+    summary = module.reconciliation_summary({
+        "paper_ledger": module.jsonl_integrity(paths["paper_ledger"]),
+        "real_api_ledger": module.jsonl_integrity(paths["real_ledger"]),
+    })
+    assert summary["current"] is False
+    assert summary["ledgers"]["paper_ledger"]["reasons"]
+
+
+def test_legacy_reconciliation_policy_is_not_current(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_current_reconciliation(module, paths, [{"fill_id": "a"}], [{"fill_id": "b"}])
+    receipt = json.loads(paths["reconciliation"].read_text())
+    del receipt["policy_version"]
+    write_json(paths["reconciliation"], receipt)
+    summary = module.reconciliation_summary({
+        "paper_ledger": module.jsonl_integrity(paths["paper_ledger"]),
+        "real_api_ledger": module.jsonl_integrity(paths["real_ledger"]),
+    })
+    assert summary["current"] is False
+    assert "reconciliation_policy_not_current" in summary["ledgers"]["paper_ledger"]["reasons"]
 
 
 def test_audit_blocks_conflicting_live_authority_and_duplicate_evidence(monkeypatch, tmp_path):
@@ -661,16 +712,19 @@ def test_current_reconciliation_preserves_raw_duplicates_without_blocking_canoni
         paths["reconciliation"],
         {
             "schema": "paper_ledger_reconciliation_v1",
+            "policy_version": "strict_fill_identity_v2",
             "status": "PASS",
             "raw_evidence_preserved": True,
             "ledgers": {
                 "paper_ledger": {
                     "status": "PASS",
+                    **strict_reconciliation_fields(module, paths["paper_ledger"]),
                     "source_sha256": module.sha256_file(paths["paper_ledger"]),
                     "canonical_sha256": module.sha256_file(paths["paper_canonical"]),
                 },
                 "real_api_ledger": {
                     "status": "PASS",
+                    **strict_reconciliation_fields(module, paths["real_ledger"]),
                     "source_sha256": module.sha256_file(paths["real_ledger"]),
                     "canonical_sha256": module.sha256_file(paths["real_canonical"]),
                 },
