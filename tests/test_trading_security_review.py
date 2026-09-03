@@ -122,3 +122,21 @@ def test_security_review_fails_on_secret_finding_and_archive_tamper(monkeypatch,
     assert "secret_value_audit_clean_and_current" in review["blockers"]
     assert "operator_archive_chain_valid" in review["blockers"]
     assert review["execution_authorized"] is False
+
+
+def test_daily_accounting_review_blocker_propagates_without_arming_controls(monkeypatch, tmp_path):
+    module = load_module()
+    paths = configure(monkeypatch, module, tmp_path)
+    reference = datetime.now(timezone.utc)
+    seed_safe(module, paths, reference)
+    write_json(paths["risk"], {
+        "posture": "BLOCK_LEGACY_LIVE",
+        "blockers": ["daily-loss input is cumulative PnL"],
+        "file_count_with_risk_signals": 3,
+    })
+    runtime_before = paths["runtime"].read_bytes()
+    review = module.build_review(reference)
+    assert review["gate_pass"] is False
+    assert review["blockers"] == ["legacy_risk_inventory_guarded"]
+    assert review["execution_authorized"] is False
+    assert paths["runtime"].read_bytes() == runtime_before

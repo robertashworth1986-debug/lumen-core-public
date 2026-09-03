@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "code" / "ops" / "BUILD_TRADING_CODE_RISK_AUDIT.py"
@@ -183,3 +185,60 @@ payload = build_decide_payload(ticket)
     hits = module.pattern_hits(approval_text)
 
     assert "automatic_approval" in hits
+
+
+@pytest.mark.parametrize("source", [
+    "RiskState(day_pnl_usd=portfolio.realized_pnl_total)",
+    "RiskState(day_pnl_usd=float(self.portfolio.realized_pnl_total))",
+    "RiskState(day_pnl_usd=state['realized_pnl_total'])",
+    "if realized_pnl_total <= -abs(max_daily_loss):\n    blocked = True",
+    "if -runtime['max_daily_loss_usd'] >= float(realized_pnl_total):\n    blocked = True",
+])
+def test_cumulative_pnl_cannot_be_counted_as_daily_loss_evidence(source):
+    module = load_module()
+    hits = module.pattern_hits(source)
+    assert hits["cumulative_pnl_as_daily_loss"]
+    classification, action = module.classify_file(hits, ["runtime_gate", "human_approval"])
+    assert classification == "high_review"
+    assert "daily" in action
+
+
+@pytest.mark.parametrize("source", [
+    '# RiskState(day_pnl_usd=portfolio.realized_pnl_total)\npass',
+    'help_text = "RiskState(day_pnl_usd=portfolio.realized_pnl_total)"',
+    "RiskState(day_pnl_usd=verified_daily.net_realized_pnl_usd)",
+    "RiskState(day_pnl_usd=portfolio.realized_pnl_total - opening_realized_pnl)",
+    "if realized_pnl_total <= -max_cumulative_loss:\n    blocked = True",
+])
+def test_daily_loss_signal_does_not_confuse_comments_or_distinct_window_math(source):
+    module = load_module()
+    assert "cumulative_pnl_as_daily_loss" not in module.pattern_hits(source)
+
+
+def test_daily_accounting_mismatch_blocks_audit_despite_authorization_guards(tmp_path, monkeypatch):
+    module = load_module()
+    source = tmp_path / "executor.py"
+    source.write_text(
+        '# LiveRuntimeGuard LUMA_HUMAN_UNLOCK_TOKEN\n'
+        'RiskState(day_pnl_usd=portfolio.realized_pnl_total)\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "iter_scan_paths", lambda: [source])
+    audit = module.build_audit()
+    assert audit["posture"] == "BLOCK_LEGACY_LIVE"
+    assert len(audit["blockers"]) == 1
+    assert audit["files"][0]["hits"]["cumulative_pnl_as_daily_loss"][0]["line"] == 2
+
+
+def test_current_daily_loss_consumers_are_named_in_review():
+    module = load_module()
+    for relative in ("code/execution/live_executor.py", "code/execution/execution_orchestrator.py",
+                     "code/execution/live_runtime_guard.py"):
+        hits = module.pattern_hits((ROOT / relative).read_text(encoding="utf-8-sig"))
+        assert "cumulative_pnl_as_daily_loss" in hits, relative
+
+
+def test_daily_loss_finding_does_not_downgrade_unguarded_withdrawal():
+    module = load_module()
+    hits = {"withdrawal_path": [{"line": 1}], "cumulative_pnl_as_daily_loss": [{"line": 2}]}
+    assert module.classify_file(hits, [])[0] == "critical_legacy_quarantine"

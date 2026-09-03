@@ -34,6 +34,7 @@ EXCLUDED_NAMES = {
 MUTATION_OPERATOR = r"(?:\s*:\s*|(?<![=!<>])\s*=\s*(?!=))"
 
 RISK_PATTERNS: dict[str, tuple[int, re.Pattern[str]]] = {
+    "cumulative_pnl_as_daily_loss": (5, re.compile(r"day_pnl_usd[^\n]{0,80}realized_pnl_total", re.IGNORECASE)),
     "kraken_add_order": (3, re.compile(r"/0/private/AddOrder|ADD_ORDER_PATH|AddOrder", re.IGNORECASE)),
     "validate_false": (4, re.compile(r"validate\s*[:=]\s*(?:False|false)|validate=false", re.IGNORECASE)),
     "withdrawal_path": (5, re.compile(r"/0/private/Withdraw|\.withdraw\(|withdraw_btc|auto_withdraw", re.IGNORECASE)),
@@ -203,10 +204,47 @@ def _python_automatic_approval_hits(tree: ast.Module, text: str) -> list[dict[st
     return rows
 
 
+def _is_cumulative_pnl(value: ast.AST) -> bool:
+    if _target_key(value) == "realized_pnl_total":
+        return True
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id == "float" and len(value.args) == 1 and not value.keywords):
+        return _is_cumulative_pnl(value.args[0])
+    return False
+
+
+def _python_daily_loss_hits(tree: ast.Module) -> list[dict[str, Any]]:
+    rows = []
+    for node in ast.walk(tree):
+        mismatch = False
+        if isinstance(node, ast.Call):
+            mismatch = any(keyword.arg == "day_pnl_usd" and _is_cumulative_pnl(keyword.value)
+                           for keyword in node.keywords)
+        elif isinstance(node, ast.Compare):
+            operands = [node.left, *node.comparators]
+            for left, right in zip(operands, operands[1:]):
+                for total, limit in ((left, right), (right, left)):
+                    if _is_cumulative_pnl(total) and any(
+                        _target_key(child) in {"max_daily_loss", "max_daily_loss_usd"}
+                        for child in ast.walk(limit)
+                    ):
+                        mismatch = True
+        if mismatch:
+            # Emit only the fixed finding and location, never raw account/source values.
+            rows.append({"line": node.lineno,
+                         "snippet": "cumulative realized PnL used as a daily-loss input"})
+    return sorted(rows, key=lambda row: row["line"])
+
+
 def pattern_hits(text: str) -> dict[str, list[dict[str, Any]]]:
     hits: dict[str, list[dict[str, Any]]] = {}
     tree = _python_tree(text)
     for name, (_, pattern) in RISK_PATTERNS.items():
+        if tree is not None and name == "cumulative_pnl_as_daily_loss":
+            rows = _python_daily_loss_hits(tree)
+            if rows:
+                hits[name] = rows
+            continue
         if tree is not None and name in PYTHON_MUTATION_EXPECTATIONS:
             rows = _python_mutation_hits(tree, text, name)
             if rows:
@@ -241,6 +279,8 @@ def classify_file(hits: dict[str, list[dict[str, Any]]], guards: list[str]) -> t
 
     if {"withdrawal_path", "liquidation_path"} & signals and not (has_confirm and has_runtime and has_human):
         return "critical_legacy_quarantine", "withdraw/liquidation path lacks exact execute confirmation, runtime gate, or human action-time approval"
+    if "cumulative_pnl_as_daily_loss" in signals:
+        return "high_review", "daily-loss input is cumulative PnL; require a complete, fee-aware, restart-safe reconciled daily window before live promotion"
     if "validate_false" in signals and "kraken_add_order" in signals and not has_human:
         return "high_review", "validate=false order path lacks a clear human approval gate"
     if "kraken_add_order" in signals and not (has_validate or has_runtime or has_human):
@@ -293,6 +333,14 @@ def build_audit() -> dict[str, Any]:
         "schema": "trading_code_risk_audit_v1",
         "posture": posture,
         "scanner_scope": list(SCAN_GLOBS),
+        "daily_loss_detection_scope": "Direct cumulative-PnL keyword and daily-limit comparison patterns only. No finding does not establish daily coverage, confirmed fills, fee accounting, alias/dataflow correctness, or restart-safe reconciliation.",
+        "daily_loss_repair_requirements": [
+            "Bind accounting to a named account, reporting currency, explicit day timezone/boundaries, and complete reconciled opening inventory/cost basis.",
+            "Use confirmed fill quantities and prices, not submission acknowledgements or last quotes; retain partial fills and cancellations.",
+            "Account for fees and currency conversions with source receipts; gross modeled close PnL is not net realized PnL.",
+            "Replay stable unique execution events through an as-of watermark so restart, duplicate delivery and day rollover cannot erase losses.",
+            "Fail closed on gaps, stale reconciliation, unknown fees, conflicting duplicates and late corrections; require independently reviewed accounting before live promotion.",
+        ],
         "secret_handling": "Scanner intentionally avoids env/key files and reports only source/config risk signals, never credential values.",
         "safe_spine": SAFE_SPINE,
         "file_count_with_risk_signals": len(files),
@@ -314,10 +362,13 @@ def render_markdown(audit: dict[str, Any]) -> str:
         "",
         audit["secret_handling"],
         "",
-        "## Best Current Safe Spine",
+        "## Guarded Components - Not Production Certified",
         "",
     ]
     lines.extend(f"- {item}" for item in audit["safe_spine"])
+    lines.extend(["", "## Daily-Loss Accounting Scope", "", audit["daily_loss_detection_scope"]])
+    lines.extend(["", "### Required Accounting Repair", ""])
+    lines.extend(f"- {item}" for item in audit["daily_loss_repair_requirements"])
     lines.extend(["", "## Blockers", ""])
     if audit["blockers"]:
         lines.extend(f"- {item}" for item in audit["blockers"])
