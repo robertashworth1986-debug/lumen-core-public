@@ -1,5 +1,6 @@
 """Real receipt-store/transport integration, synthetic credentials and fake HTTP."""
 import hashlib
+import json
 import sqlite3
 import sys
 import uuid
@@ -12,11 +13,25 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from governance.external_action_gate import ExternalActionGate, ExternalActionGateError, build_receipt_claims
-from governance.kraken_capture_approval import CaptureRequestApproval, capture_request_bindings
+from governance.kraken_capture_approval import CaptureRequestApproval, capture_request_bindings, capture_source_context_sha256
 from test_kraken_order_evidence_capture import module, prepared, transport
 
 
 SOURCE = "b" * 64
+
+
+def context_export(tmp_path, monkeypatch):
+    import governance.kraken_capture_approval as adapter
+    root = tmp_path / "export"
+    root.mkdir()
+    prepared(root)
+    source = tmp_path / "source"
+    for name in adapter.CONTEXT_SOURCES:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Synthetic context source; never imported\n")
+    monkeypatch.setattr(adapter, "SOURCE_ROOT", source)
+    return root, source
 
 
 def scope(endpoint="/0/private/QueryOrders", parameters=None):
@@ -35,7 +50,8 @@ def issued(gate, request=None, *, approved=None, expires=None, source=SOURCE):
         approved_utc=(approved or now - timedelta(seconds=5)).isoformat(),
         expires_utc=(expires or now + timedelta(minutes=5)).isoformat(), nonce=str(uuid.uuid4()))
     receipt_id = gate.issue(claims, human_unlock_verified=True)
-    return CaptureRequestApproval(gate, receipt_id, source_sha256=source), receipt_id
+    return CaptureRequestApproval(gate, receipt_id, source_sha256=source,
+                                  source_context_check=Mock(return_value=source)), receipt_id
 
 
 def status(gate, receipt_id):
@@ -64,7 +80,8 @@ def test_two_checks_do_not_reserve_but_consumption_is_durable_before_http(tmp_pa
     client.query_order("fixture-order")
     assert len(session.calls) == 1
     # A fresh process/controller instance cannot reuse the committed receipt.
-    second = CaptureRequestApproval(ExternalActionGate(gate.database_path), receipt_id, source_sha256=SOURCE)
+    second = CaptureRequestApproval(ExternalActionGate(gate.database_path), receipt_id, source_sha256=SOURCE,
+                                    source_context_check=Mock(return_value=SOURCE))
     bind(client, second)
     with pytest.raises(module.CaptureError, match="exact_capture_approval_required"):
         client.query_order("fixture-order")
@@ -100,7 +117,8 @@ def test_exact_scope_mismatch_cannot_dispatch_or_burn_receipt(tmp_path, monkeypa
         approved = scope("/0/public/AssetPairs", {"pair": "XBTUSD"})
     approval, receipt_id = issued(gate, approved)
     if change == "source":
-        approval = CaptureRequestApproval(gate, receipt_id, source_sha256="d" * 64)
+        approval = CaptureRequestApproval(gate, receipt_id, source_sha256="d" * 64,
+                                          source_context_check=Mock(return_value="d" * 64))
     client, session, _ = transport(monkeypatch)
     bind(client, approval)
     with pytest.raises(module.CaptureError, match="exact_capture_approval_required"):
@@ -223,3 +241,183 @@ def test_full_synthetic_capture_needs_four_distinct_issued_receipts(tmp_path, mo
     with sqlite3.connect(gate.database_path) as connection:
         claims = "".join(row[0] for row in connection.execute("SELECT claims_json FROM external_action_receipts"))
     assert "fixture-order" not in claims and "SYNTHETIC_KEY_ONLY" not in claims
+
+
+def test_context_hash_is_readonly_destination_bound_and_allows_capture_outputs(tmp_path, monkeypatch):
+    import shutil
+    root, _ = context_export(tmp_path, monkeypatch)
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    digest = capture_source_context_sha256(root)
+    assert digest == capture_source_context_sha256(root)
+    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    other = tmp_path / "other"
+    shutil.copytree(root, other)
+    assert capture_source_context_sha256(other) != digest
+    # Preserve spelling even on Windows volumes with case-sensitive directories.
+    differently_cased = root.with_name("EXPORT")
+    if not differently_cased.exists():
+        shutil.copytree(root, differently_cased)
+    assert capture_source_context_sha256(differently_cased) != digest
+    (root / "query_orders_initial.json").write_text("{}")
+    assert capture_source_context_sha256(root) == digest
+
+
+@pytest.mark.parametrize("name", ["governance/__init__.py", "governance/external_action_gate.py",
+    "governance/kraken_capture_approval.py", "execution/__init__.py",
+    "execution/kraken_order_evidence_capture.py", "execution/order_submission_journal.py",
+    "journal.sqlite", "client_order_id.txt"])
+def test_changed_bound_source_denies_before_consuming_or_dispatch(tmp_path, monkeypatch, name):
+    root, source = context_export(tmp_path, monkeypatch)
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate, source=digest)
+    approval = CaptureRequestApproval.for_prepared_export(gate, receipt_id, source_sha256=digest, bundle_dir=root)
+    client, session, _ = transport(monkeypatch)
+    bind(client, approval)
+    assert approval.check(scope()) is True
+    changed = (source if "/" in name else root) / name
+    changed.write_bytes(changed.read_bytes() + b" ")
+    with pytest.raises(module.CaptureError, match="exact_capture_approval_required"):
+        client.query_order("fixture-order")
+    assert not session.calls and status(gate, receipt_id) == "approved"
+
+
+@pytest.mark.parametrize("damage", ["wal", "shm", "journal", "wal_header", "missing", "invalid_client", "oversize_client"])
+def test_source_context_rejects_unclosed_or_invalid_exports_without_private_details(tmp_path, monkeypatch, damage):
+    root, _ = context_export(tmp_path, monkeypatch)
+    if damage in {"wal", "shm", "journal"}:
+        (root / ("journal.sqlite-" + damage)).write_bytes(b"")
+    elif damage == "wal_header":
+        raw = bytearray((root / "journal.sqlite").read_bytes())
+        raw[18:20] = b"\2\2"
+        (root / "journal.sqlite").write_bytes(raw)
+    elif damage == "missing":
+        (root / "client_order_id.txt").unlink()
+    else:
+        (root / "client_order_id.txt").write_text("x" * (101 if damage == "oversize_client" else 10))
+    with pytest.raises(ExternalActionGateError, match="^Capture source context unavailable or changed$"):
+        capture_source_context_sha256(root)
+
+
+def test_source_change_during_context_read_is_not_sealed(tmp_path, monkeypatch):
+    import governance.kraken_capture_approval as adapter
+    root, source = context_export(tmp_path, monkeypatch)
+    original = adapter._bundle_file
+    calls = 0
+    def moving(path, maximum):
+        nonlocal calls
+        calls += 1
+        raw = original(path, maximum)
+        if calls == 8:
+            (source / "governance/__init__.py").write_text("# changed\n")
+        return raw
+    monkeypatch.setattr(adapter, "_bundle_file", moving)
+    with pytest.raises(ExternalActionGateError, match="Capture source context unavailable or changed"):
+        capture_source_context_sha256(root)
+
+
+@pytest.mark.parametrize("value", [None, True, 1, "", "A" * 64, "d" * 64])
+def test_missing_or_invalid_context_callback_cannot_authorize(tmp_path, monkeypatch, value):
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate)
+    approval = CaptureRequestApproval(gate, receipt_id, source_sha256=SOURCE,
+        source_context_check=None if value is None else Mock(return_value=value))
+    client, session, _ = transport(monkeypatch)
+    bind(client, approval)
+    with pytest.raises(module.CaptureError, match="exact_capture_approval_required"):
+        client.query_order("fixture-order")
+    assert not session.calls and status(gate, receipt_id) == "approved"
+
+
+@pytest.mark.parametrize("phase", ["check", "before_consume", "after_consume"])
+def test_source_changes_around_gate_access_block_dispatch(tmp_path, monkeypatch, phase):
+    root, source = context_export(tmp_path, monkeypatch)
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate, source=digest)
+    approval = CaptureRequestApproval.for_prepared_export(gate, receipt_id, source_sha256=digest, bundle_dir=root)
+    client, session, _ = transport(monkeypatch)
+    bind(client, approval)
+    def change():
+        (source / "governance/__init__.py").write_text("# drift while waiting for gate\n")
+    if phase == "before_consume":
+        def consume(request):
+            change()
+            return approval.consume(request)
+        client._consume = consume
+    else:
+        original = getattr(gate, "check" if phase == "check" else "consume")
+        def gate_access(*args, **kwargs):
+            result = original(*args, **kwargs)
+            change()
+            return result
+        monkeypatch.setattr(gate, "check" if phase == "check" else "consume", gate_access)
+    with pytest.raises(module.CaptureError):
+        client.query_order("fixture-order")
+    assert not session.calls
+    assert status(gate, receipt_id) == ("consumed" if phase == "after_consume" else "approved")
+
+
+def test_real_source_context_factory_allows_approved_read_only_request(tmp_path, monkeypatch):
+    root, _ = context_export(tmp_path, monkeypatch)
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate, source=digest)
+    approval = CaptureRequestApproval.for_prepared_export(gate, receipt_id, source_sha256=digest, bundle_dir=root)
+    client, session, _ = transport(monkeypatch)
+    bind(client, approval)
+    client.query_order("fixture-order")
+    assert len(session.calls) == 1 and status(gate, receipt_id) == "consumed"
+    with sqlite3.connect(gate.database_path) as connection:
+        claims = connection.execute("SELECT claims_json FROM external_action_receipts").fetchone()[0]
+    assert str(root) not in claims and (root / "client_order_id.txt").read_text().strip() not in claims
+
+
+def test_real_context_survives_complete_four_request_capture(tmp_path, monkeypatch):
+    root, _ = context_export(tmp_path, monkeypatch)
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    client, session, _ = transport(monkeypatch)
+    requests = [scope(), scope("/0/private/QueryTrades", {
+        "txid": ",".join(session.values[2]["fixture-order"]["trades"]),
+        "trades": "false", "rebase_multiplier": "base"}),
+        scope("/0/public/AssetPairs", {"pair": session.values[0]["pair"]}), scope()]
+    receipts = [issued(gate, request, source=digest)[1] for request in requests]
+    approvals = [CaptureRequestApproval.for_prepared_export(gate, receipt_id,
+        source_sha256=digest, bundle_dir=root) for receipt_id in receipts]
+    position = 0
+    def check(request):
+        return approvals[position].check(request)
+    def consume(request):
+        nonlocal position
+        result = approvals[position].consume(request)
+        position += 1
+        return result
+    client._approve, client._consume = check, consume
+    result = module.capture_order_bundle(root, client)
+    assert result["status"] == "CAPTURED_CONSISTENT" and position == 4
+    assert all(status(gate, receipt_id) == "consumed" for receipt_id in receipts)
+    assert capture_source_context_sha256(root) == digest
+    assert module.verify_captured_bundle(root)["capture_custody_verified"]
+
+
+def test_context_provider_exception_is_redacted(tmp_path):
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate)
+    approval = CaptureRequestApproval(gate, receipt_id, source_sha256=SOURCE,
+        source_context_check=Mock(side_effect=OSError("PRIVATE_PATH_OR_ACCOUNT")))
+    with pytest.raises(ExternalActionGateError, match="^Capture source context unavailable or changed$"):
+        approval.consume(scope())
+    assert status(gate, receipt_id) == "approved"
+
+
+def test_actual_source_context_files_are_required_in_reviewer_policy(tmp_path):
+    import governance.kraken_capture_approval as adapter
+    root = Path(__file__).resolve().parents[1]
+    policy = json.loads((root / "config/trading_operational_review_policy_v1.json").read_text())
+    assert {"code/" + name for name in adapter.CONTEXT_SOURCES} <= set(policy["required_sources"])
+    export = tmp_path / "export"
+    export.mkdir()
+    prepared(export)
+    digest = capture_source_context_sha256(export)
+    assert len(digest) == 64 and digest == capture_source_context_sha256(export)

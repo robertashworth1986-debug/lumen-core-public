@@ -152,10 +152,33 @@ One pre-issued receipt is required for EACH HTTP call, including separate receip
 for the initial and final identical order query, and for each exact fill batch.
 A trusted controller must route each call to its matching receipt; these hooks do
 not issue approvals or authorize as-yet-unknown fill IDs automatically. The controller
-must authenticate the operator, bind and revalidate a reviewed `source_sha256`
-context containing implementation/prepared-export hashes and the private destination,
-check account scope/ACLs and maintain revocation policy. The adapter compares that
-supplied context digest; it does not derive, inspect or authenticate the context.
+must authenticate the operator, bind a reviewed `source_sha256` context, check
+account scope/ACLs and maintain revocation policy. The adapter now requires a
+source-context revalidator; absent, malformed or mismatched results deny access.
+It rechecks before and after both receipt checks and consumption. If source drift
+is detected after consumption (including during a database lock wait), dispatch
+is denied and the receipt stays spent. A trusted callback is not authentication.
+
+`capture_source_context_sha256(bundle_dir)` derives a bounded read-only context
+from the closed prepared journal, canonical client-ID file, destination path hash,
+and six fixed capture/journal/governance source and initializer files. Each source
+file is limited to 4 MB; the prepared journal is limited to 64 MB and client file
+to 100 bytes. Existing private-file checks reject links and junctions. Two reads
+must agree; WAL headers, sidecars, missing/oversized files and malformed IDs fail.
+Capture outputs do not alter the prepared-input digest. Full paths and identifiers
+are not emitted by the helper. It does not open the database, import source copies,
+read credentials, issue receipts or contact the provider.
+
+The controller can use `CaptureRequestApproval.for_prepared_export` to bind that
+revalidator to an already-approved digest and fixed private export path. The
+factory never replaces the approved digest with a newly observed value. A direct
+constructor without a context callback can no longer authorize a request. The
+controller must route the actual capture to that same export; this adapter does
+not enforce the capture function's destination argument. Checks establish current
+disk-byte agreement, not loaded-code attestation, complete dependency integrity,
+destination ACLs, account ownership or protection from an adversarial filesystem.
+The trusted, quiescent-source requirement remains; changes after the final check
+cannot be made atomic with an external HTTP dispatch.
 Receipt checks are not reservations, and a completed consumption cannot cancel an
 already-dispatched request. There is no deployed issuance UI, controller route,
 capture-resumption mechanism or approved real-account capture in this change.
@@ -177,7 +200,7 @@ verifier rejects missing required snapshots and drift in any required current so
 Raw account exports remain excluded. This packaging does not change production gates,
 certify accounting completeness, clear the journal or grant execution authority.
 
-1. Review and deploy the implemented receipt adapter through the trusted action-time approval controller, including exact per-call receipt routing and source-context revalidation. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
+1. Review and deploy the implemented receipt adapter and prepared-export context factory through the trusted action-time approval controller, including exact per-call receipt routing, actual-destination binding and loaded-code/dependency verification. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
 2. Run an explicitly approved capture through the fixed QueryOrders/QueryTrades/AssetPairs routes and verify the original batches offline. The current implementation fixes non-consolidated order trade IDs and base-unit representation. Establish account/wallet ownership and resolve provider-specific representation mismatches without guessed tolerances.
 3. Bind approved ledger/boundary capture and order capture to the implemented composed order/fill/ledger reviewer, using a complete common window and authenticated account scope. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
 4. Establish an operator-reviewed, durable reconciliation transition that cannot duplicate an order, discard partial exposure or erase unresolved events. No such clearing transition is implemented here.

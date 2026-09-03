@@ -2,6 +2,7 @@
   "schema": "trading_operational_review_policy_v1",
   "prospective_protocol_path": "config/trading_prospective_after_cost_protocol_v1.json",
   "required_sources": [
+    "code/execution/__init__.py",
     "code/governance/__init__.py",
     "code/governance/external_action_gate.py",
     "code/governance/kraken_capture_approval.py",

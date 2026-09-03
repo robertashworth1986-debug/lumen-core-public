@@ -35,6 +35,7 @@ SOURCE_FILES = (
 )
 ZERO_HASH = "0" * 64
 RECONCILIATION_SOURCES = (
+    "code/execution/__init__.py",
     "code/governance/__init__.py",
     "code/governance/external_action_gate.py",
     "code/governance/kraken_capture_approval.py",
