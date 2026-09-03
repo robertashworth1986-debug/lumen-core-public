@@ -1,4 +1,15 @@
 from dataclasses import dataclass
+import math
+from numbers import Integral, Real
+
+
+def _finite_number(value, minimum=None):
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return False
+    try:
+        return math.isfinite(value) and (minimum is None or value >= minimum)
+    except (OverflowError, ValueError, TypeError):
+        return False
 
 @dataclass
 class RiskState:
@@ -17,6 +28,34 @@ class RiskKernel:
         self.max_heat = max_heat
 
     def allow(self, s: RiskState) -> tuple:
+        if not isinstance(s, RiskState):
+            return False, ["invalid_risk_state"]
+
+        # Limits are mutable at runtime, so validate both policy and inputs per decision.
+        invalid = []
+        for name, value, minimum in (
+            ("max_daily_loss_usd", self.max_daily_loss_usd, 0),
+            ("max_heat", self.max_heat, 0),
+            ("day_pnl_usd", s.day_pnl_usd, None),
+            ("open_risk_usd", s.open_risk_usd, 0),
+            ("portfolio_heat", s.portfolio_heat, 0),
+        ):
+            if not _finite_number(value, minimum):
+                invalid.append(f"invalid_{name}")
+        for name in ("open_positions", "max_open_positions"):
+            value = getattr(s, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+                invalid.append(f"invalid_{name}")
+        for name in ("symbol_cooldown_active", "live_mode", "kill_switch"):
+            if type(getattr(s, name)) is not bool:
+                invalid.append(f"invalid_{name}")
+        if invalid:
+            if s.kill_switch is True:
+                invalid.append("kill_switch_on")
+            if s.symbol_cooldown_active is True:
+                invalid.append("symbol_cooldown")
+            return False, invalid
+
         reasons = []
         if s.kill_switch:
             reasons.append("kill_switch_on")

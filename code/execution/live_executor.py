@@ -8207,7 +8207,7 @@ class RobustLiveExecutor:
         )
         if not risk_allowed:
             # Track how long we've been heat-blocked (feeds Innovation 8: Moonshot Slot Reserve)
-            _heat_blocked = any("heat" in str(r).lower() for r in (risk_reasons or []))
+            _heat_blocked = risk_reasons == ["portfolio_heat_too_high"]
             if _heat_blocked:
                 if not self._heat_blocked_since_utc:
                     self._heat_blocked_since_utc = now.isoformat()
