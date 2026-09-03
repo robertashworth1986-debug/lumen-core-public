@@ -8,7 +8,7 @@ REQUIREMENTS = {
     "PAPER_OPERATIONS": ["control_review_pass", "paper_observation_heartbeat_fresh", "provider_backed_symbol_universe_current", "operator_queue_lifecycle_reconciled", "operator_queue_empty"],
     "INDEPENDENT_REPRODUCTION": ["control_review_pass", "bounded_reproducibility_pass", "artifact_hash_lock_complete", "current_runner_matches_locked_kit", "independent_attestation_complete", "external_validation_complete"],
     "ECONOMIC_PROMOTION": ["paper_operations_pass", "independent_reproduction_pass", "robust_edge_gate_pass", "prospective_after_cost_gate_pass"],
-    "LIMITED_LIVE_ELIGIBILITY": ["economic_promotion_pass", "public_release_current", "security_review_pass", "incident_drill_pass"],
+    "LIMITED_LIVE_ELIGIBILITY": ["economic_promotion_pass", "public_release_current", "security_review_pass", "incident_drill_pass", "source_bound_daily_accounting_current"],
 }
 
 

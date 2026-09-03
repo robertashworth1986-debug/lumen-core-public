@@ -8193,9 +8193,9 @@ class RobustLiveExecutor:
             print("  blocked: liquidity")
             return
 
-        risk_allowed, risk_reasons = self.risk_kernel.allow(
+        risk_allowed, risk_reasons = self.risk_kernel.allow_with_daily_accounting(
             RiskState(
-                day_pnl_usd=self.portfolio.realized_pnl_total,
+                day_pnl_usd=None,
                 open_risk_usd=open_risk_usd,
                 portfolio_heat=portfolio_heat,
                 symbol_cooldown_active=False,
@@ -8203,7 +8203,9 @@ class RobustLiveExecutor:
                 max_open_positions=self.max_open_positions,
                 live_mode=runtime_live_mode,
                 kill_switch=runtime_kill_switch,
-            )
+            ),
+            window_path=OUT / "live_daily_loss_window.json",
+            account_scope=self.runtime_cfg.get("accounting_account_scope"),
         )
         if not risk_allowed:
             # Track how long we've been heat-blocked (feeds Innovation 8: Moonshot Slot Reserve)

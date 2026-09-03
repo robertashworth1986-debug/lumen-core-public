@@ -230,11 +230,13 @@ def test_daily_accounting_mismatch_blocks_audit_despite_authorization_guards(tmp
     assert audit["files"][0]["hits"]["cumulative_pnl_as_daily_loss"][0]["line"] == 2
 
 
-def test_current_daily_loss_consumers_are_named_in_review():
+def test_current_daily_loss_consumers_no_longer_substitute_lifetime_pnl():
     module = load_module()
     for relative in ("code/execution/live_executor.py", "code/execution/execution_orchestrator.py"):
-        hits = module.pattern_hits((ROOT / relative).read_text(encoding="utf-8-sig"))
-        assert "cumulative_pnl_as_daily_loss" in hits, relative
+        source = (ROOT / relative).read_text(encoding="utf-8-sig")
+        hits = module.pattern_hits(source)
+        assert "cumulative_pnl_as_daily_loss" not in hits, relative
+        assert "allow_with_daily_accounting" in source
     guard = (ROOT / "code/execution/live_runtime_guard.py").read_text(encoding="utf-8-sig")
     assert "cumulative_pnl_as_daily_loss" not in module.pattern_hits(guard)
     assert "daily_loss_evidence_required" in guard

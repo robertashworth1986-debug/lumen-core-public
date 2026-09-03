@@ -168,7 +168,8 @@ def test_duplicate_receipt_and_runtime_members_rejected(tmp_path):
 
 
 def test_promotion_checker_and_launcher_are_in_security_and_reviewer_source_contracts():
-    required = {"live_action_authority.py", "RUN_LIVE_COMPOUNDING_STACK.ps1"}
+    required = {"live_action_authority.py", "RUN_LIVE_COMPOUNDING_STACK.ps1",
+                "risk_kernel.py", "live_executor.py", "execution_orchestrator.py", "daily_loss_window.py"}
     for filename, assignment in (("BUILD_TRADING_SECURITY_REVIEW.py", "SOURCE_FILES"),
                                  ("BUILD_TRADING_STACK_SAFETY_AUDIT.py", "SECURITY_REVIEW_REQUIRED_SOURCES")):
         tree = ast.parse((ROOT / "code/ops" / filename).read_text(encoding="utf-8-sig"))

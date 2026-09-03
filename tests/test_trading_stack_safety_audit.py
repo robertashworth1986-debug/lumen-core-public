@@ -545,6 +545,32 @@ def test_stale_live_dashboard_claim_blocks_control_review(monkeypatch, tmp_path)
     assert audit["execution_authorized"] is False
 
 
+def test_daily_accounting_is_an_explicit_live_gate_without_exposing_account_or_pnl(monkeypatch, tmp_path):
+    from test_daily_loss_window import window, write_bound_window
+
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    runtime = json.loads(paths["runtime"].read_text())
+    runtime["accounting_account_scope"] = "fixture-account"
+    write_json(paths["runtime"], runtime)
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+    assert "source_bound_daily_accounting_current" in stages["LIMITED_LIVE_ELIGIBILITY"]["blockers"]
+    assert audit["institutional_readiness"]["daily_accounting"]["valid"] is False
+    path = paths["runtime"].parent.parent / "out/execution/live_daily_loss_window.json"
+    write_bound_window(path, window(now=datetime.now(timezone.utc)))
+    audit = module.build_audit()
+    stages = {row["stage"]: row for row in audit["institutional_readiness"]["stages"]}
+    assert "source_bound_daily_accounting_current" not in stages["LIMITED_LIVE_ELIGIBILITY"]["blockers"]
+    assert stages["LIMITED_LIVE_ELIGIBILITY"]["passed"] is False
+    summary = audit["institutional_readiness"]["daily_accounting"]
+    assert summary["valid"] is True
+    assert "fixture-account" not in json.dumps(audit)
+    assert "day_pnl_usd" not in summary
+    assert audit["execution_authorized"] is False
+
+
 def test_legacy_pending_queue_blocks_paper_operations_until_reconciled(monkeypatch, tmp_path):
     module = load_module()
     paths = configure_fixture(monkeypatch, module, tmp_path)

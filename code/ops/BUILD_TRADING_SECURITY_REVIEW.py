@@ -29,6 +29,8 @@ SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_STACK_SAFETY_AUDIT.py",
     ROOT / "code" / "execution" / "live_executor.py",
+    ROOT / "code" / "execution" / "execution_orchestrator.py",
+    ROOT / "code" / "execution" / "risk_kernel.py",
     ROOT / "code" / "execution" / "live_action_authority.py",
     ROOT / "code" / "execution" / "live_runtime_guard.py",
     ROOT / "code" / "execution" / "daily_loss_window.py",

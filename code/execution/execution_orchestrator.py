@@ -4607,17 +4607,19 @@ while True:
         
         # Check risk
         risk_start = time.time()
-        risk_allowed, risk_reasons = risk_kernel.allow(
+        risk_allowed, risk_reasons = risk_kernel.allow_with_daily_accounting(
             RiskState(
-                day_pnl_usd=portfolio.realized_pnl_total,
+                day_pnl_usd=None,
                 open_risk_usd=portfolio.exposure(),
                 portfolio_heat=portfolio.exposure() / max(portfolio.current_equity, 1),
                 symbol_cooldown_active=False,
                 open_positions=len(portfolio.get_open_positions()),
-                max_open_positions=int(runtime_cfg.get('max_open_positions', 5) or 5),
+                max_open_positions=runtime_cfg.get('max_open_positions', 5),
                 live_mode=str(runtime_cfg.get('mode', 'paper')).lower() == 'live',
                 kill_switch=bool(runtime_cfg.get('kill_switch', False))
-            )
+            ),
+            window_path=ROOT / "out" / "execution" / "live_daily_loss_window.json",
+            account_scope=runtime_cfg.get("accounting_account_scope"),
         )
         risk_latency_ms = (time.time() - risk_start) * 1000.0
         

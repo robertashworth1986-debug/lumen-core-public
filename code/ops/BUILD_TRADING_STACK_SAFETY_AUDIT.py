@@ -14,6 +14,7 @@ if str(EXECUTION_CODE) not in sys.path:
     sys.path.insert(0, str(EXECUTION_CODE))
 
 from operator_queue_lifecycle import SCHEMA as OPERATOR_QUEUE_SCHEMA, verify_archive
+from daily_loss_window import read_daily_loss_window
 
 CONFIG = ROOT / "config"
 OUT_EXEC = ROOT / "out" / "execution"
@@ -79,6 +80,8 @@ SECURITY_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_STACK_SAFETY_AUDIT.py",
     ROOT / "code" / "execution" / "live_executor.py",
+    ROOT / "code" / "execution" / "execution_orchestrator.py",
+    ROOT / "code" / "execution" / "risk_kernel.py",
     ROOT / "code" / "execution" / "live_action_authority.py",
     ROOT / "code" / "execution" / "live_runtime_guard.py",
     ROOT / "code" / "execution" / "daily_loss_window.py",
@@ -537,6 +540,10 @@ def readiness_stage(stage_id: str, requirements: list[tuple[str, bool, str]]) ->
 
 def build_audit() -> dict[str, Any]:
     runtime = load_json(RUNTIME_FILE, {})
+    daily_window_path = RUNTIME_FILE.parent.parent / "out" / "execution" / "live_daily_loss_window.json"
+    daily_accounting = read_daily_loss_window(
+        daily_window_path, account_scope=runtime.get("accounting_account_scope"),
+    )
     executor = load_json(EXEC_HEARTBEAT, {})
     autofire = load_json(AUTOFIRE_HEARTBEAT, {})
     growth = load_json(GROWTH_STATUS, {})
@@ -991,6 +998,11 @@ def build_audit() -> dict[str, Any]:
         "LIMITED_LIVE_ELIGIBILITY",
         [
             ("economic_promotion_pass", economic_promotion["passed"], economic_promotion["stage"]),
+            (
+                "source_bound_daily_accounting_current",
+                daily_accounting["valid"] is True,
+                rel(daily_window_path) + ": " + (", ".join(daily_accounting["reasons"]) or "current adapter window; independent provider authentication not established"),
+            ),
             ("public_release_current", public_release_current, rel(REVIEWER_FRONT_DOOR_FILE)),
             (
                 "security_review_pass",
@@ -1131,6 +1143,12 @@ def build_audit() -> dict[str, Any]:
         "institutional_readiness": {
             "highest_verified_stage": highest_verified_stage,
             "stages": readiness_stages,
+            "daily_accounting": {
+                "valid": daily_accounting["valid"],
+                "reasons": daily_accounting["reasons"],
+                "window_sha256": daily_accounting.get("window_sha256"),
+                "claim_boundary": "Source-bound adapter input only; provider authentication and completeness require separate verification. Account identity and PnL are omitted.",
+            },
             "economic_result": {
                 "paper_profit": safe_float(rolling_performance.get("paper_profit"), 0.0),
                 "frequency_decision": frequency_review.get("decision"),
