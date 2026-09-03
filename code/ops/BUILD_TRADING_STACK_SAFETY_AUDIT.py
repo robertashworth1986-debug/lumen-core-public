@@ -80,6 +80,8 @@ SECURITY_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_STACK_SAFETY_AUDIT.py",
     ROOT / "code" / "execution" / "live_executor.py",
     ROOT / "code" / "execution" / "live_action_authority.py",
+    ROOT / "code" / "execution" / "live_runtime_guard.py",
+    ROOT / "code" / "execution" / "daily_loss_window.py",
     ROOT / "code" / "execution" / "RUN_LIVE_COMPOUNDING_STACK.ps1",
     ROOT / "code" / "execution" / "alpaca_paper_executor.py",
     ROOT / "code" / "execution" / "paper_observation_runtime.py",

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from live_promotion_fixtures import write_promotion_audit
+from test_daily_loss_window import window, write_bound_window
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,5 +158,41 @@ def test_fully_armed_runtime_still_requires_fresh_hash_bound_action_receipt(tmp_
 
     allowed, reason = guard.can_place_live_order(runtime, **metrics)
 
-    assert allowed is True
-    assert reason == "live_orders_armed"
+    assert allowed is False
+    assert reason.startswith("daily_loss_evidence_required:")
+
+
+@pytest.mark.parametrize("opening,current,total,expected", [
+    ("1000", "980", 1000.0, "max_daily_loss_reached"),
+    ("-1000", "-995", -1000.0, "live_orders_armed"),
+])
+def test_guard_uses_bound_daily_delta_not_legacy_total(monkeypatch, tmp_path, opening, current, total, expected):
+    module = load_module("live_runtime_daily_boundary", LIVE_GUARD)
+    guard = module.LiveRuntimeGuard(tmp_path)
+    # Isolate the risk stage; production action-time authority remains separately tested.
+    monkeypatch.setattr(module, "validate_live_action_authority", lambda **kwargs: {"authorized": True})
+    runtime = {"mode": "live", "allow_live_orders": True, "paper_enabled": False, "kill_switch": False,
+               "accounting_account_scope": "fixture-account", "max_daily_loss_usd": 20.0}
+    write_bound_window(guard.daily_loss_file, window(datetime.now(timezone.utc), opening, current))
+    before = guard.daily_loss_file.read_bytes()
+    allowed, reason = guard.can_place_live_order(runtime, total, 0.0, 0)
+    assert reason == expected
+    assert allowed is (expected == "live_orders_armed")
+    assert guard.daily_loss_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("field,value", [
+    ("max_daily_loss_usd", float("nan")), ("max_daily_loss_usd", 10 ** 1000),
+    ("max_daily_loss_usd", True), ("max_daily_loss_usd", -10),
+    ("max_portfolio_heat", float("nan")), ("max_open_positions", True),
+])
+def test_valid_daily_window_does_not_bypass_invalid_risk_limits(monkeypatch, tmp_path, field, value):
+    module = load_module("live_runtime_daily_limits", LIVE_GUARD)
+    guard = module.LiveRuntimeGuard(tmp_path)
+    monkeypatch.setattr(module, "validate_live_action_authority", lambda **kwargs: {"authorized": True})
+    runtime = {"mode": "live", "allow_live_orders": True, "paper_enabled": False, "kill_switch": False,
+               "accounting_account_scope": "fixture-account", "max_daily_loss_usd": 20.0, field: value}
+    write_bound_window(guard.daily_loss_file, window(datetime.now(timezone.utc), "100", "105"))
+    allowed, reason = guard.can_place_live_order(runtime, 0.0, 0.0, 0)
+    assert allowed is False
+    assert reason.startswith("invalid_")

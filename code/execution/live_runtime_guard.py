@@ -1,5 +1,7 @@
 import json
 import importlib.util
+import math
+from decimal import Decimal
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Tuple
@@ -26,6 +28,19 @@ def _load_authority_validator():
 validate_live_action_authority = _load_authority_validator()
 
 
+def _load_daily_loss_reader():
+    path = Path(__file__).with_name("daily_loss_window.py")
+    spec = importlib.util.spec_from_file_location("daily_loss_window_guard", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("daily loss window reader is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.read_daily_loss_window
+
+
+read_daily_loss_window = _load_daily_loss_reader()
+
+
 class LiveRuntimeGuard:
     """Central runtime control checks for paper/live execution safety."""
 
@@ -36,6 +51,7 @@ class LiveRuntimeGuard:
         self.paper_file = self.config / "paper_trader_runtime.json"
         self.action_receipt_file = self.root / "out" / "execution" / "live_action_time_approval_receipt_latest.json"
         self.action_receipt_ttl_sec = 300
+        self.daily_loss_file = self.root / "out" / "execution" / "live_daily_loss_window.json"
 
     def load(self) -> Dict:
         defaults = {
@@ -113,6 +129,8 @@ class LiveRuntimeGuard:
 
         normalized = {
             "mode": mode,
+            "accounting_account_scope": runtime.get("accounting_account_scope") if isinstance(
+                runtime.get("accounting_account_scope"), str) else "",
             "allow_live_orders": self._coerce_bool(runtime.get("allow_live_orders", False), False),
             "paper_enabled": self._coerce_bool(runtime.get("paper_enabled", True), True),
             "futures_mode": self._coerce_bool(runtime.get("futures_mode", False), False),
@@ -188,15 +206,30 @@ class LiveRuntimeGuard:
             first_reason = str((authority.get("reasons") or ["unknown"])[0])
             return False, f"action_time_authority_required:{first_reason}"
 
-        max_daily_loss = float(runtime.get("max_daily_loss_usd", 100.0) or 100.0)
-        if realized_pnl_total <= -abs(max_daily_loss):
+        # The legacy cumulative argument remains API-compatible but is not daily evidence.
+        daily = read_daily_loss_window(
+            self.daily_loss_file, account_scope=runtime.get("accounting_account_scope"),
+        )
+        if not daily["valid"]:
+            return False, "daily_loss_evidence_required:" + daily["reasons"][0]
+        max_daily_loss = runtime.get("max_daily_loss_usd", 100.0)
+        if (isinstance(max_daily_loss, bool) or not isinstance(max_daily_loss, (int, float))
+                or max_daily_loss <= 0 or max_daily_loss > 1e18 or not math.isfinite(max_daily_loss)):
+            return False, "invalid_max_daily_loss_usd"
+        if Decimal(daily["day_pnl_usd"]) <= -Decimal(str(max_daily_loss)):
             return False, "max_daily_loss_reached"
 
-        max_heat = float(runtime.get("max_portfolio_heat", 0.10) or 0.10)
+        max_heat = runtime.get("max_portfolio_heat", 0.10)
+        for value in (max_heat, portfolio_heat):
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or value < 0 or value > 1e18 or not math.isfinite(value)):
+                return False, "invalid_portfolio_heat"
         if portfolio_heat > max_heat:
             return False, "portfolio_heat_limit"
 
-        max_open = int(runtime.get("max_open_positions", 5) or 5)
+        max_open = runtime.get("max_open_positions", 5)
+        if any(type(value) is not int or value < 0 for value in (open_positions, max_open)):
+            return False, "invalid_position_count"
         if open_positions >= max_open:
             return False, "max_open_positions_reached"
 

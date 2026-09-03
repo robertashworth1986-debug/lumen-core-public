@@ -232,10 +232,12 @@ def test_daily_accounting_mismatch_blocks_audit_despite_authorization_guards(tmp
 
 def test_current_daily_loss_consumers_are_named_in_review():
     module = load_module()
-    for relative in ("code/execution/live_executor.py", "code/execution/execution_orchestrator.py",
-                     "code/execution/live_runtime_guard.py"):
+    for relative in ("code/execution/live_executor.py", "code/execution/execution_orchestrator.py"):
         hits = module.pattern_hits((ROOT / relative).read_text(encoding="utf-8-sig"))
         assert "cumulative_pnl_as_daily_loss" in hits, relative
+    guard = (ROOT / "code/execution/live_runtime_guard.py").read_text(encoding="utf-8-sig")
+    assert "cumulative_pnl_as_daily_loss" not in module.pattern_hits(guard)
+    assert "daily_loss_evidence_required" in guard
 
 
 def test_daily_loss_finding_does_not_downgrade_unguarded_withdrawal():

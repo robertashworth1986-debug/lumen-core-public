@@ -13,6 +13,8 @@
     "code/execution/paper_observation_runtime.py",
     "code/execution/alpaca_paper_executor.py",
     "code/execution/live_action_authority.py",
+    "code/execution/live_runtime_guard.py",
+    "code/execution/daily_loss_window.py",
     "code/execution/RUN_LIVE_COMPOUNDING_STACK.ps1",
     "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
     "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
