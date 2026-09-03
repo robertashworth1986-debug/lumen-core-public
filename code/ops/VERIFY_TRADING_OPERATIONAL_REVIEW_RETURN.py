@@ -131,6 +131,31 @@ def verify_history(
     return not errors and row_count > 0, previous, row_count, errors
 
 
+def verify_current_required_sources(
+    kit_dir: Path,
+    policy: dict[str, Any],
+) -> tuple[bool, int, list[str]]:
+    errors: list[str] = []
+    checked = 0
+    for value in policy.get("required_sources") or []:
+        relative = Path(str(value).replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts or not str(relative):
+            errors.append(f"unsafe_source_path:{relative.as_posix()}")
+            continue
+        current = ROOT / relative
+        snapshot = kit_dir / "snapshot" / relative
+        if not current.is_file():
+            errors.append(f"current_source_missing:{relative.as_posix()}")
+            continue
+        if not snapshot.is_file():
+            errors.append(f"snapshot_source_missing:{relative.as_posix()}")
+            continue
+        checked += 1
+        if current.stat().st_size != snapshot.stat().st_size or sha256_file(current) != sha256_file(snapshot):
+            errors.append(f"current_source_drift:{relative.as_posix()}")
+    return not errors, checked, errors
+
+
 def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str, Any]:
     kit_dir = kit_dir.resolve()
     policy = load_object(POLICY_FILE)
@@ -142,6 +167,9 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
     current_prospective = load_object(PROSPECTIVE_ALPHA_FILE)
     kit_receipt = load_object(KIT_RECEIPT_FILE)
     manifest_ok, observed_manifest_terminal, manifest_errors = verify_manifest(kit_dir, manifest)
+    required_sources_current, required_source_count, required_source_errors = (
+        verify_current_required_sources(kit_dir, policy)
+    )
     active_relative = Path(
         str(manifest.get("active_history_path") or "out/ops/trading_production_slo_history.jsonl")
     )
@@ -213,6 +241,7 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         ),
         "kit_is_production_reviewable": manifest.get("reviewable_for_production") is True,
         "manifest_valid": manifest_ok,
+        "required_source_snapshots_current": required_sources_current,
         "active_history_path_safe": active_path_safe,
         "active_history_path_matches_context": (
             active_relative.as_posix() == str(context.get("active_history_path") or active_relative.as_posix())
@@ -319,6 +348,8 @@ def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str
         "manifest_errors": manifest_errors,
         "history_errors": history_errors,
         "prior_history_errors": prior_history_errors,
+        "required_source_snapshot_count": required_source_count,
+        "required_source_errors": required_source_errors,
         "source_hashes": {
             str(path.relative_to(ROOT)).replace("\\", "/"): sha256_file(path)
             for path in SOURCE_FILES

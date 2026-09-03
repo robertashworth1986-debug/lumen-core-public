@@ -175,8 +175,18 @@ def test_review_kit_fails_closed_then_accepts_complete_hash_locked_return(tmp_pa
     assert verified["reviewed_history_terminal_sha256"] == terminal
     assert verified["checks"]["current_prospective_receipt_matches_reviewed_snapshot"] is True
     assert verified["checks"]["prospective_snapshot_preserves_no_execution_authority"] is True
+    assert verified["checks"]["required_source_snapshots_current"] is True
     assert verified["execution_authorized"] is False
     assert "Independent Fixture Reviewer" not in json.dumps(verified)
+
+    source_path = builder.ROOT / "code" / "source.py"
+    source_original = source_path.read_text(encoding="utf-8")
+    source_path.write_text("SAFE = False\n", encoding="utf-8")
+    source_stale = verifier.verify_return(kit, output_file=review_receipt)
+    assert source_stale["independent_review_pass"] is False
+    assert source_stale["checks"]["required_source_snapshots_current"] is False
+    assert source_stale["required_source_errors"] == ["current_source_drift:code/source.py"]
+    source_path.write_text(source_original, encoding="utf-8")
 
     prospective_original = builder.PROSPECTIVE_ALPHA_FILE.read_text(encoding="utf-8")
     prospective_changed = json.loads(prospective_original)
