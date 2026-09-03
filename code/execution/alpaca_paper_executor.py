@@ -5,6 +5,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,7 +60,18 @@ def load_json(path: Path, default):
 
 def save_json(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(payload, handle, indent=2)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def append_jsonl(path: Path, payload) -> None:
@@ -1113,7 +1125,13 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
     cash = float(account.get("cash") or 0.0)
     open_orders = client.list_open_orders()
 
-    last_report_refresh_ts, last_evidence_pack_refresh_ts, artifact_notes = run_periodic_artifacts(paper_runtime, state, now_ts)
+    if args.no_orders or args.status_only:
+        # Observation freshness must not depend on potentially unbounded report jobs.
+        last_report_refresh_ts = float(state.get("last_report_refresh_ts", 0.0) or 0.0)
+        last_evidence_pack_refresh_ts = float(state.get("last_evidence_pack_refresh_ts", 0.0) or 0.0)
+        artifact_notes = ["artifact_refresh=deferred_observation_only"]
+    else:
+        last_report_refresh_ts, last_evidence_pack_refresh_ts, artifact_notes = run_periodic_artifacts(paper_runtime, state, now_ts)
     note_parts.extend(artifact_notes)
 
     state_payload = {

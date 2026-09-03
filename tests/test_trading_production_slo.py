@@ -176,6 +176,61 @@ def test_collect_appends_hash_bound_healthy_sample_but_keeps_production_closed(m
     assert verification["chain_valid"] is True
 
 
+def test_current_failed_child_is_distinguished_from_stale_provider_data(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 9, 3, 19, 50, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    paper = module.load_object(paths["paper"])
+    paper.update(status="BLOCKED", child_return_code=124, error="PRIVATE_ERROR_DO_NOT_COPY")
+    write_json(paths["paper"], paper)
+    state = module.load_object(paths["paper_state"])
+    state["generated_utc"] = (reference - timedelta(minutes=30)).isoformat()
+    write_json(paths["paper_state"], state)
+
+    result = module.collect(reference)
+    rows, verification = module.read_history(paths["history"])
+    checks = {row["id"]: row for row in rows[-1]["checks"]}
+    child = checks["paper_observation_current"]
+    assert child["passed"] is False
+    assert child["conditions"]["within_freshness_limit"] is True
+    assert child["conditions"]["status_pass"] is False
+    assert child["child_timeout_observed"] is True
+    provider = checks["provider_backed_symbol_universe_current"]
+    assert provider["passed"] is False
+    assert provider["conditions"]["within_freshness_limit"] is False
+    assert provider["conditions"]["symbol_gate_pass"] is True
+    assert "PRIVATE_ERROR_DO_NOT_COPY" not in json.dumps(rows)
+    assert verification["chain_valid"] is True
+    assert result["gate_pass"] is False
+    assert result["execution_authorized"] is False
+
+
+def test_source_inspection_never_acquires_lock_or_changes_history(monkeypatch, tmp_path, capsys):
+    import sys
+
+    module = load_module()
+    reference = datetime(2026, 9, 3, 20, 0, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    module.collect(reference)
+    original_history = paths["history"].read_bytes()
+    original_receipt = paths["output"].read_bytes()
+    monkeypatch.setattr(module, "now_utc", lambda: reference)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--inspect-sources"])
+
+    def forbidden_lock(**kwargs):
+        raise AssertionError("diagnostics attempted collector lock")
+
+    monkeypatch.setattr(module, "acquire_lock", forbidden_lock)
+    assert module.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["healthy"] is True
+    assert result["history_mutated"] is False
+    assert result["production_readiness_assessed"] is False
+    assert result["execution_authorized"] is False
+    assert paths["history"].read_bytes() == original_history
+    assert paths["output"].read_bytes() == original_receipt
+
+
 def test_collect_is_idempotent_within_same_bucket(monkeypatch, tmp_path):
     module = load_module()
     reference = datetime(2026, 8, 19, 23, 45, tzinfo=timezone.utc)

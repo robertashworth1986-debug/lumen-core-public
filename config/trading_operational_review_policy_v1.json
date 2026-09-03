@@ -11,6 +11,7 @@
     "docs/receipts/FBLH_PROVIDER_UNIVERSE_SNAPSHOT_2026-08-22.json",
     "docs/receipts/FBLH_ALPACA_DAILY_ADAPTER_INTEGRITY_QUALIFICATION_2026-09-03.json",
     "code/execution/paper_observation_runtime.py",
+    "code/execution/alpaca_paper_executor.py",
     "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
     "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
     "code/ops/BUILD_TRADING_RECOVERY_READOUT.py",

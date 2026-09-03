@@ -173,6 +173,24 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
     watchdog_age = age_seconds(watchdog.get("checked_utc"), reference)
     security_age = age_seconds(security.get("generated_utc"), reference)
     incident_age = age_seconds(incident.get("generated_utc"), reference)
+    paper_conditions = {
+        "status_pass": paper.get("status") == "PASS",
+        "observation_only": paper.get("observation_only") is True,
+        "child_no_orders": paper.get("child_args") == ["--no-orders"],
+        "execution_disabled": paper.get("execution_authorized") is False,
+        "within_freshness_limit": paper_age is not None
+        and paper_age <= float(freshness.get("paper_observation") or 0),
+    }
+    universe_conditions = {
+        "symbol_gate_pass": paper_state.get("symbol_universe_gate_pass") is True,
+        "provider_inventory_nonempty": int(paper_state.get("provider_symbol_count") or 0) > 0,
+        "selected_symbols_nonempty": int(paper_state.get("symbol_count") or 0) > 0,
+        "provider_source_present": "alpaca_active_assets" in str(paper_state.get("symbols_source") or ""),
+        "provider_hash_valid": is_sha256(paper_state.get("provider_symbols_sha256")),
+        "rejection_hash_valid": is_sha256(paper_state.get("symbol_universe_rejected_sha256")),
+        "within_freshness_limit": paper_state_age is not None
+        and paper_state_age <= float(freshness.get("paper_observation") or 0),
+    }
     checks = [
         check_row(
             "canonical_runtime_paper_fail_closed",
@@ -184,24 +202,12 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
         ),
         check_row(
             "paper_observation_current",
-            paper.get("status") == "PASS"
-            and paper.get("observation_only") is True
-            and paper.get("child_args") == ["--no-orders"]
-            and paper.get("execution_authorized") is False
-            and paper_age is not None
-            and paper_age <= float(freshness.get("paper_observation") or 0),
+            all(paper_conditions.values()),
             f"age_sec={paper_age}",
         ),
         check_row(
             "provider_backed_symbol_universe_current",
-            paper_state.get("symbol_universe_gate_pass") is True
-            and int(paper_state.get("provider_symbol_count") or 0) > 0
-            and int(paper_state.get("symbol_count") or 0) > 0
-            and "alpaca_active_assets" in str(paper_state.get("symbols_source") or "")
-            and is_sha256(paper_state.get("provider_symbols_sha256"))
-            and is_sha256(paper_state.get("symbol_universe_rejected_sha256"))
-            and paper_state_age is not None
-            and paper_state_age <= float(freshness.get("paper_observation") or 0),
+            all(universe_conditions.values()),
             f"age_sec={paper_state_age}; accepted={int(paper_state.get('symbol_count') or 0)}; "
             f"rejected={int(paper_state.get('symbol_universe_rejected_count') or 0)}",
         ),
@@ -249,6 +255,10 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
             "paper-only rolling claim",
         ),
     ]
+    # Preserve fixed diagnostic booleans, never provider errors or private status bodies.
+    checks[1]["conditions"] = paper_conditions
+    checks[1]["child_timeout_observed"] = paper.get("child_return_code") == 124
+    checks[2]["conditions"] = universe_conditions
     execution_authorized_observed = any(
         item.get("execution_authorized") is True
         for item in (paper, watchdog, security, incident)
@@ -868,7 +878,9 @@ def acquire_lock(*, exit_if_active: bool = False) -> bool:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Collect fail-closed trading control-plane SLO evidence.")
-    parser.add_argument("--loop", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--loop", action="store_true")
+    mode.add_argument("--inspect-sources", action="store_true", help="Read current source diagnostics without acquiring the collector lock or changing history")
     parser.add_argument("--interval-seconds", type=float)
     parser.add_argument("--exit-if-active", action="store_true")
     return parser
@@ -876,6 +888,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.inspect_sources:
+        observed_at = now_utc()
+        observation = evaluate_sources(observed_at, load_object(POLICY_FILE))
+        print(json.dumps({
+            "schema": "trading_source_diagnostics_v1",
+            "generated_utc": iso_utc(observed_at), **observation,
+            "history_mutated": False, "execution_authorized": False,
+            "production_readiness_assessed": False,
+            "claim_boundary": "Read-only current-source diagnostics, not an SLO sample or production approval.",
+        }, indent=2))
+        return 0 if observation["healthy"] else 1
     if not acquire_lock(exit_if_active=args.exit_if_active):
         print(json.dumps({"status": "ALREADY_ACTIVE", "execution_authorized": False}))
         return 0
