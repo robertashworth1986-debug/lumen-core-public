@@ -167,6 +167,17 @@ def test_duplicate_receipt_and_runtime_members_rejected(tmp_path):
     assert "action_receipt_unreadable" in result["reasons"]
 
 
+def test_invalid_receipt_time_returns_denial_instead_of_raising(tmp_path):
+    from test_kraken_private_transport_boundary import write_authority
+    runtime, receipt = write_authority(tmp_path)
+    payload = json.loads(receipt.read_text())
+    payload["generated_utc"] = None
+    receipt.write_text(json.dumps(payload))
+    result = module.validate_live_action_authority(runtime, receipt)
+    assert result["authorized"] is False
+    assert "action_receipt_timestamp_invalid" in result["reasons"]
+
+
 def test_promotion_checker_and_launcher_are_in_security_and_reviewer_source_contracts():
     required = {"live_action_authority.py", "RUN_LIVE_COMPOUNDING_STACK.ps1",
                 "risk_kernel.py", "live_executor.py", "execution_orchestrator.py", "daily_loss_window.py"}

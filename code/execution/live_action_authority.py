@@ -202,7 +202,7 @@ def validate_live_action_authority(
             receipt_age_sec = (reference.astimezone(timezone.utc) - generated_at).total_seconds()
             if receipt_age_sec < -5.0:
                 reasons.append("action_receipt_timestamp_in_future")
-        if receipt_age_sec > max(1, int(ttl_seconds)):
+            if receipt_age_sec > max(1, int(ttl_seconds)):
                 reasons.append("action_receipt_expired")
 
         expected_audit_hash = receipt.get("safety_audit_sha256")

@@ -24,6 +24,7 @@ from signal_gate import EvolutionarySignalGate, GateInput
 from portfolio_brain import PortfolioBrain, Position
 from liquidity_guard import LiquidityGuard, LiquiditySnapshot
 from risk_kernel import RiskKernel, RiskState
+from live_action_authority import validate_live_action_authority
 from sizing_engine import SizingEngine, SizeInput
 from order_router import OrderRouter, RouteIntent
 from shadow_runner import ShadowRunner, ShadowFill
@@ -675,15 +676,49 @@ class KrakenClient:
         mac = hmac.new(base64.b64decode(self.api_secret), message, hashlib.sha512)
         return base64.b64encode(mac.digest()).decode()
 
+    def _mutation_authority(self) -> dict:
+        try:
+            result = validate_live_action_authority(
+                RUNTIME_CONTROL_FILE,
+                ROOT / "out" / "execution" / "live_action_time_approval_receipt_latest.json",
+            )
+            if isinstance(result, dict) and result.get("authorized") is True:
+                bound_hash = result.get("runtime_sha256")
+                if (isinstance(bound_hash, str) and len(bound_hash) == 64
+                        and all(character in "0123456789abcdef" for character in bound_hash)):
+                    return result
+        except Exception:
+            pass
+        return {"authorized": False}
+
     def _private(self, endpoint: str, data: dict) -> dict:
+        read_only = {"/0/private/Balance", "/0/private/OpenOrders"}
+        mutations = {"/0/private/AddOrder", "/0/private/CancelOrder", "/0/private/CancelAll"}
+        if self.base_url != "https://api.kraken.com":
+            return {"error": "kraken_private_destination_rejected"}
+        if type(endpoint) is not str or endpoint not in read_only | mutations:
+            return {"error": "kraken_private_endpoint_not_allowed"}
         request_data = dict(data or {})
         for attempt in range(2):
+            # Guard the transport itself, including direct callers and nonce retries.
+            if endpoint in mutations:
+                authority_before = self._mutation_authority()
+                if authority_before.get("authorized") is not True:
+                    return {"error": "live_action_time_authority_required"}
             request_data["nonce"] = self._next_nonce()
             headers = {
                 "API-Key": self.api_key,
                 "API-Sign": self._sign(endpoint, request_data),
             }
-            r = self.session.post(self.base_url + endpoint, data=request_data, headers=headers, timeout=15)
+            if endpoint in mutations:
+                authority_after = self._mutation_authority()
+                if (authority_after.get("authorized") is not True
+                        or authority_before.get("runtime_sha256") != authority_after.get("runtime_sha256")):
+                    return {"error": "live_action_time_authority_changed"}
+            r = self.session.post("https://api.kraken.com" + endpoint, data=request_data,
+                                  headers=headers, timeout=15, allow_redirects=False)
+            if 300 <= r.status_code < 400:
+                return {"error": "kraken_private_redirect_rejected"}
             r.raise_for_status()
             payload = r.json()
             errors = payload.get("error") or []
