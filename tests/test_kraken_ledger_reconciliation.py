@@ -49,6 +49,145 @@ def no_authority(result):
                 "late_corrections_verified", "realized_pnl_calculated"):
         assert result[key] is False
     assert result["network_calls_performed"] == 0
+    assert result["order_journal_link_verified"] is False
+    assert result["fee_quote_valuation_verified"] is False
+
+
+def trade_case(side="buy", fee_asset="ZUSD"):
+    window, opening, closing, pages = case(0)
+    opening["balances"]["KFEE"] = "10"
+    closing["balances"] = dict(opening["balances"])
+    movements = {"XXBT": "0.1", "ZUSD": "-20"} if side == "buy" else {
+        "XXBT": "-0.1", "ZUSD": "20"}
+    if fee_asset not in movements:
+        movements[fee_asset] = "0"
+    entries = {}
+    for i, (asset, amount) in enumerate(movements.items()):
+        fee = "0.01" if asset == fee_asset else "0"
+        balance = ledger.Decimal(opening["balances"][asset]) + ledger.Decimal(amount) - ledger.Decimal(fee)
+        closing["balances"][asset] = str(balance)
+        entries[f"PRIVATE-LEG-{i}"] = {"refid": "PRIVATE-FILL", "time": 1500,
+            "type": "trade", "subtype": "", "aclass": "currency", "asset": asset,
+            "amount": amount, "fee": fee, "balance": str(balance)}
+    pages[0]["result"] = {"count": len(entries), "ledger": entries}
+    trades = {"error": [], "result": {"PRIVATE-FILL": {"ordertxid": "PRIVATE-ORDER",
+        "pair": "XBT/USD", "time": 1500, "type": side, "ordertype": "limit",
+        "vol": "0.1", "cost": "20", "price": "200", "fee": "0.2", "margin": "0"}}}
+    pairs = {"error": [], "result": {"XXBTZUSD": {"base": "XXBT", "quote": "ZUSD",
+                                               "altname": "XBTUSD", "wsname": "XBT/USD"}}}
+    return (window, opening, closing, pages), trades, pairs
+
+
+def run_trade(data, trades, pairs):
+    window, opening, closing, pages = data
+    return ledger.reconcile_ledger_records(raw(window), raw(opening), raw(closing),
+        [raw(p) for p in pages], trades_raw=raw(trades), pairs_raw=raw(pairs))
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("fee_asset", ["ZUSD", "XXBT", "KFEE"])
+def test_trade_ledger_link_and_actual_native_fees(side, fee_asset):
+    fixture = trade_case(side, fee_asset)
+    result = run_trade(*fixture)
+    assert result["consistent"], result
+    assert result["trade_ledger_link_consistent"] is True
+    assert result["linked_fill_count"] == result["linked_order_reference_count"] == 1
+    assert result["native_fee_asset_count"] == 1
+    assert result["linked_movement_count"] == (3 if fee_asset == "KFEE" else 2)
+    assert len(result["input_hashes"]) == 6
+    assert "PRIVATE" not in json.dumps(result)
+    no_authority(result)
+
+
+@pytest.mark.parametrize("key,value,reason", [
+    ("vol", "0.2", "trade_ledger_amount_mismatch"),
+    ("cost", "19", "trade_ledger_amount_mismatch"),
+    ("type", "sell", "trade_ledger_amount_mismatch"),
+    ("type", "settle-position", "trade_fill_scope_unsupported"),
+    ("ordertype", "stop-loss", "trade_fill_scope_unsupported"),
+    ("margin", "1", "trade_margin_unsupported"),
+    ("time", 1000, "trade_fill_outside_window"),
+    ("time", 2001, "trade_fill_outside_window"),
+    ("time", True, "ledger_time_invalid"),
+    ("pair", "XXBTZEUR", "trade_pair_identity_ambiguous_or_missing"),
+    ("pair", {}, "trade_pair_identity_ambiguous_or_missing"),
+    ("ordertxid", "", "trade_fill_invalid"),
+    ("price", "0", "trade_fill_amount_invalid"),
+    ("fee", "-1", "trade_fill_amount_invalid"),
+])
+def test_balanced_ledger_is_not_enough_to_verify_fill(key, value, reason):
+    data, trades, pairs = trade_case()
+    assert run(data)["consistent"]
+    trades["result"]["PRIVATE-FILL"][key] = value
+    result = run_trade(data, trades, pairs)
+    assert not result["consistent"] and not result["trade_ledger_link_consistent"]
+    assert result["reasons"] == [reason]
+    no_authority(result)
+
+
+@pytest.mark.parametrize("mode,reason", [
+    ("extra_fill", "trade_ledger_reference_set_mismatch"),
+    ("missing_fill", "trade_ledger_reference_set_mismatch"),
+    ("wrong_ref", "trade_ledger_reference_set_mismatch"),
+    ("pair_alias", "trade_pair_identity_ambiguous_or_missing"),
+    ("pair_assets", "trade_pair_assets_invalid"),
+    ("subtype", "trade_ledger_subtype_unsupported"),
+    ("mixed_type", "trade_reference_mixed_event_types"),
+    ("missing_leg", "trade_ledger_principal_leg_missing"),
+    ("provider_error", "trade_link_response_invalid"),
+])
+def test_trade_link_coverage_and_representation_fail_closed(mode, reason):
+    data, trades, pairs = trade_case()
+    entries = data[3][0]["result"]["ledger"]
+    if mode == "extra_fill":
+        trades["result"]["OTHER"] = copy.deepcopy(trades["result"]["PRIVATE-FILL"])
+    elif mode == "missing_fill":
+        trades["result"] = {}
+    elif mode == "wrong_ref":
+        entries["PRIVATE-LEG-0"]["refid"] = "OTHER"
+    elif mode == "pair_alias":
+        pairs["result"]["OTHER"] = copy.deepcopy(pairs["result"]["XXBTZUSD"])
+    elif mode == "pair_assets":
+        pairs["result"]["XXBTZUSD"]["base"] = "ZUSD"
+    elif mode == "subtype":
+        entries["PRIVATE-LEG-0"]["subtype"] = "private-unsupported"
+    elif mode == "mixed_type":
+        entries["PRIVATE-LEG-0"]["type"] = "adjustment"
+    elif mode == "missing_leg":
+        removed = entries.pop("PRIVATE-LEG-0")
+        data[3][0]["result"]["count"] -= 1
+        data[2]["balances"][removed["asset"]] = data[1]["balances"][removed["asset"]]
+    else:
+        trades["error"] = ["PRIVATE-ERROR"]
+    result = run_trade(data, trades, pairs)
+    assert result["reasons"] == [reason], result
+    assert not result["consistent"]
+    assert "PRIVATE" not in json.dumps(result)
+    no_authority(result)
+
+
+def test_trade_link_requires_both_raw_inputs_and_rejects_duplicate_members():
+    data, trades, pairs = trade_case()
+    w, o, c, pages = data
+    args = (raw(w), raw(o), raw(c), [raw(p) for p in pages])
+    assert ledger.reconcile_ledger_records(*args, trades_raw=raw(trades))["reasons"] == [
+        "trade_link_inputs_incomplete"]
+    bad = b'{"error":[],"result":{},"result":{}}'
+    assert ledger.reconcile_ledger_records(*args, trades_raw=bad, pairs_raw=raw(pairs))["reasons"] == [
+        "duplicate_json_member"]
+
+
+def test_unrelated_deposits_remain_balance_movements_not_trade_fills():
+    data, trades, pairs = trade_case()
+    entries = data[3][0]["result"]["ledger"]
+    entries["PRIVATE-DEPOSIT"] = {"refid": "OTHER", "time": 1800, "type": "deposit",
+        "asset": "KFEE", "aclass": "currency", "amount": "2", "fee": "0", "balance": "12"}
+    data[3][0]["result"]["count"] += 1
+    data[2]["balances"]["KFEE"] = "12"
+    result = run_trade(data, trades, pairs)
+    assert result["consistent"] and result["ledger_count"] == 3
+    assert result["linked_movement_count"] == 2
+    no_authority(result)
 
 
 @pytest.mark.parametrize("count", [0, 1, 49, 50, 51, 101, 1000])
@@ -227,6 +366,99 @@ def test_actual_cli_is_readonly_and_redacted(tmp_path):
     assert result["consistent"] and "PRIVATE" not in proc.stdout
     no_authority(result)
     assert before == {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def test_trade_link_cli_and_changed_extra_input(tmp_path, monkeypatch):
+    data, trades, pairs = trade_case("sell", "KFEE")
+    folder = tmp_path / "PRIVATE-TRADE-ACCOUNT"
+    write_bundle(folder, data)
+    (folder / "query_trades.json").write_bytes(raw(trades))
+    (folder / "asset_pairs.json").write_bytes(raw(pairs))
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    proc = subprocess.run([sys.executable, str(Path(ledger.__file__)), "--bundle", str(folder),
+                           "--with-trades"], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["trade_ledger_link_consistent"]
+    assert "PRIVATE" not in proc.stdout
+    assert before == {p.name: p.read_bytes() for p in folder.iterdir()}
+    no_authority(result)
+    original = ledger._bundle_file
+    reads = 0
+    def changing(path, maximum):
+        nonlocal reads
+        value = original(path, maximum)
+        if path.name == "query_trades.json":
+            reads += 1
+            if reads == 2:
+                return value + b" "
+        return value
+    monkeypatch.setattr(ledger, "_bundle_file", changing)
+    result = ledger.reconcile_bundle(folder, with_trades=True)
+    assert result["reasons"] == ["bundle_changed_during_review"]
+    assert not result["consistent"] and not result["trade_ledger_link_consistent"]
+    no_authority(result)
+
+
+def test_trade_link_cli_missing_extra_file_fails(tmp_path):
+    folder = tmp_path / "private"
+    write_bundle(folder, trade_case()[0])
+    proc = subprocess.run([sys.executable, str(Path(ledger.__file__)), "--bundle", str(folder),
+                           "--with-trades"], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 1
+    assert not json.loads(proc.stdout)["consistent"]
+    assert not (folder / "query_trades.json").exists()
+
+
+def test_balanced_duplicate_principal_leg_cannot_be_counted_twice():
+    data, trades, pairs = trade_case()
+    entries = data[3][0]["result"]["ledger"]
+    first = entries["PRIVATE-LEG-0"]
+    first.update(amount="0.05", balance="1.05")
+    entries["SECOND"] = {**first, "time": 1501, "balance": "1.1"}
+    data[3][0]["result"]["count"] += 1
+    trades["result"]["PRIVATE-FILL"]["vol"] = "0.05"
+    assert run(data)["consistent"]
+    assert run_trade(data, trades, pairs)["reasons"] == ["trade_duplicate_asset_leg"]
+
+
+def test_extra_non_fee_asset_cannot_hide_in_balanced_trade():
+    data, trades, pairs = trade_case("buy", "KFEE")
+    entries = data[3][0]["result"]["ledger"]
+    entries["PRIVATE-LEG-2"].update(amount="1", balance="10.99")
+    data[2]["balances"]["KFEE"] = "10.99"
+    assert run(data)["consistent"]
+    assert run_trade(data, trades, pairs)["reasons"] == ["trade_ledger_amount_mismatch"]
+
+
+def test_multiple_fills_same_order_reference_and_low_decimal_precision():
+    data, trades, pairs = trade_case()
+    entries = data[3][0]["result"]["ledger"]
+    for i, row in list(entries.items()):
+        second = {**row, "refid": "SECOND-FILL", "time": 1600}
+        second["balance"] = str(ledger.Decimal(row["balance"]) + ledger.Decimal(row["amount"])
+                                - ledger.Decimal(row["fee"]))
+        data[2]["balances"][row["asset"]] = second["balance"]
+        entries["SECOND-" + i] = second
+    data[3][0]["result"]["count"] = 4
+    trades["result"]["SECOND-FILL"] = {**trades["result"]["PRIVATE-FILL"], "time": 1600}
+    previous = getcontext().prec
+    try:
+        getcontext().prec = 2
+        result = run_trade(data, trades, pairs)
+        assert result["consistent"], result
+        assert result["linked_fill_count"] == 2
+        assert result["linked_order_reference_count"] == 1
+    finally:
+        getcontext().prec = previous
+
+
+def test_empty_trade_set_is_not_fabricated_activity():
+    data = case(0)
+    result = run_trade(data, {"error": [], "result": {}}, {"error": [], "result": {}})
+    assert result["consistent"] and result["linked_fill_count"] == 0
+    assert result["linked_movement_count"] == 0
+    no_authority(result)
 
 
 def test_missing_bundle_is_not_created(tmp_path):

@@ -91,10 +91,78 @@ def empty_result():
             "accounting_complete": False, "provider_authenticity_verified": False,
             "account_freshness_verified": False, "late_corrections_verified": False,
             "journal_clear_authorized": False, "execution_authorized": False,
+            "trade_ledger_link_consistent": False, "order_journal_link_verified": False,
+            "fee_quote_valuation_verified": False,
             "realized_pnl_calculated": False, "network_calls_performed": 0}
 
 
-def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws):
+def reconcile_trade_links(rows, trades_raw, pairs_raw, start, end):
+    """Join all supplied trade movements to fills; retain native fees without FX."""
+    envelopes = [decode(raw) for raw in (trades_raw, pairs_raw)]
+    require(all(item.get("error") == [] and type(item.get("result")) is dict
+                for item in envelopes), "trade_link_response_invalid")
+    trades, pairs = [item["result"] for item in envelopes]
+    require(len(trades) <= MAX_ROWS and all(identifier(key) for key in trades),
+            "trade_link_fill_set_invalid")
+    aliases = defaultdict(list)
+    for name, pair in pairs.items():
+        require(identifier(name) and type(pair) is dict, "trade_pair_metadata_invalid")
+        base, quote = pair.get("base"), pair.get("quote")
+        require(identifier(base) and identifier(quote) and base != quote,
+                "trade_pair_assets_invalid")
+        for alias in {name, *[pair[key] for key in ("altname", "wsname") if key in pair
+                             and type(pair[key]) is str and pair[key]]}:
+            aliases[alias].append((base, quote))
+    grouped = defaultdict(list)
+    for row in rows.values():
+        if row["type"] == "trade":
+            grouped[row["refid"]].append(row)
+        elif row["refid"] in trades:
+            raise LedgerError("trade_reference_mixed_event_types")
+    require(set(grouped) == set(trades), "trade_ledger_reference_set_mismatch")
+    fee_assets, orders = set(), set()
+    movement_count = 0
+    with localcontext() as context:
+        context.prec = 80
+        for ref, fill in trades.items():
+            require(type(fill) is dict and identifier(fill.get("ordertxid")), "trade_fill_invalid")
+            require(fill.get("type") in ("buy", "sell")
+                    and fill.get("ordertype") in ("market", "limit"), "trade_fill_scope_unsupported")
+            require(number(fill.get("margin")) == 0, "trade_margin_unsupported")
+            require(start < unix_time(fill.get("time")) <= end, "trade_fill_outside_window")
+            pair = fill.get("pair")
+            require(type(pair) is str and len(aliases.get(pair, [])) == 1,
+                    "trade_pair_identity_ambiguous_or_missing")
+            base, quote = aliases[pair][0]
+            volume, cost = number(fill.get("vol")), number(fill.get("cost"))
+            require(volume > 0 and cost > 0 and number(fill.get("price")) > 0
+                    and number(fill.get("fee")) >= 0, "trade_fill_amount_invalid")
+            expected = {base: volume, quote: -cost} if fill["type"] == "buy" else {
+                base: -volume, quote: cost}
+            legs = {}
+            for row in grouped[ref]:
+                require(row.get("subtype", "") == "", "trade_ledger_subtype_unsupported")
+                asset = row["asset"]
+                require(asset not in legs, "trade_duplicate_asset_leg")
+                amount, fee = number(row["amount"]), number(row["fee"])
+                # Extra assets are accepted only as explicit fee-only movements. The
+                # trade's quote-currency fee estimate is not an actual debit receipt.
+                require(amount == expected[asset] if asset in expected else amount == 0 and fee > 0,
+                        "trade_ledger_amount_mismatch")
+                legs[asset] = amount
+                if fee > 0:
+                    fee_assets.add(asset)
+            require(set(expected).issubset(legs), "trade_ledger_principal_leg_missing")
+            movement_count += len(legs)
+            orders.add(fill["ordertxid"])
+    return {"trade_ledger_link_consistent": True, "linked_fill_count": len(trades),
+            "linked_order_reference_count": len(orders), "linked_movement_count": movement_count,
+            "native_fee_asset_count": len(fee_assets), "fee_quote_valuation_verified": False,
+            "order_journal_link_verified": False}
+
+
+def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws, *,
+                             trades_raw=None, pairs_raw=None):
     """Check supplied pagination and every balance step, never claim a complete account.
 
     Query scope and boundary snapshots are operator-supplied evidence, not signatures.
@@ -113,7 +181,12 @@ def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws):
         require(type(pages) is list and 1 <= len(pages) <= MAX_ROWS // PAGE_SIZE,
                 "page_count_invalid")
         require(type(page_raws) is list and len(page_raws) == len(pages), "page_set_mismatch")
+        with_trades = trades_raw is not None or pairs_raw is not None
+        require(not with_trades or trades_raw is not None and pairs_raw is not None,
+                "trade_link_inputs_incomplete")
         all_inputs = [window_raw, opening_raw, closing_raw, *page_raws]
+        if with_trades:
+            all_inputs.extend((trades_raw, pairs_raw))
         require(all(type(value) is bytes and len(value) <= MAX_BYTES for value in all_inputs),
                 "input_bytes_invalid")
         require(sum(map(len, all_inputs)) <= MAX_EXPORT_BYTES, "export_size_exceeded")
@@ -190,6 +263,10 @@ def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws):
                         current = candidates[0]
                         remaining -= 1
                 require(current == closing[asset], "closing_balance_mismatch")
+        if with_trades:
+            result.update(reconcile_trade_links(rows, trades_raw, pairs_raw, start, end))
+            hashes.update({"query_trades.json": hashlib.sha256(trades_raw).hexdigest(),
+                           "asset_pairs.json": hashlib.sha256(pairs_raw).hexdigest()})
         result.update(consistent=True, pagination_consistent=True, balance_chain_consistent=True,
                       ledger_count=len(rows), asset_count=len(opening), input_hashes=hashes,
                       # Do not leak untrusted type strings through a public-safe summary.
@@ -201,7 +278,7 @@ def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws):
     return result
 
 
-def reconcile_bundle(bundle_dir):
+def reconcile_bundle(bundle_dir, *, with_trades=False):
     """Read only named files in a quiescent private export and reject changing inputs."""
     result = empty_result()
     try:
@@ -212,14 +289,17 @@ def reconcile_bundle(bundle_dir):
         require(type(pages) is list and 1 <= len(pages) <= MAX_ROWS // PAGE_SIZE, "page_count_invalid")
         # Filenames come from indices, never from private input path strings.
         names = [f"ledger_{index:04d}.json" for index in range(len(pages))]
+        extra_names = ["query_trades.json", "asset_pairs.json"] if with_trades else []
         size = sum(map(len, inputs.values()))
-        for name in names:
+        for name in names + extra_names:
             value = _bundle_file(root / name, MAX_BYTES)
             size += len(value)
             require(size <= MAX_EXPORT_BYTES, "export_size_exceeded")
             inputs[name] = value
         result = reconcile_ledger_records(inputs["ledger_window.json"], inputs["opening.json"],
-                                          inputs["closing.json"], [inputs[name] for name in names])
+                                          inputs["closing.json"], [inputs[name] for name in names],
+                                          trades_raw=inputs.get("query_trades.json"),
+                                          pairs_raw=inputs.get("asset_pairs.json"))
         require(all(_bundle_file(root / name, MAX_BYTES) == raw for name, raw in inputs.items()),
                 "bundle_changed_during_review")
         return result
@@ -232,7 +312,10 @@ def reconcile_bundle(bundle_dir):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Offline ledger balance replay; no capture, PnL or trading.")
     parser.add_argument("--bundle", required=True)
-    result = reconcile_bundle(parser.parse_args(argv).bundle)
+    parser.add_argument("--with-trades", action="store_true",
+                        help="Also require exact fill-to-ledger linkage for all trade entries.")
+    args = parser.parse_args(argv)
+    result = reconcile_bundle(args.bundle, with_trades=args.with_trades)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["consistent"] else 1
 

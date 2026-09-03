@@ -80,11 +80,25 @@ The CLI writes nothing and prints only bounded status, counts, window boundaries
 
 Validation uses synthetic records only. Tests include multi-page newest-first results, empty activity, fees in a different asset, unchanged assets, suffix isolation, partial pages, duplicate IDs, inconsistent intermediate balances despite matching net totals, deposits/reversals, exact timestamp boundaries, source mutation, private-value redaction, and the actual read-only CLI. Source/test files may enter the bounded private reviewer mirror; raw ledger and boundary exports must not.
 
+## Fill-To-Ledger Cross-Check
+
+The ledger reviewer supports `--with-trades`. This additionally requires private `query_trades.json` and `asset_pairs.json` files in the same export. Their bytes are included in the input hashes, size bounds and end-of-review mutation check. The command still performs no capture or account action:
+
+```powershell
+python C:/LumaTrader/INSTITUTIONAL_STACK_V2/code/execution/kraken_ledger_reconciliation.py --bundle E:/LumaProofVault/PRIVATE_LEDGER_REVIEW --with-trades
+```
+
+The exact set of fill keys must equal the set of `refid` values for every `trade` entry in the supplied window. This is a whole-window exchange-trade check, not a single-order filter: extra/missing fills and mixed event types under a fill reference fail. Each unleveraged market/limit fill must be in the window and resolve through exactly one supplied AssetPairs record. Both principal legs are required: buys credit base volume and debit quote cost; sells debit base volume and credit quote cost. Each native asset may appear only once per fill. Nonempty trade subtypes, duplicate principal legs, wrong-side amounts and unrecognized pair aliases fail instead of being netted away. Split-asset-leg representations require explicit future support, not a guessed tolerance.
+
+Native ledger fees already participate in every balance step. The linkage check accepts an additional asset only when its amount is zero and its fee is positive; these are explicit fee-only movements, not inferred conversions. It deliberately does not equate the trade's quote-denominated fee estimate with the actual native debit. Other representation types, including fee credits represented as nonzero amount rather than fee, remain unsupported. Deposits and other non-trade events still undergo balance replay but are not promoted into matched exchange fills or profit.
+
+`trade_ledger_link_consistent=true` means only that the supplied fill and ledger representations agree. Output contains counts and byte hashes, not fill, order or asset identifiers. `order_journal_link_verified=false` and `fee_quote_valuation_verified=false` remain explicit. The original order journal is not consumed by this command; a future composition must bind the exact same fill bytes to the acknowledged order records and prove account scope. Native fee valuation, opening cost basis, authenticated capture, corrections and independent replay remain necessary. Synthetic buy/sell, fee-asset, missing/extra/mismatched record, multi-fill and actual CLI tests do not establish provider-tested compatibility or accounting completion.
+
 ## Required Next Integration
 
 1. Review and bind the implemented capture API to the trusted action-time approval controller. Confirm the private destination ACLs, exact account/key scope and a dedicated nonce owner. Existing live transport allowlists are unchanged. No production controller binding or approved real capture has been performed.
 2. Run an explicitly approved capture through the fixed QueryOrders/QueryTrades/AssetPairs routes and verify the original batches offline. The current implementation fixes non-consolidated order trade IDs and base-unit representation. Establish account/wallet ownership and resolve provider-specific representation mismatches without guessed tolerances.
-3. Bind approved ledger/boundary capture to the implemented offline balance replay, then reconcile order/fill references and fee debits against inventory. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
+3. Bind approved ledger/boundary capture to the implemented offline balance replay and optional fill-to-ledger cross-check, then bind its exact fill inputs to the acknowledged order journal. Complete capture provenance, corrections, opening cost basis and fee valuation are still required before producing a daily-loss window. A recent TradesHistory page alone is incomplete evidence.
 4. Establish an operator-reviewed, durable reconciliation transition that cannot duplicate an order, discard partial exposure or erase unresolved events. No such clearing transition is implemented here.
 5. Exercise the complete capture/reconcile/recovery flow against approved real evidence and independent replay before promotion. Synthetic test passes are not provider validation.
 
