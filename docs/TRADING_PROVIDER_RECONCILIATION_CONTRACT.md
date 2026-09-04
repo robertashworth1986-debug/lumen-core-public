@@ -298,11 +298,55 @@ network-filesystem or power-loss durability. Dedicated credential/nonce ownershi
 across different directories and authenticated operator/account controls remain
 separate deployment prerequisites.
 
+## Durable Capture Credential Ownership And Nonces
+
+`ApprovedCaptureSequence` now uses `CaptureNonceCoordinator` in the existing
+private approval database. A short SQLite write transaction acquires one logical
+owner per credential fingerprint; that owner remains active for the entire
+capture, including HTTP, output verification and connection close. No SQLite
+write transaction is held across HTTP or receipt consumption. Cooperating
+processes with different output directories still contend on this shared owner.
+
+For every private request, the coordinator commits the larger of the current
+nanosecond clock and the previous persisted nonce plus one before returning it
+for signing. A clock rollback cannot lower an existing floor. The transport
+requires this trusted provider rather than falling back to a process-local clock,
+and rejects booleans, nonintegers, reused values and values outside its positive
+signed-64-bit storage range. That range is an implementation-supported subset of
+Kraken's unsigned-64-bit protocol, not a restriction imposed by Kraken.
+Invalid clocks, exhausted floors and database failures block dispatch; nonces
+already allocated and receipts already consumed are never restored for retry.
+Public AssetPairs requests require their exact approval but no private nonce.
+
+Only a verified complete capture followed by a successful transport close releases
+the credential to `ready`. Failed or uncertain attempts leave it in `review`;
+abrupt process death leaves it `active`. Neither state expires or automatically
+resets, and this module provides no operator override or recovery endpoint.
+Failure to confirm completion keeps the sequence result BLOCKED. Successful file
+custody may still be recorded alongside a blocked close/completion result: it
+does not mean the private approval/credential audit is complete.
+
+All cooperating processes must use the same trusted private database. A dedicated
+key must not also be used by older clients, another database, or another host
+without an equivalent shared owner. This change does not retrofit older trading
+clients or discover keys. Database replacement/rollback, private ACLs, initial
+provider nonce history, deployment verification and authenticated operator
+recovery remain explicit operational prerequisites. A new local database is not
+proof that a previously used key has a new provider nonce history. Preserve the
+store privately; do not copy it into a reviewer kit or public repository.
+
+Tests exercise separate OS processes, forced process exit with a persisted owner,
+clock rollback, malformed/exhausted floors, transport provider failure and
+integration with exact per-call receipts. They use synthetic keys and fake HTTP,
+not Kraken account evidence. These controls do not establish complete accounting,
+profitability, independent validation or live-execution authority.
+
 ## Official References
 
 Checked September 3, 2026:
 
 - [Query Orders Info](https://docs.kraken.com/api-reference/account-data/query-orders-info): specific order records, related trade option and consolidation settings.
+- [Spot REST authentication](https://docs.kraken.com/exchange/guides/rest/authentication), rechecked September 4 UTC: per-key increasing nonces, no reset to a lower nonce, and shared-key/out-of-order/clock-drift risks. No account nonce-window setting was changed.
 - [Query Trades Info](https://docs.kraken.com/api-reference/account-data/query-trades-info): individual fills and associated order, volume, cost and fee fields.
 - [Get Trades History](https://docs.kraken.com/api-reference/account-data/get-trades-history): latest trades by default; not automatic complete account history.
 - [Get Ledgers Info](https://docs.kraken.com/api-reference/account-data/get-ledgers-info): paginated asset movements, fees and wallet scope.

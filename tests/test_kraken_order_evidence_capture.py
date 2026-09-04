@@ -71,9 +71,14 @@ def transport(monkeypatch, approval=None):
     session = Session()
     monkeypatch.setattr(module.requests, "Session", lambda: session)
     approve = approval if approval is not None else Mock(return_value=True)
+    floor = [0]
+    def synthetic_nonce(fingerprint):
+        floor[0] = max(time.time_ns(), floor[0] + 1)
+        return floor[0]
     client = module.KrakenOrderEvidenceTransport(api_key="SYNTHETIC_KEY_ONLY",
         api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(), approval_check=approve,
-        approval_consume=Mock(return_value=True), destination_check=Mock(return_value=True))
+        approval_consume=Mock(return_value=True), destination_check=Mock(return_value=True),
+        nonce_provider=synthetic_nonce)
     return client, session, approve
 
 
@@ -95,7 +100,7 @@ module.requests.Session = lambda: session
 client = module.KrakenOrderEvidenceTransport(
     api_key="SYNTHETIC_KEY_ONLY", api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(),
     approval_check=lambda scope: True, approval_consume=lambda scope: True,
-    destination_check=lambda root: True)
+    destination_check=lambda root: True, nonce_provider=lambda key: time.time_ns())
 original = module._claim_capture_attempt
 def claim(root, transport, hashes):
     if mode == "compete":
@@ -753,13 +758,64 @@ def test_approval_exception_is_redacted_and_cannot_reach_network(tmp_path, monke
 
 
 def test_private_nonces_increase_and_are_not_saved_in_scope(monkeypatch):
-    monkeypatch.setattr(module.time, "time_ns", lambda: 1000)
+    monkeypatch.setattr(time, "time_ns", lambda: 1000)
     client, session, _ = transport(monkeypatch)
     _, first = client.query_order("fixture-order")
     _, second = client.query_order("fixture-order")
     assert [kwargs["data"]["nonce"] for _, kwargs in session.calls] == ["1000", "1001"]
     assert "nonce" not in first["parameters"] and "nonce" not in second["parameters"]
     assert session.calls[0][1]["headers"]["API-Sign"] != session.calls[1][1]["headers"]["API-Sign"]
+
+
+@pytest.mark.parametrize("provider,reason", [
+    (None, "capture_nonce_provider_required"),
+    (lambda key: True, "nonce_out_of_range"),
+    (lambda key: 0, "nonce_out_of_range"),
+    (lambda key: -1, "nonce_out_of_range"),
+    (lambda key: 1.0, "nonce_out_of_range"),
+    (lambda key: "1000", "nonce_out_of_range"),
+    (lambda key: 2**63, "nonce_out_of_range"),
+])
+def test_invalid_nonce_provider_cannot_consume_approval_or_dispatch(monkeypatch, provider, reason):
+    client, session, _ = transport(monkeypatch)
+    consumer = Mock(return_value=True)
+    client._consume = consumer
+    client._nonce_provider = provider
+    with pytest.raises(module.CaptureError, match="^" + reason + "$"):
+        client.query_order("fixture-order")
+    assert not session.calls
+    consumer.assert_not_called()
+
+
+def test_nonce_store_exception_is_redacted_without_fallback(monkeypatch):
+    client, session, _ = transport(monkeypatch)
+    client._nonce_provider = Mock(side_effect=OSError("PRIVATE_DATABASE_DETAIL"))
+    client._consume = Mock(return_value=True)
+    with pytest.raises(module.CaptureError, match="^capture_nonce_unavailable$"):
+        client.query_order("fixture-order")
+    assert not session.calls
+    client._consume.assert_not_called()
+
+
+def test_nonce_provider_reuse_is_rejected_before_second_consumption(monkeypatch):
+    client, session, _ = transport(monkeypatch)
+    client._nonce_provider = Mock(return_value=1000)
+    client._consume = Mock(return_value=True)
+    client.query_order("fixture-order")
+    with pytest.raises(module.CaptureError, match="^nonce_out_of_range$"):
+        client.query_order("fixture-order")
+    assert len(session.calls) == client._consume.call_count == 1
+    assert client._nonce_provider.call_args.args == (hashlib.sha256(b"SYNTHETIC_KEY_ONLY").hexdigest(),)
+
+
+def test_public_request_needs_approval_but_not_a_private_nonce(monkeypatch):
+    client, session, _ = transport(monkeypatch)
+    client._nonce_provider = Mock(side_effect=AssertionError("must not allocate"))
+    client._consume = Mock(return_value=True)
+    client.asset_pairs(session.values[0]["pair"])
+    assert len(session.calls) == client._consume.call_count == 1
+    client._nonce_provider.assert_not_called()
+    assert "nonce" not in session.calls[0][1]["params"]
 
 
 def test_raw_batch_changed_during_offline_review_cannot_retain_custody_pass(tmp_path, monkeypatch):

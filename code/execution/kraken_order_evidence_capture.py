@@ -12,7 +12,6 @@ import os
 import re
 import sqlite3
 import threading
-import time
 import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -41,6 +40,7 @@ REASONS = {
     "captured_fill_set_invalid", "captured_fill_set_mismatch", "order_changed_during_capture",
     "prepared_export_changed", "aggregate_response_too_large", "single_use_capture_approval_required",
     "capture_destination_not_approved", "capture_transport_in_use", "capture_attempt_already_claimed",
+    "capture_nonce_provider_required", "capture_nonce_unavailable",
 }
 
 
@@ -92,9 +92,11 @@ class KrakenOrderEvidenceTransport:
     Both checks and the final approval_consume hook must return literal True.
     A missing consumer denies dispatch. Hooks are trusted controller boundaries,
     not proof of human consent by themselves; use the receipt-store adapter.
+    Private requests also require a trusted, durable nonce_provider. There is no
+    clock-only fallback; the controller owns cross-process credential exclusion.
     """
     def __init__(self, *, api_key, api_secret, approval_check, approval_consume=None,
-                 destination_check=None):
+                 destination_check=None, nonce_provider=None):
         if (not isinstance(api_key, str) or not api_key or not isinstance(api_secret, str)
                 or not api_secret or not callable(approval_check)):
             raise CaptureError("capture_configuration_invalid")
@@ -114,6 +116,7 @@ class KrakenOrderEvidenceTransport:
         self._capture_attempt_raw = None
         self._fingerprint = _hash(api_key.encode())
         self._nonce = 0
+        self._nonce_provider = nonce_provider
         self._lock = threading.Lock()
         self._session = requests.Session()
         self._session.trust_env = False
@@ -210,9 +213,15 @@ class KrakenOrderEvidenceTransport:
                 data = dict(parameters)
                 headers = {}
                 if endpoint.startswith("/0/private/"):
-                    self._nonce = max(time.time_ns(), self._nonce + 1)
-                    if not 0 < self._nonce < 2**63:
+                    if not callable(self._nonce_provider):
+                        raise CaptureError("capture_nonce_provider_required")
+                    try:
+                        nonce = self._nonce_provider(self._fingerprint)
+                    except Exception:
+                        raise CaptureError("capture_nonce_unavailable") from None
+                    if type(nonce) is not int or not self._nonce < nonce < 2**63:
                         raise CaptureError("nonce_out_of_range")
+                    self._nonce = nonce
                     data["nonce"] = str(self._nonce)
                     body = urlencode(data)
                     message = endpoint.encode() + hashlib.sha256((data["nonce"] + body).encode()).digest()

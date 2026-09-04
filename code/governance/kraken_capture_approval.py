@@ -8,8 +8,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import threading
+import time
 import uuid
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from typing import Any, Mapping
@@ -166,6 +169,102 @@ class CaptureRequestApproval:
         return True
 
 
+class CaptureNonceCoordinator:
+    """Private-store ownership and nonce floors, never account authorization.
+
+    All cooperating capture processes must share the same trusted private store.
+    Crashed/uncertain owners are not expired, reset or retried automatically.
+    """
+
+    def __init__(self, database_path):
+        self._path = Path(database_path)
+
+    def _connect(self):
+        connection = sqlite3.connect(self._path, timeout=5, isolation_level=None)
+        try:
+            connection.execute("PRAGMA synchronous=FULL")
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
+    @staticmethod
+    def _identity(fingerprint):
+        if type(fingerprint) is not str or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise ExternalActionGateError("Invalid capture credential identity")
+
+    @staticmethod
+    def _owner_identity(owner):
+        if type(owner) is not str or str(uuid.UUID(owner)) != owner:
+            raise ExternalActionGateError("Invalid capture credential owner")
+
+    def acquire(self, fingerprint):
+        try:
+            self._identity(fingerprint)
+            owner = str(uuid.uuid4())
+            with closing(self._connect()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("""CREATE TABLE IF NOT EXISTS capture_credential_nonces (
+                    credential_sha256 TEXT PRIMARY KEY, last_nonce INTEGER NOT NULL,
+                    owner TEXT, state TEXT NOT NULL CHECK(state IN ('ready','active','review'))
+                )""")
+                row = connection.execute("SELECT last_nonce,owner,state FROM capture_credential_nonces WHERE credential_sha256=?",
+                                         (fingerprint,)).fetchone()
+                if row is None:
+                    connection.execute("INSERT INTO capture_credential_nonces VALUES (?,0,?,'active')", (fingerprint, owner))
+                else:
+                    if (type(row[0]) is not int or not 0 <= row[0] < 2**63
+                            or row[1] is not None or row[2] != "ready"):
+                        raise ExternalActionGateError("Capture credential busy or requires review")
+                    connection.execute("UPDATE capture_credential_nonces SET owner=?,state='active' WHERE credential_sha256=?",
+                                       (owner, fingerprint))
+                connection.commit()
+            return owner
+        except Exception:
+            raise ExternalActionGateError("Capture credential unavailable or requires review") from None
+
+    def next_nonce(self, fingerprint, owner):
+        try:
+            self._identity(fingerprint)
+            self._owner_identity(owner)
+            with closing(self._connect()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute("SELECT last_nonce,owner,state FROM capture_credential_nonces WHERE credential_sha256=?",
+                                         (fingerprint,)).fetchone()
+                if (row is None or row[1] != owner or row[2] != "active"
+                        or type(row[0]) is not int or not 0 <= row[0] < 2**63):
+                    raise ExternalActionGateError("Capture credential ownership lost")
+                now = time.time_ns()
+                if type(now) is not int or not 0 < now < 2**63:
+                    raise ExternalActionGateError("Capture clock out of range")
+                nonce = max(now, row[0] + 1)
+                if nonce >= 2**63:
+                    raise ExternalActionGateError("Capture nonce exhausted")
+                connection.execute("UPDATE capture_credential_nonces SET last_nonce=? WHERE credential_sha256=?",
+                                   (nonce, fingerprint))
+                connection.commit()
+            return nonce
+        except Exception:
+            raise ExternalActionGateError("Capture nonce unavailable") from None
+
+    def finish(self, fingerprint, owner, *, success):
+        try:
+            self._identity(fingerprint)
+            self._owner_identity(owner)
+            if type(success) is not bool:
+                raise ExternalActionGateError("Invalid capture completion")
+            with closing(self._connect()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                changed = connection.execute("""UPDATE capture_credential_nonces SET owner=?,state=?
+                    WHERE credential_sha256=? AND owner=? AND state='active'""",
+                    (None if success else owner, "ready" if success else "review", fingerprint, owner)).rowcount
+                if changed != 1:
+                    raise ExternalActionGateError("Capture credential ownership lost")
+                connection.commit()
+        except Exception:
+            raise ExternalActionGateError("Capture credential completion unconfirmed") from None
+
+
 class ApprovedCaptureSequence:
     """One non-resumable bundle attempt using distinct, already-issued receipts.
 
@@ -187,6 +286,7 @@ class ApprovedCaptureSequence:
         self._started = False
         self._owner = None
         self._start_lock = threading.Lock()
+        self._nonce_coordinator = CaptureNonceCoordinator(gate.database_path)
 
     def _active(self):
         if self._owner != threading.get_ident():
@@ -228,13 +328,18 @@ class ApprovedCaptureSequence:
             self._started = True
             self._owner = threading.get_ident()
         transport = None
+        credential_owner = None
+        fingerprint = None
         try:
             from execution.kraken_order_evidence_capture import (
                 KrakenOrderEvidenceTransport, capture_order_bundle, verify_captured_bundle)
             self._destination(self._root)
             transport = KrakenOrderEvidenceTransport(
                 api_key=api_key, api_secret=api_secret, approval_check=self._check,
-                approval_consume=self._consume, destination_check=self._destination)
+                approval_consume=self._consume, destination_check=self._destination,
+                nonce_provider=lambda key: self._nonce_coordinator.next_nonce(key, credential_owner))
+            fingerprint = hashlib.sha256(api_key.encode()).hexdigest()
+            credential_owner = self._nonce_coordinator.acquire(fingerprint)
             capture = capture_order_bundle(self._root, transport)
             result["capture_status"] = capture["status"]
             if capture["consistent"] is not True:
@@ -261,5 +366,11 @@ class ApprovedCaptureSequence:
                 except Exception:
                     result.update(status="BLOCKED", consistent=False, receipt_audit_required=True,
                                   reasons=["capture_transport_close_failed"])
+            if credential_owner is not None:
+                try:
+                    self._nonce_coordinator.finish(fingerprint, credential_owner, success=result["consistent"] is True)
+                except Exception:
+                    result.update(status="BLOCKED", consistent=False,
+                                  reasons=["capture_credential_completion_unconfirmed"])
             self._owner = None
         return result

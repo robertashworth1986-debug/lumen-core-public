@@ -3,7 +3,9 @@ import base64
 import hashlib
 import json
 import sqlite3
+import subprocess
 import sys
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -15,7 +17,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from governance.external_action_gate import ExternalActionGate, ExternalActionGateError, build_receipt_claims
 from governance.kraken_capture_approval import (
-    ApprovedCaptureSequence, CaptureRequestApproval, capture_request_bindings, capture_source_context_sha256)
+    ApprovedCaptureSequence, CaptureNonceCoordinator, CaptureRequestApproval,
+    capture_request_bindings, capture_source_context_sha256)
 from test_kraken_order_evidence_capture import Session, module, prepared, transport
 
 
@@ -508,6 +511,204 @@ def sequence_fixture(tmp_path, monkeypatch, variant="filled"):
 
 def run_sequence(runner):
     return runner.run(api_key="SYNTHETIC_KEY_ONLY", api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode())
+
+
+def nonce_row(database, fingerprint=None):
+    with sqlite3.connect(database) as connection:
+        return connection.execute(
+            "SELECT last_nonce,owner,state FROM capture_credential_nonces WHERE credential_sha256=?",
+            (fingerprint or scope()["credential_sha256"],)).fetchone()
+
+
+def test_nonce_floor_is_committed_before_return_and_survives_new_owner(tmp_path, monkeypatch):
+    import governance.kraken_capture_approval as adapter
+    database = tmp_path / "private.sqlite"
+    first = CaptureNonceCoordinator(database)
+    fingerprint = scope()["credential_sha256"]
+    owner = first.acquire(fingerprint)
+    monkeypatch.setattr(adapter.time, "time_ns", lambda: 1000)
+    assert first.next_nonce(fingerprint, owner) == 1000
+    assert nonce_row(database) == (1000, owner, "active")
+    monkeypatch.setattr(adapter.time, "time_ns", lambda: 500)
+    assert first.next_nonce(fingerprint, owner) == 1001
+    first.finish(fingerprint, owner, success=True)
+    assert nonce_row(database) == (1001, None, "ready")
+    second = CaptureNonceCoordinator(database)
+    new_owner = second.acquire(fingerprint)
+    assert new_owner != owner
+    assert second.next_nonce(fingerprint, new_owner) == 1002
+    with pytest.raises(ExternalActionGateError):
+        first.next_nonce(fingerprint, owner)
+
+
+@pytest.mark.parametrize("completion", [None, False])
+def test_busy_and_uncertain_credentials_are_not_reclaimed(tmp_path, completion):
+    database = tmp_path / "private.sqlite"
+    first = CaptureNonceCoordinator(database)
+    fingerprint = scope()["credential_sha256"]
+    owner = first.acquire(fingerprint)
+    if completion is False:
+        first.finish(fingerprint, owner, success=False)
+    before = nonce_row(database)
+    with pytest.raises(ExternalActionGateError, match="requires review"):
+        CaptureNonceCoordinator(database).acquire(fingerprint)
+    assert nonce_row(database) == before
+    other_key = "f" * 64
+    assert first.acquire(other_key) != owner
+
+
+@pytest.mark.parametrize("owner", [None, True, 1, "", "not-an-owner", "A" * 36])
+def test_invalid_owner_cannot_advance_or_release(tmp_path, owner):
+    database = tmp_path / "private.sqlite"
+    coordinator = CaptureNonceCoordinator(database)
+    fingerprint = scope()["credential_sha256"]
+    coordinator.acquire(fingerprint)
+    before = nonce_row(database)
+    for action in (lambda: coordinator.next_nonce(fingerprint, owner),
+                   lambda: coordinator.finish(fingerprint, owner, success=True)):
+        with pytest.raises(ExternalActionGateError):
+            action()
+    assert nonce_row(database) == before
+
+
+@pytest.mark.parametrize("clock", [True, 0, -1, 1.0, "1000", 2**63])
+def test_invalid_clock_keeps_owner_and_floor(tmp_path, monkeypatch, clock):
+    import governance.kraken_capture_approval as adapter
+    database = tmp_path / "private.sqlite"
+    coordinator = CaptureNonceCoordinator(database)
+    fingerprint = scope()["credential_sha256"]
+    owner = coordinator.acquire(fingerprint)
+    monkeypatch.setattr(adapter.time, "time_ns", lambda: clock)
+    with pytest.raises(ExternalActionGateError, match="^Capture nonce unavailable$"):
+        coordinator.next_nonce(fingerprint, owner)
+    assert nonce_row(database) == (0, owner, "active")
+
+
+@pytest.mark.parametrize("floor", [-1, "corrupt", 2**63 - 1])
+def test_corrupt_or_exhausted_nonce_never_resets_to_clock(tmp_path, monkeypatch, floor):
+    import governance.kraken_capture_approval as adapter
+    database = tmp_path / "private.sqlite"
+    coordinator = CaptureNonceCoordinator(database)
+    fingerprint = scope()["credential_sha256"]
+    owner = coordinator.acquire(fingerprint)
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE capture_credential_nonces SET last_nonce=?", (floor,))
+    monkeypatch.setattr(adapter.time, "time_ns", lambda: 1000)
+    with pytest.raises(ExternalActionGateError):
+        coordinator.next_nonce(fingerprint, owner)
+    assert nonce_row(database) == (floor, owner, "active")
+
+
+PROCESS_NONCE_OWNER = r'''
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from governance.kraken_capture_approval import CaptureNonceCoordinator
+coordinator = CaptureNonceCoordinator(sys.argv[2])
+fingerprint = sys.argv[3]
+owner = coordinator.acquire(fingerprint)
+nonce = coordinator.next_nonce(fingerprint, owner)
+Path(sys.argv[4]).write_text(json.dumps({"nonce": nonce}))
+deadline = time.monotonic() + 30
+while not Path(sys.argv[5]).exists():
+    if time.monotonic() > deadline:
+        raise SystemExit(99)
+    time.sleep(0.02)
+if sys.argv[6] == "crash":
+    os._exit(17)
+coordinator.finish(fingerprint, owner, success=True)
+'''
+
+
+@pytest.mark.parametrize("exit_mode", ["release", "crash"])
+def test_separate_process_ownership_persists_or_releases_explicitly(tmp_path, monkeypatch, exit_mode):
+    import governance.kraken_capture_approval as adapter
+    database, ready, release = [tmp_path / name for name in ("private.sqlite", "ready.json", "release")]
+    fingerprint = scope()["credential_sha256"]
+    process = subprocess.Popen([sys.executable, "-c", PROCESS_NONCE_OWNER,
+        str(Path(__file__).resolve().parents[1] / "code"), str(database), fingerprint,
+        str(ready), str(release), exit_mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 20
+        while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists(), "child did not acquire credential"
+        coordinator = CaptureNonceCoordinator(database)
+        with pytest.raises(ExternalActionGateError):
+            coordinator.acquire(fingerprint)
+        floor = nonce_row(database)[0]
+        assert floor > 0
+        release.touch()
+        stdout, stderr = process.communicate(timeout=15)
+        assert process.returncode == (17 if exit_mode == "crash" else 0), (stdout, stderr)
+        if exit_mode == "crash":
+            with pytest.raises(ExternalActionGateError):
+                CaptureNonceCoordinator(database).acquire(fingerprint)
+            assert nonce_row(database)[2] == "active"
+        else:
+            owner = coordinator.acquire(fingerprint)
+            monkeypatch.setattr(adapter.time, "time_ns", lambda: 1)
+            assert coordinator.next_nonce(fingerprint, owner) == floor + 1
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=10)
+
+
+def test_sequence_checks_persisted_nonce_at_every_private_dispatch(tmp_path, monkeypatch):
+    _, gate, _, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    seen = []
+    original = session.post
+    def check(url, **kwargs):
+        nonce = int(kwargs["data"]["nonce"])
+        floor, owner, state = nonce_row(gate.database_path)
+        assert nonce == floor and owner is not None and state == "active"
+        assert not seen or seen[-1] < nonce
+        seen.append(nonce)
+        return original(url, **kwargs)
+    session.post = check
+    assert run_sequence(runner)["consistent"]
+    assert len(seen) == 3
+    assert nonce_row(gate.database_path) == (seen[-1], None, "ready")
+
+
+def test_busy_credential_blocks_sequence_before_claim_or_consumption(tmp_path, monkeypatch):
+    root, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    other = CaptureNonceCoordinator(gate.database_path)
+    owner = other.acquire(scope()["credential_sha256"])
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    result = run_sequence(runner)
+    assert not result["consistent"] and result["completed_request_approvals"] == 0
+    assert not session.calls and all(status(gate, receipt) == "approved" for receipt in receipts)
+    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    assert nonce_row(gate.database_path) == (0, owner, "active")
+    session.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["http", "close", "verification", "nonce_store", "completion_store"])
+def test_sequence_failures_keep_credential_unavailable(tmp_path, monkeypatch, failure):
+    import execution.kraken_order_evidence_capture as capture_module
+    _, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    if failure == "http":
+        session.on_request = Mock(side_effect=OSError("PRIVATE_DETAIL"))
+    elif failure == "close":
+        session.close.side_effect = OSError("PRIVATE_DETAIL")
+    elif failure == "verification":
+        monkeypatch.setattr(capture_module, "verify_captured_bundle", lambda root: {})
+    elif failure == "nonce_store":
+        monkeypatch.setattr(runner._nonce_coordinator, "next_nonce", Mock(side_effect=OSError("PRIVATE_DETAIL")))
+    else:
+        monkeypatch.setattr(runner._nonce_coordinator, "finish", Mock(side_effect=OSError("PRIVATE_DETAIL")))
+    result = run_sequence(runner)
+    assert result["status"] == "BLOCKED" and not result["consistent"]
+    assert "PRIVATE_DETAIL" not in json.dumps(result)
+    assert result["execution_authorized"] is False and result["journal_clear_authorized"] is False
+    assert nonce_row(gate.database_path)[2] == ("active" if failure == "completion_store" else "review")
+    with pytest.raises(ExternalActionGateError):
+        CaptureNonceCoordinator(gate.database_path).acquire(scope()["credential_sha256"])
+    if failure == "nonce_store":
+        assert not session.calls and all(status(gate, receipt) == "approved" for receipt in receipts)
+    session.close.assert_called_once()
 
 
 @pytest.mark.parametrize("variant,count", [("filled", 4), ("unfilled", 3)])
