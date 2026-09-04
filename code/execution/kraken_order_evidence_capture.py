@@ -490,6 +490,8 @@ def verify_captured_bundle(bundle_dir):
             union.update(parsed[name])
         if [r["file"] for r in responses] != ["query_orders_initial.json", *batch_names, "asset_pairs.json", "query_orders.json"]:
             return failed
+        if {path.name for path in root.glob("query_trades_batch_*.json")} != set(batch_names):
+            return failed
         aggregate = _bundle_file(root / "query_trades.json", MAX_RESPONSE)
         if (_json(manifest["derived_files"]) != _json({"query_trades.json": {
                 "sha256": _hash(aggregate), "derivation": "exact_disjoint_union_of_captured_trade_batches",
@@ -516,10 +518,19 @@ def verify_captured_bundle(bundle_dir):
             return failed
         if _bundle_file(root / "capture_attempt.json", 2048) != attempt_raw:
             return failed
-        if any(_hash(_bundle_file(root / name, MAX_RESPONSE)) != digest
-               for name, digest in captured_hashes.items()):
+        if any(review["input_hashes"][name] != digest for name, digest in captured_hashes.items()
+               if name in review["input_hashes"]):
             return failed
-        return {**review, "capture_custody_verified": True, "capture_manifest_sha256": _hash(raw)}
+        input_hashes = {**review["input_hashes"], **captured_hashes,
+                        "capture_manifest.json": _hash(raw), "capture_attempt.json": _hash(attempt_raw)}
+        if (any(input_hashes.get(name) != digest for name, digest in prepared.items())
+                or input_hashes.get("query_trades.json") != _hash(aggregate)):
+            return failed
+        if any(_hash(_bundle_file(root / name, 64_000_000 if name == "journal.sqlite" else MAX_RESPONSE)) != digest
+               for name, digest in input_hashes.items()):
+            return failed
+        return {**review, "capture_custody_verified": True, "capture_manifest_sha256": _hash(raw),
+                "capture_input_hashes": input_hashes}
     except Exception:
         return failed
 

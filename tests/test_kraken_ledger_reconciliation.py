@@ -395,10 +395,177 @@ def composed_case(tmp_path, *, unfilled=False, status="closed", order_id="PRIVAT
 def composed_no_authority(result):
     for key in ("execution_authorized", "journal_clear_authorized", "accounting_complete",
                 "provider_authenticity_verified", "account_freshness_verified", "late_corrections_verified",
-                "realized_pnl_calculated", "fee_quote_valuation_verified", "authenticated_account_scope_verified"):
+                "realized_pnl_calculated", "fee_quote_valuation_verified", "authenticated_account_scope_verified",
+                "ledger_capture_custody_verified"):
         assert result[key] is False
     assert result["network_calls_performed"] == 0
     assert "PRIVATE" not in json.dumps(result)
+
+
+def capture_existing_order(order_dir, monkeypatch):
+    from test_kraken_order_evidence_capture import module, transport
+    client, session, _ = transport(monkeypatch)
+    values = list(session.values)
+    for index, name in ((2, "query_orders.json"), (3, "query_trades.json"), (4, "asset_pairs.json")):
+        path = order_dir / name
+        values[index] = json.loads(path.read_bytes())["result"]
+        path.unlink()
+    session.values = values
+    try:
+        result = module.capture_order_bundle(order_dir, client)
+        assert result["consistent"], result
+    finally:
+        client.close()
+    monkeypatch.setattr(module.requests, "Session", lambda: pytest.fail("offline review attempted HTTP"))
+
+
+@pytest.mark.parametrize("status,unfilled", [("closed", False), ("canceled", False), ("canceled", True)])
+def test_captured_composition_binds_all_files_without_io(tmp_path, monkeypatch, status, unfilled):
+    ledger_dir, order_dir = composed_case(tmp_path, status=status, unfilled=unfilled)
+    capture_existing_order(order_dir, monkeypatch)
+    before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir], require_order_capture_custody=True)
+    assert result["consistent"], result
+    assert result["order_capture_custody_verified"]
+    assert result["capture_verified_order_count"] == 1
+    hashes = result["order_capture_input_hashes"][0]
+    assert hashes == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in order_dir.iterdir()}
+    composed_no_authority(result)
+    proc = subprocess.run([sys.executable, str(Path(ledger.__file__)), "--bundle", str(ledger_dir),
+                           "--order-bundle", str(order_dir), "--require-order-capture-custody"],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout) == result
+    assert before == {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+def test_legacy_exports_remain_explicitly_without_custody(tmp_path):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["consistent"]
+    assert result["order_capture_custody_verified"] is False
+    assert result["capture_verified_order_count"] == 0
+    assert result["order_capture_input_hashes"] == []
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir], require_order_capture_custody=True)
+    assert result["reasons"] == ["order_capture_required"]
+    composed_no_authority(result)
+
+
+@pytest.mark.parametrize("name", ["capture_attempt.json", "capture_manifest.json", "query_orders_initial.json",
+                                 "query_trades_batch_000.json"])
+def test_partial_capture_is_never_downgraded_to_legacy(tmp_path, name):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    (order_dir / name).write_bytes(b"{}")
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["order_capture_custody_failed"]
+    assert result["consistent"] is False
+    composed_no_authority(result)
+
+
+@pytest.mark.parametrize("name", ["capture_attempt.json", "capture_manifest.json", "query_orders_initial.json",
+                                 "query_trades_batch_000.json", "query_trades.json"])
+@pytest.mark.parametrize("when", ["before_review", "final_join"])
+def test_composed_capture_tampering_fails_closed(tmp_path, monkeypatch, name, when):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    capture_existing_order(order_dir, monkeypatch)
+    def mutate():
+        if name == "capture_manifest.json" and when == "before_review":
+            manifest = json.loads((order_dir / name).read_bytes())
+            manifest["status"] = "BROKEN"
+            (order_dir / name).write_bytes(raw(manifest))
+            return
+        with (order_dir / name).open("ab") as handle:
+            handle.write(b" ")
+    if when == "before_review":
+        mutate()
+    else:
+        original = ledger.same_json
+        changed = False
+        def changing(left, right):
+            nonlocal changed
+            if not changed:
+                changed = True
+                mutate()
+            return original(left, right)
+        monkeypatch.setattr(ledger, "same_json", changing)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    expected = "order_capture_custody_failed" if when == "before_review" else "composed_source_changed"
+    assert result["reasons"] == [expected], result
+    assert result["consistent"] is False and result["order_capture_custody_verified"] is False
+    assert result["capture_verified_order_count"] == 0
+    composed_no_authority(result)
+
+
+def test_legacy_export_gaining_capture_marker_during_review_is_rejected(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    original = ledger.same_json
+    def changing(left, right):
+        (order_dir / "capture_attempt.json").write_bytes(b"{}")
+        return original(left, right)
+    monkeypatch.setattr(ledger, "same_json", changing)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["order_capture_presence_changed"]
+
+
+@pytest.mark.parametrize("when", ["before_review", "final_join"])
+def test_unlisted_capture_batch_is_rejected(tmp_path, monkeypatch, when):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    capture_existing_order(order_dir, monkeypatch)
+    def add_batch():
+        (order_dir / "query_trades_batch_999.json").write_bytes(b"{}")
+    if when == "before_review":
+        add_batch()
+    else:
+        original = ledger.same_json
+        def changing(left, right):
+            add_batch()
+            return original(left, right)
+        monkeypatch.setattr(ledger, "same_json", changing)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    reason = "order_capture_custody_failed" if when == "before_review" else "order_capture_presence_changed"
+    assert result["reasons"] == [reason], result
+
+
+def test_composed_byte_budget_counts_raw_capture_not_only_exports(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    legacy_bytes = sum(p.stat().st_size for p in tmp_path.rglob("*") if p.is_file())
+    capture_existing_order(order_dir, monkeypatch)
+    monkeypatch.setattr(ledger, "MAX_COMPOSED_BYTES", legacy_bytes + 1)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir])
+    assert result["reasons"] == ["composed_export_size_exceeded"]
+    composed_no_authority(result)
+
+
+def test_mixed_legacy_and_captured_exports_do_not_claim_full_custody(tmp_path, monkeypatch):
+    ledger_dir, captured = composed_case(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    _, legacy = composed_case(other, unfilled=True, status="canceled", order_id="EMPTY-ORDER")
+    capture_existing_order(captured, monkeypatch)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [legacy, captured])
+    assert result["consistent"], result
+    assert result["checked_order_count"] == 2
+    assert result["capture_verified_order_count"] == 1
+    assert result["order_capture_custody_verified"] is False
+    composed_no_authority(result)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [captured, legacy],
+                                                  require_order_capture_custody=True)
+    assert result["reasons"] == ["order_capture_required"]
+    assert result["capture_verified_order_count"] == 0
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", []])
+def test_capture_requirement_must_be_literal_boolean(tmp_path, value):
+    result = ledger.reconcile_order_ledger_bundles(tmp_path, [tmp_path], require_order_capture_custody=value)
+    assert result["reasons"] == ["capture_custody_requirement_invalid"]
+
+
+def test_strict_capture_cli_requires_order_bundle(tmp_path):
+    proc = subprocess.run([sys.executable, str(Path(ledger.__file__)), "--bundle", str(tmp_path),
+                           "--require-order-capture-custody"], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 2
+    assert "requires --order-bundle" in proc.stderr
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("status,unfilled,outcome", [("closed", False, "filled"),

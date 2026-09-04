@@ -322,7 +322,13 @@ def same_json(left, right):
     return left == right
 
 
-def reconcile_order_ledger_bundles(ledger_dir, order_dirs):
+def _capture_artifacts(root):
+    names = ("capture_manifest.json", "capture_attempt.json", "query_orders_initial.json")
+    return frozenset(name for name in names if (root / name).exists() or (root / name).is_symlink()) | frozenset(
+        path.name for path in root.glob("query_trades_batch_*.json"))
+
+
+def reconcile_order_ledger_bundles(ledger_dir, order_dirs, *, require_order_capture_custody=False):
     """Compose existing offline reviewers; no capture, clearing or account authority.
 
     Every referenced order must be covered. A quiescent trusted export is required;
@@ -330,10 +336,14 @@ def reconcile_order_ledger_bundles(ledger_dir, order_dirs):
     """
     result = {**empty_result(), "schema": "kraken_order_ledger_review_v1",
               "all_window_order_references_covered": False,
-              "authenticated_account_scope_verified": False}
+              "authenticated_account_scope_verified": False,
+              "order_capture_custody_verified": False, "capture_verified_order_count": 0,
+              "ledger_capture_custody_verified": False}
     try:
+        require(type(require_order_capture_custody) is bool, "capture_custody_requirement_invalid")
         require(type(order_dirs) is list and 1 <= len(order_dirs) <= MAX_ORDER_BUNDLES,
                 "order_bundle_count_invalid")
+        order_dirs = list(order_dirs)
         ledger_root = Path(ledger_dir).absolute()
         ledger_review = reconcile_bundle(ledger_root, with_trades=True)
         require(ledger_review["consistent"] is True, "ledger_review_failed")
@@ -361,11 +371,27 @@ def reconcile_order_ledger_bundles(ledger_dir, order_dirs):
         expected_orders = {fill["ordertxid"] for fill in window_fills.values()}
         covered_orders, covered_fills, covered_clients = set(), set(), set()
         order_hashes, outcomes = [], Counter()
+        capture_hashes, capture_states = [], []
         for directory in order_dirs:
             root = Path(directory).absolute()
-            reviewed = reconcile_order_bundle(root)
+            artifacts = _capture_artifacts(root)
+            has_capture = bool(artifacts)
+            capture_states.append((root, artifacts))
+            require(has_capture or not require_order_capture_custody, "order_capture_required")
+            if has_capture:
+                # Reuse the offline verifier; this path never constructs a transport.
+                if __package__:
+                    from .kraken_order_evidence_capture import verify_captured_bundle
+                else:
+                    from kraken_order_evidence_capture import verify_captured_bundle
+                reviewed = verify_captured_bundle(root)
+                require(reviewed.get("capture_custody_verified") is True
+                        and reviewed.get("consistent") is True, "order_capture_custody_failed")
+                capture_hashes.append(reviewed["capture_input_hashes"])
+            else:
+                reviewed = reconcile_order_bundle(root)
             require(reviewed.get("consistent") is True, "order_review_failed")
-            captured = bind_sources(root, reviewed["input_hashes"], order=True)
+            captured = bind_sources(root, reviewed.get("capture_input_hashes", reviewed["input_hashes"]), order=True)
             client_id = captured["client_order_id.txt"]
             require(client_id not in covered_clients, "duplicate_client_order_identity")
             require(same_json(captured["asset_pairs.json"], ledger_inputs["asset_pairs.json"]),
@@ -396,6 +422,8 @@ def reconcile_order_ledger_bundles(ledger_dir, order_dirs):
         # Repeat byte checks across both review layers after every join has finished.
         require(all(hashlib.sha256(_bundle_file(path, maximum)).hexdigest() == expected
                     for path, maximum, expected in bound_sources), "composed_source_changed")
+        require(all(_capture_artifacts(root) == present for root, present in capture_states),
+                "order_capture_presence_changed")
         for directory in order_dirs:
             journal = Path(directory).absolute() / "journal.sqlite"
             require(not any(Path(str(journal) + suffix).exists() or Path(str(journal) + suffix).is_symlink()
@@ -405,9 +433,12 @@ def reconcile_order_ledger_bundles(ledger_dir, order_dirs):
                       all_window_order_references_covered=True,
                       ledger_count=ledger_review["ledger_count"], asset_count=ledger_review["asset_count"],
                       linked_fill_count=len(covered_fills), checked_order_count=len(covered_orders),
+                      order_capture_custody_verified=len(capture_hashes) == len(order_dirs),
+                      capture_verified_order_count=len(capture_hashes),
                       order_outcome_counts=dict(outcomes),
                       start_unix=ledger_review["start_unix"], end_unix=ledger_review["end_unix"],
-                      input_hashes={"ledger": ledger_review["input_hashes"], "orders": order_hashes})
+                      input_hashes={"ledger": ledger_review["input_hashes"], "orders": order_hashes},
+                      order_capture_input_hashes=capture_hashes)
     except LedgerError as exc:
         result["reasons"] = [str(exc)]
     except (OSError, ValueError, TypeError, KeyError, InvalidOperation, OverflowError, UnicodeError, RecursionError):
@@ -422,8 +453,13 @@ def main(argv=None):
                         help="Also require exact fill-to-ledger linkage for all trade entries.")
     parser.add_argument("--order-bundle", action="append",
                         help="Compose with an acknowledged order export; repeat for all window orders.")
+    parser.add_argument("--require-order-capture-custody", action="store_true",
+                        help="Reject order exports without verified original capture evidence.")
     args = parser.parse_args(argv)
-    result = (reconcile_order_ledger_bundles(args.bundle, args.order_bundle) if args.order_bundle
+    if args.require_order_capture_custody and not args.order_bundle:
+        parser.error("--require-order-capture-custody requires --order-bundle")
+    result = (reconcile_order_ledger_bundles(args.bundle, args.order_bundle,
+                require_order_capture_custody=args.require_order_capture_custody) if args.order_bundle
               else reconcile_bundle(args.bundle, with_trades=args.with_trades))
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["consistent"] else 1

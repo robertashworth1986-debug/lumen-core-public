@@ -341,6 +341,41 @@ integration with exact per-call receipts. They use synthetic keys and fake HTTP,
 not Kraken account evidence. These controls do not establish complete accounting,
 profitability, independent validation or live-execution authority.
 
+## Captured Orders In Composed Ledger Review
+
+The existing order-and-ledger reviewer automatically invokes the offline capture
+verifier when an order export contains a capture manifest, attempt claim, initial
+order response or raw trade batch. Partial or corrupt capture evidence fails the
+composed review; it is never silently treated as a historical five-file export.
+Unlisted raw trade batches also fail verification. The verifier returns hashes
+for the prepared journal/client identity, every original response, derived fill
+file, attempt claim and manifest. The composed reviewer binds and rechecks those
+bytes after its order/fill/ledger joins, and rejects a changed capture-file set.
+Original capture bytes count toward the existing 128 MB composed acceptance
+limit, alongside the ledger and final order exports. Child verification still
+performs its own bounded reads before this aggregate acceptance check.
+
+Use `--order-bundle <private-export>` for each window order and
+`--require-order-capture-custody` when every order must have verified capture
+evidence. The strict flag without an order bundle is a CLI error. Historical
+record-only exports remain reviewable without that flag, with capture custody
+explicitly false; mixed exports report the captured count but never claim all
+orders have capture custody. Removing every capture artifact cannot be detected
+as prior capture by this local verifier, so strict mode is required when the
+workflow expects capture evidence. This is not signed or externally anchored
+provenance and does not protect against an actor rewriting the entire bundle.
+
+`order_capture_custody_verified` describes only the supplied order evidence.
+`ledger_capture_custody_verified` and `authenticated_account_scope_verified`
+remain false. Neither mode grants order authority, clears a journal, proves
+provider authenticity or complete account coverage, values fees in quote
+currency, calculates realized PnL, or establishes independent validation.
+Trusted quiescent exports remain required; final checks do not prevent hostile
+filesystem races after review. Tests cover filled, partially canceled and
+unfilled orders through fake HTTP capture followed by the actual offline CLI,
+raw-file mutation, partial capture, mixed exports, and byte-budget enforcement.
+No real-account capture is performed by these tests or by the offline CLI.
+
 ## Official References
 
 Checked September 3, 2026:

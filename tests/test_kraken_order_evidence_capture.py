@@ -711,6 +711,43 @@ def test_actual_capture_verifier_cli_is_offline_and_does_not_mutate_bundle(tmp_p
     assert str(tmp_path) not in completed.stdout and "fixture-order" not in completed.stdout
 
 
+def test_capture_verifier_exposes_complete_source_hashes(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    client.close()
+    result = module.verify_captured_bundle(tmp_path)
+    assert result["capture_custody_verified"]
+    assert result["capture_input_hashes"] == {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in tmp_path.iterdir()}
+    assert "SYNTHETIC" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("name", ["journal.sqlite", "client_order_id.txt", "query_trades.json",
+                                 "query_orders_initial.json", "query_trades_batch_000.json"])
+def test_capture_verifier_rechecks_all_sources_after_manifest_check(tmp_path, monkeypatch, name):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    client.close()
+    original = module._bundle_file
+    manifest_reads = 0
+    def changing(path, maximum):
+        nonlocal manifest_reads
+        value = original(path, maximum)
+        if path.name == "capture_manifest.json":
+            manifest_reads += 1
+            if manifest_reads == 2:
+                with (tmp_path / name).open("ab") as handle:
+                    handle.write(b" ")
+        return value
+    monkeypatch.setattr(module, "_bundle_file", changing)
+    result = module.verify_captured_bundle(tmp_path)
+    assert result["capture_custody_verified"] is False
+    assert result["consistent"] is False
+    assert "capture_input_hashes" not in result
+
+
 def test_missing_fill_in_batch_retains_raw_failure_and_never_builds_union(tmp_path, monkeypatch):
     prepared(tmp_path)
     client, session, _ = transport(monkeypatch)
