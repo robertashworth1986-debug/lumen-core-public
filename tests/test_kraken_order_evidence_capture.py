@@ -8,6 +8,7 @@ import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -81,6 +82,142 @@ def prepared(tmp_path):
     for name in ("query_orders.json", "query_trades.json", "asset_pairs.json"):
         (tmp_path / name).unlink()
     return client_id
+
+
+PROCESS_CAPTURE = r'''
+import base64, json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from test_kraken_order_evidence_capture import module, Session
+root, control, name, mode = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5]
+session = Session()
+module.requests.Session = lambda: session
+client = module.KrakenOrderEvidenceTransport(
+    api_key="SYNTHETIC_KEY_ONLY", api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(),
+    approval_check=lambda scope: True, approval_consume=lambda scope: True,
+    destination_check=lambda root: True)
+original = module._claim_capture_attempt
+def claim(root, transport, hashes):
+    if mode == "compete":
+        (control / (name + ".ready")).touch()
+        until = time.monotonic() + 20
+        while not (control / "release").exists():
+            if time.monotonic() > until:
+                raise RuntimeError("test barrier timeout")
+            time.sleep(0.01)
+    raw = original(root, transport, hashes)
+    if mode == "crash":
+        os._exit(17)
+    return raw
+module._claim_capture_attempt = claim
+result = module.capture_order_bundle(root, client)
+print(json.dumps({"result": result, "calls": len(session.calls)}), flush=True)
+'''
+
+
+def spawn_capture(root, control, name, mode):
+    return subprocess.Popen([sys.executable, "-c", PROCESS_CAPTURE, str(ROOT / "tests"),
+                             str(root), str(control), name, mode],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def test_two_processes_competing_after_freshness_check_have_one_writer(tmp_path):
+    root = tmp_path / "bundle"
+    root.mkdir()
+    prepared(root)
+    children = []
+    try:
+        children = [spawn_capture(root, tmp_path, name, "compete") for name in ("a", "b")]
+        until = time.monotonic() + 15
+        while not all((tmp_path / (name + ".ready")).exists() for name in ("a", "b")):
+            assert all(p.poll() is None for p in children), "capture worker exited before barrier"
+            assert time.monotonic() < until, "capture workers did not reach barrier"
+            time.sleep(0.01)
+        (tmp_path / "release").touch()
+        results = []
+        for child in children:
+            stdout, stderr = child.communicate(timeout=30)
+            assert child.returncode == 0, stderr
+            results.append(json.loads(stdout))
+        assert sorted(item["calls"] for item in results) == [0, 4]
+        loser = next(item for item in results if item["calls"] == 0)
+        assert loser["result"]["reasons"] == ["capture_attempt_already_claimed"]
+        assert sum(item["result"]["consistent"] for item in results) == 1
+        assert module.verify_captured_bundle(root)["capture_custody_verified"]
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=10)
+
+
+def test_crashed_process_leaves_claim_and_restart_cannot_capture(tmp_path, monkeypatch):
+    root = tmp_path / "bundle"
+    root.mkdir()
+    prepared(root)
+    child = spawn_capture(root, tmp_path, "crash", "crash")
+    try:
+        _, stderr = child.communicate(timeout=30)
+        assert child.returncode == 17, stderr
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=10)
+    assert {p.name for p in root.iterdir()} == {"journal.sqlite", "client_order_id.txt", "capture_attempt.json"}
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    client, session, _ = transport(monkeypatch)
+    result = module.capture_order_bundle(root, client)
+    assert result["reasons"] == ["fresh_prepared_export_required"] and not session.calls
+    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    assert module.verify_captured_bundle(root)["capture_custody_verified"] is False
+
+
+@pytest.mark.parametrize("change", ["missing", "tampered", "rehashed_wrong_sources", "invalid_id", "legacy_schema"])
+def test_attempt_marker_is_required_and_bound_by_custody_verifier(tmp_path, monkeypatch, change):
+    prepared(tmp_path)
+    client, _, _ = transport(monkeypatch)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+    path = tmp_path / "capture_attempt.json"
+    manifest_path = tmp_path / "capture_manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    if change == "missing":
+        path.unlink()
+    elif change == "legacy_schema":
+        manifest["schema"] = "kraken_order_capture_manifest_v1"
+    else:
+        attempt = json.loads(path.read_bytes())
+        if change == "invalid_id":
+            attempt["attempt_id"] = "not-a-uuid"
+        else:
+            attempt["prepared_source_hashes"]["journal.sqlite"] = "0" * 64
+        path.write_bytes(module._json(attempt))
+        if change != "tampered":
+            manifest["capture_attempt_sha256"] = module._hash(path.read_bytes())
+    manifest_path.write_bytes(module._json(manifest))
+    assert module.verify_captured_bundle(tmp_path)["capture_custody_verified"] is False
+
+
+def test_claim_sync_failure_retains_tombstone_without_http_or_manifest(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    monkeypatch.setattr(module.os, "fsync", Mock(side_effect=OSError("PRIVATE_SYNC_DETAIL")))
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["status"] == "BLOCKED" and not session.calls
+    assert (tmp_path / "capture_attempt.json").exists()
+    assert not (tmp_path / "capture_manifest.json").exists()
+    assert "PRIVATE" not in json.dumps(result)
+
+
+def test_claim_removed_after_consumption_blocks_http_and_all_output_writes(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    def consume(scope):
+        (tmp_path / "capture_attempt.json").unlink()
+        return True
+    client._consume = consume
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["capture_manifest_not_persisted"] and not session.calls
+    assert {p.name for p in tmp_path.iterdir()} == {"journal.sqlite", "client_order_id.txt"}
 
 
 def test_approved_capture_flows_into_existing_offline_reviewer_without_clearing(tmp_path, monkeypatch):
@@ -160,7 +297,8 @@ def test_revoked_destination_after_consumption_stops_dispatch_and_writes(tmp_pat
     assert not result["consistent"] and result["captured_response_count"] == 0
     assert len(consumed) == 1 and not session.calls
     assert result["reasons"] == ["capture_manifest_not_persisted"]
-    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name != "capture_attempt.json"}
+    assert (tmp_path / "capture_attempt.json").is_file()
 
 
 def test_same_transport_cannot_capture_two_bundles_concurrently(tmp_path, monkeypatch):

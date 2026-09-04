@@ -40,7 +40,7 @@ REASONS = {
     "unsupported_prepared_order", "captured_order_identity_mismatch", "captured_order_not_terminal",
     "captured_fill_set_invalid", "captured_fill_set_mismatch", "order_changed_during_capture",
     "prepared_export_changed", "aggregate_response_too_large", "single_use_capture_approval_required",
-    "capture_destination_not_approved", "capture_transport_in_use",
+    "capture_destination_not_approved", "capture_transport_in_use", "capture_attempt_already_claimed",
 }
 
 
@@ -66,6 +66,23 @@ def _ids(values, maximum):
             or len(set(values)) != len(values)):
         raise CaptureError("specific_record_ids_required")
     return ",".join(values)
+
+
+def _claim_capture_attempt(root, transport, prepared_hashes):
+    """An exclusive, never-deleted claim prevents competing/restarted writers."""
+    transport.require_capture_destination(root)
+    raw = _json({"schema": "kraken_capture_attempt_v1", "attempt_id": str(uuid.uuid4()),
+                 "prepared_source_hashes": prepared_hashes})
+    try:
+        with (root / "capture_attempt.json").open("xb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileExistsError:
+        raise CaptureError("capture_attempt_already_claimed") from None
+    transport._capture_attempt_raw = raw
+    transport.require_capture_destination(root)
+    return raw
 
 
 class KrakenOrderEvidenceTransport:
@@ -94,6 +111,7 @@ class KrakenOrderEvidenceTransport:
         self._capture_lock = threading.Lock()
         self._capture_root = None
         self._capture_owner = None
+        self._capture_attempt_raw = None
         self._fingerprint = _hash(api_key.encode())
         self._nonce = 0
         self._lock = threading.Lock()
@@ -110,6 +128,8 @@ class KrakenOrderEvidenceTransport:
                        and self._capture_owner == threading.get_ident()
                        and callable(self._destination_check)
                        and self._destination_check(str(root)) is True)
+            if allowed and self._capture_attempt_raw is not None:
+                allowed = _bundle_file(root / "capture_attempt.json", 2048) == self._capture_attempt_raw
         except Exception:
             allowed = False
         if not allowed:
@@ -127,6 +147,7 @@ class KrakenOrderEvidenceTransport:
         finally:
             self._capture_root = None
             self._capture_owner = None
+            self._capture_attempt_raw = None
             self._capture_lock.release()
 
     def _approved(self, scope):
@@ -263,7 +284,7 @@ def _capture_order_bundle(bundle_dir, transport):
     client_order_id.txt. They are never changed. No current runtime is inspected.
     """
     summary = _empty_capture_result()
-    manifest = {"schema": "kraken_order_capture_manifest_v1", "responses": [],
+    manifest = {"schema": "kraken_order_capture_manifest_v2", "responses": [],
                 "started_utc": _utc(), "status": "INCOMPLETE", "derived_files": {}}
     root = Path(bundle_dir).absolute()
     prepared = False
@@ -317,8 +338,10 @@ def _capture_order_bundle(bundle_dir, transport):
         if (not set(request).issubset({"pair", "type", "ordertype", "volume", "price", "cl_ord_id"})
                 or request.get("ordertype") not in {"market", "limit"} or request.get("type") not in {"buy", "sell"}):
             raise CaptureError("unsupported_prepared_order")
-        prepared = True
         manifest["prepared_source_hashes"] = {"journal.sqlite": _hash(journal_raw), "client_order_id.txt": _hash(client_raw)}
+        attempt_raw = _claim_capture_attempt(root, transport, manifest["prepared_source_hashes"])
+        manifest["capture_attempt_sha256"] = _hash(attempt_raw)
+        prepared = True
         manifest["order_request"] = request
         first = capture("query_orders_initial.json", lambda: transport.query_order(order_id))
         if set(first) != {order_id} or not isinstance(first[order_id], dict):
@@ -381,8 +404,16 @@ def verify_captured_bundle(bundle_dir):
         root = Path(bundle_dir).absolute()
         raw = _bundle_file(root / "capture_manifest.json", MAX_RESPONSE)
         manifest = parse_private_response(b'{"error":[],"result":' + raw + b'}')["result"]
-        if (manifest.get("schema") != "kraken_order_capture_manifest_v1"
+        if (manifest.get("schema") != "kraken_order_capture_manifest_v2"
                 or manifest.get("status") not in {"CAPTURED_CONSISTENT", "CAPTURED_INCONSISTENT"}):
+            return failed
+        attempt_raw = _bundle_file(root / "capture_attempt.json", 2048)
+        attempt = parse_private_response(b'{"error":[],"result":' + attempt_raw + b'}')["result"]
+        if (set(attempt) != {"schema", "attempt_id", "prepared_source_hashes"}
+                or attempt["schema"] != "kraken_capture_attempt_v1"
+                or str(uuid.UUID(attempt["attempt_id"])) != attempt["attempt_id"]
+                or manifest["capture_attempt_sha256"] != _hash(attempt_raw)
+                or _json(attempt["prepared_source_hashes"]) != _json(manifest["prepared_source_hashes"])):
             return failed
         prepared = manifest["prepared_source_hashes"]
         if set(prepared) != {"journal.sqlite", "client_order_id.txt"}:
@@ -473,6 +504,8 @@ def verify_captured_bundle(bundle_dir):
                 or metadata["asset_pairs.json"]["parameters"] != {"pair": manifest["order_request"]["pair"]}):
             return failed
         if _bundle_file(root / "capture_manifest.json", MAX_RESPONSE) != raw:
+            return failed
+        if _bundle_file(root / "capture_attempt.json", 2048) != attempt_raw:
             return failed
         if any(_hash(_bundle_file(root / name, MAX_RESPONSE)) != digest
                for name, digest in captured_hashes.items()):

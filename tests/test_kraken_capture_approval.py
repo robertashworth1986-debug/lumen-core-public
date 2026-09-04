@@ -472,7 +472,8 @@ def test_source_drift_after_http_blocks_saving_to_destination(tmp_path, monkeypa
     assert result["reasons"] == ["capture_manifest_not_persisted"]
     assert result["captured_response_count"] == 0 and len(session.calls) == 1
     assert status(gate, receipt_id) == "consumed"
-    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    assert before == {p.name: p.read_bytes() for p in root.iterdir() if p.name != "capture_attempt.json"}
+    assert (root / "capture_attempt.json").is_file()
     assert session.responses[0].closed
 
 

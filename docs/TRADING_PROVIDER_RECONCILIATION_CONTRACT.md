@@ -257,9 +257,46 @@ accounting, independent validation or permission to clear the pending journal.
 The trusted authenticated controller must still collect approval for the exact
 requests. Unknown fill IDs need a separately approved read-only discovery step
 and subsequent human review; the runner does not solve that by granting itself
-broader authority. Private ACLs, cross-process destination/nonce ownership,
+broader authority. Private ACLs, deployment verification of destination exclusion, nonce ownership,
 loaded-code/dependency verification and deployment remain outstanding. Tests use
 synthetic records, temporary receipts and fake HTTP only.
+
+## Persistent Destination Attempt Claim
+
+After validating a fresh two-file prepared export, capture now creates
+`capture_attempt.json` using exclusive creation and flushes it to storage before
+any request approval is consumed or HTTP is attempted. Concurrent processes that
+both passed the freshness check compete on this single filesystem operation.
+Only its successful owner proceeds; a loser writes no response or manifest.
+The marker contains a random attempt ID and hashes of the prepared files, not
+credentials, account IDs, order IDs or approval receipts.
+
+The marker is never deleted or reset by capture, including after success, HTTP
+failure, storage failure or process exit. A partial/empty marker also prevents
+reuse of that prepared directory. This is deliberate one-attempt ownership, not
+an expiring lock or automatic recovery. Operators must inspect partial evidence
+and consumed approvals before preparing any separately approved new export.
+It does not clear the original pending order journal or authorize another order.
+
+The active transport checks the exact marker bytes at destination checks,
+including after receipt consumption before HTTP and before every output write.
+Revocation, marker removal or replacement blocks further dispatch/writes. Such a
+change cannot undo an earlier provider response or restore spent approval.
+Manifest schema v2 includes the marker hash; the offline verifier requires its
+schema, canonical UUID, exact prepared hashes and unchanged bytes through final
+verification. Legacy v1 manifests do not pass this upgraded custody verifier;
+retain their original frozen verifier/package for historical inspection rather
+than silently relabeling them as v2.
+
+Tests cover a real two-process collision after both freshness checks, forced
+process exit immediately after claim, restart denial, marker corruption,
+fsync failure and marker removal after approval consumption. All HTTP is fake.
+This relies on a trusted private local filesystem with atomic exclusive-create
+semantics. It is not protection against a writer authorized to remove/rewrite
+private files, does not make check/dispatch atomic, and has not established
+network-filesystem or power-loss durability. Dedicated credential/nonce ownership
+across different directories and authenticated operator/account controls remain
+separate deployment prerequisites.
 
 ## Official References
 
