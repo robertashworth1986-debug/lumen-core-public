@@ -116,18 +116,30 @@ class CaptureRequestApproval:
     """
 
     def __init__(self, gate: ExternalActionGate, receipt_id: str, *, source_sha256: str,
-                 source_context_check=None):
+                 source_context_check=None, capture_directory=None):
         self._gate = gate
         self._receipt_id = receipt_id
         self._source_sha256 = source_sha256
         self._source_context_check = source_context_check
+        self._capture_directory = Path(capture_directory).absolute() if capture_directory is not None else None
 
     @classmethod
     def for_prepared_export(cls, gate, receipt_id, *, source_sha256, bundle_dir):
         """Bind an already-approved digest; never approve the current files here."""
         root = Path(bundle_dir).absolute()
         return cls(gate, receipt_id, source_sha256=source_sha256,
-                   source_context_check=partial(capture_source_context_sha256, root))
+                   source_context_check=partial(capture_source_context_sha256, root), capture_directory=root)
+
+    def check_destination(self, destination) -> bool:
+        """Validate the actual bundle argument against this approved context."""
+        try:
+            if (self._capture_directory is None
+                    or str(Path(destination).absolute()) != str(self._capture_directory)):
+                raise ValueError("destination_mismatch")
+            self._check_source()
+        except Exception:
+            raise ExternalActionGateError("Capture destination unavailable or not approved") from None
+        return True
 
     def _check_source(self):
         try:

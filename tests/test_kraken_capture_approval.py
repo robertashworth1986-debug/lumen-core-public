@@ -385,6 +385,7 @@ def test_real_context_survives_complete_four_request_capture(tmp_path, monkeypat
     receipts = [issued(gate, request, source=digest)[1] for request in requests]
     approvals = [CaptureRequestApproval.for_prepared_export(gate, receipt_id,
         source_sha256=digest, bundle_dir=root) for receipt_id in receipts]
+    client._destination_check = approvals[0].check_destination
     position = 0
     def check(request):
         return approvals[position].check(request)
@@ -421,3 +422,53 @@ def test_actual_source_context_files_are_required_in_reviewer_policy(tmp_path):
     prepared(export)
     digest = capture_source_context_sha256(export)
     assert len(digest) == 64 and digest == capture_source_context_sha256(export)
+
+
+def test_factory_rejects_capture_to_another_identical_export(tmp_path, monkeypatch):
+    import shutil
+    root, _ = context_export(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    shutil.copytree(root, other)
+    before = {p.name: p.read_bytes() for p in other.iterdir()}
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate, source=digest)
+    approval = CaptureRequestApproval.for_prepared_export(gate, receipt_id, source_sha256=digest, bundle_dir=root)
+    client, session, _ = transport(monkeypatch)
+    bind(client, approval)
+    client._destination_check = approval.check_destination
+    result = module.capture_order_bundle(other, client)
+    assert result["reasons"] == ["capture_destination_not_approved"]
+    assert not session.calls and status(gate, receipt_id) == "approved"
+    assert before == {p.name: p.read_bytes() for p in other.iterdir()}
+
+
+def test_unbound_adapter_cannot_approve_a_destination(tmp_path):
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    approval, _ = issued(gate)
+    with pytest.raises(ExternalActionGateError, match="^Capture destination unavailable or not approved$"):
+        approval.check_destination(tmp_path)
+
+
+def test_source_drift_after_http_blocks_saving_to_destination(tmp_path, monkeypatch):
+    root, source = context_export(tmp_path, monkeypatch)
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    _, receipt_id = issued(gate, source=digest)
+    approval = CaptureRequestApproval.for_prepared_export(gate, receipt_id, source_sha256=digest, bundle_dir=root)
+    client, session, _ = transport(monkeypatch)
+    bind(client, approval)
+    client._destination_check = approval.check_destination
+    original = session.post
+    def drift(url, **kwargs):
+        response = original(url, **kwargs)
+        (source / "governance/__init__.py").write_text("# revoked source context\n")
+        return response
+    session.post = drift
+    result = module.capture_order_bundle(root, client)
+    assert result["reasons"] == ["capture_manifest_not_persisted"]
+    assert result["captured_response_count"] == 0 and len(session.calls) == 1
+    assert status(gate, receipt_id) == "consumed"
+    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    assert session.responses[0].closed

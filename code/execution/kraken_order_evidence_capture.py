@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -37,6 +37,7 @@ REASONS = {
     "unsupported_prepared_order", "captured_order_identity_mismatch", "captured_order_not_terminal",
     "captured_fill_set_invalid", "captured_fill_set_mismatch", "order_changed_during_capture",
     "prepared_export_changed", "aggregate_response_too_large", "single_use_capture_approval_required",
+    "capture_destination_not_approved", "capture_transport_in_use",
 }
 
 
@@ -72,7 +73,8 @@ class KrakenOrderEvidenceTransport:
     A missing consumer denies dispatch. Hooks are trusted controller boundaries,
     not proof of human consent by themselves; use the receipt-store adapter.
     """
-    def __init__(self, *, api_key, api_secret, approval_check, approval_consume=None):
+    def __init__(self, *, api_key, api_secret, approval_check, approval_consume=None,
+                 destination_check=None):
         if (not isinstance(api_key, str) or not api_key or not isinstance(api_secret, str)
                 or not api_secret or not callable(approval_check)):
             raise CaptureError("capture_configuration_invalid")
@@ -85,6 +87,10 @@ class KrakenOrderEvidenceTransport:
             raise CaptureError("capture_configuration_invalid")
         self._approve = approval_check
         self._consume = approval_consume
+        self._destination_check = destination_check
+        self._capture_lock = threading.Lock()
+        self._capture_root = None
+        self._capture_owner = None
         self._fingerprint = _hash(api_key.encode())
         self._nonce = 0
         self._lock = threading.Lock()
@@ -93,6 +99,32 @@ class KrakenOrderEvidenceTransport:
 
     def close(self):
         self._session.close()
+
+    def require_capture_destination(self, root):
+        try:
+            root = Path(root).absolute()
+            allowed = (self._capture_root is not None and str(root) == str(self._capture_root)
+                       and self._capture_owner == threading.get_ident()
+                       and callable(self._destination_check)
+                       and self._destination_check(str(root)) is True)
+        except Exception:
+            allowed = False
+        if not allowed:
+            raise CaptureError("capture_destination_not_approved")
+
+    @contextmanager
+    def capture_destination(self, root):
+        if not self._capture_lock.acquire(blocking=False):
+            raise CaptureError("capture_transport_in_use")
+        try:
+            self._capture_root = Path(root).absolute()
+            self._capture_owner = threading.get_ident()
+            self.require_capture_destination(self._capture_root)
+            yield
+        finally:
+            self._capture_root = None
+            self._capture_owner = None
+            self._capture_lock.release()
 
     def _approved(self, scope):
         try:
@@ -147,6 +179,8 @@ class KrakenOrderEvidenceTransport:
                  "credential_sha256": self._fingerprint}
         try:
             with self._lock:
+                if self._capture_root is not None:
+                    self.require_capture_destination(self._capture_root)
                 if not self._approved(scope):
                     raise CaptureError("exact_capture_approval_required")
                 data = dict(parameters)
@@ -170,6 +204,8 @@ class KrakenOrderEvidenceTransport:
                     consumed = False
                 if not consumed:
                     raise CaptureError("single_use_capture_approval_required")
+                if self._capture_root is not None:
+                    self.require_capture_destination(self._capture_root)
                 started = _utc()
                 options = {"headers": headers, "timeout": (10, 20), "allow_redirects": False,
                            "verify": True, "stream": True}
@@ -197,23 +233,40 @@ class KrakenOrderEvidenceTransport:
             raise CaptureError("capture_transport_failed") from None
 
 
+def _empty_capture_result():
+    return {"schema": "kraken_order_capture_result_v1", "status": "BLOCKED",
+            "consistent": False, "reasons": [], "captured_response_count": 0,
+            "execution_authorized": False, "journal_clear_authorized": False,
+            "accounting_complete": False, "provider_authenticity_verified": False,
+            "credential_permissions_verified": False}
+
+
 def capture_order_bundle(bundle_dir, transport):
+    """Require an approved destination and exclusive transport lease for capture."""
+    try:
+        with transport.capture_destination(bundle_dir):
+            return _capture_order_bundle(bundle_dir, transport)
+    except CaptureError as exc:
+        reason = str(exc) if str(exc) in REASONS else "capture_failed"
+    except Exception:
+        reason = "capture_destination_not_approved"
+    return {**_empty_capture_result(), "reasons": [reason]}
+
+
+def _capture_order_bundle(bundle_dir, transport):
     """Fill a prepared private export once, retaining partial evidence on failure.
 
     The directory must initially contain only a clean journal.sqlite and its
     client_order_id.txt. They are never changed. No current runtime is inspected.
     """
-    summary = {"schema": "kraken_order_capture_result_v1", "status": "BLOCKED",
-               "consistent": False, "reasons": [], "captured_response_count": 0,
-               "execution_authorized": False, "journal_clear_authorized": False,
-               "accounting_complete": False, "provider_authenticity_verified": False,
-               "credential_permissions_verified": False}
+    summary = _empty_capture_result()
     manifest = {"schema": "kraken_order_capture_manifest_v1", "responses": [],
                 "started_utc": _utc(), "status": "INCOMPLETE", "derived_files": {}}
     root = Path(bundle_dir).absolute()
     prepared = False
 
     def save(name, raw):
+        transport.require_capture_destination(root)
         with (root / name).open("xb") as handle:
             handle.write(raw)
             handle.flush()
@@ -235,6 +288,7 @@ def capture_order_bundle(bundle_dir, transport):
         return parsed["result"]
 
     try:
+        transport.require_capture_destination(root)
         if {path.name for path in root.iterdir()} != {"journal.sqlite", "client_order_id.txt"}:
             raise CaptureError("fresh_prepared_export_required")
         journal_raw = _bundle_file(root / "journal.sqlite", 64_000_000)

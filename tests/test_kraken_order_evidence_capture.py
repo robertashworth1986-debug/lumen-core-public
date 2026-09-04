@@ -72,7 +72,7 @@ def transport(monkeypatch, approval=None):
     approve = approval if approval is not None else Mock(return_value=True)
     client = module.KrakenOrderEvidenceTransport(api_key="SYNTHETIC_KEY_ONLY",
         api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode(), approval_check=approve,
-        approval_consume=Mock(return_value=True))
+        approval_consume=Mock(return_value=True), destination_check=Mock(return_value=True))
     return client, session, approve
 
 
@@ -119,6 +119,92 @@ def test_approved_capture_flows_into_existing_offline_reviewer_without_clearing(
     for flag in ("execution_authorized", "journal_clear_authorized", "accounting_complete",
                  "provider_authenticity_verified", "credential_permissions_verified"):
         assert result[flag] is False
+
+
+@pytest.mark.parametrize("value", [None, False, 1, "true", {"approved": True}, "exception"])
+def test_destination_approval_is_required_before_reads_writes_or_http(tmp_path, monkeypatch, value):
+    prepared(tmp_path)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    client, session, approval = transport(monkeypatch)
+    client._destination_check = (None if value is None else
+        Mock(side_effect=OSError("PRIVATE_PATH")) if value == "exception" else Mock(return_value=value))
+    result = module.capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["capture_destination_not_approved"]
+    assert not session.calls and client._capture_root is None
+    approval.assert_not_called()
+    client._consume.assert_not_called()
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    client._destination_check = Mock(return_value=True)
+    assert module.capture_order_bundle(tmp_path, client)["consistent"]
+
+
+def test_private_capture_helper_cannot_bypass_destination_lease(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    result = module._capture_order_bundle(tmp_path, client)
+    assert result["reasons"] == ["capture_destination_not_approved"]
+    assert not session.calls and not (tmp_path / "capture_manifest.json").exists()
+
+
+def test_revoked_destination_after_consumption_stops_dispatch_and_writes(tmp_path, monkeypatch):
+    prepared(tmp_path)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    client, session, _ = transport(monkeypatch)
+    consumed = []
+    def consume(scope):
+        consumed.append(scope)
+        client._destination_check = Mock(return_value=False)
+        return True
+    client._consume = consume
+    result = module.capture_order_bundle(tmp_path, client)
+    assert not result["consistent"] and result["captured_response_count"] == 0
+    assert len(consumed) == 1 and not session.calls
+    assert result["reasons"] == ["capture_manifest_not_persisted"]
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def test_same_transport_cannot_capture_two_bundles_concurrently(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    prepared(tmp_path)
+    client, session, _ = transport(monkeypatch)
+    entered, release = Event(), Event()
+    original = session.post
+    def wait_first(url, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return original(url, **kwargs)
+    session.post = wait_first
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(module.capture_order_bundle, tmp_path, client)
+        try:
+            assert entered.wait(10)
+            duplicate = module.capture_order_bundle(tmp_path, client)
+            assert duplicate["reasons"] == ["capture_transport_in_use"]
+        finally:
+            release.set()
+        assert future.result(timeout=15)["consistent"]
+    assert len(session.calls) == 4 and client._capture_root is None
+
+
+def test_destination_guard_never_accepts_another_root_within_lease(tmp_path, monkeypatch):
+    client, _, _ = transport(monkeypatch)
+    with client.capture_destination(tmp_path):
+        with pytest.raises(module.CaptureError, match="capture_destination_not_approved"):
+            client.require_capture_destination(tmp_path / "other")
+
+
+def test_another_thread_cannot_borrow_an_active_capture_destination(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    client, session, approval = transport(monkeypatch)
+    with client.capture_destination(tmp_path):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(client.query_order, "fixture-order")
+            with pytest.raises(module.CaptureError, match="capture_destination_not_approved"):
+                future.result(timeout=10)
+    approval.assert_not_called()
+    assert not session.calls
 
 
 @pytest.mark.parametrize("approval", [False, 1, "true", None, {"approved": True}])
