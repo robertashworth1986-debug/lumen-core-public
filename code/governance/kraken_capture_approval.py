@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import uuid
 from functools import partial
 from pathlib import Path
@@ -163,3 +164,102 @@ class CaptureRequestApproval:
         # restoring a spent receipt if the source changed while waiting.
         self._check_source()
         return True
+
+
+class ApprovedCaptureSequence:
+    """One non-resumable bundle attempt using distinct, already-issued receipts.
+
+    The caller authenticates the human and owns credentials, ACLs and the store.
+    This is local controller wiring, not a deployed approval or discovery service.
+    """
+
+    def __init__(self, gate, receipt_ids, *, source_sha256, bundle_dir):
+        if (type(receipt_ids) not in (list, tuple) or not 3 <= len(receipt_ids) <= 53
+                or any(type(value) is not str or not re.fullmatch(r"[0-9a-f]{64}", value)
+                       for value in receipt_ids)
+                or len(set(receipt_ids)) != len(receipt_ids)
+                or type(source_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", source_sha256)):
+            raise ExternalActionGateError("Invalid capture approval sequence")
+        self._root = Path(bundle_dir).absolute()
+        self._approvals = tuple(CaptureRequestApproval.for_prepared_export(
+            gate, value, source_sha256=source_sha256, bundle_dir=self._root) for value in receipt_ids)
+        self._position = 0
+        self._started = False
+        self._owner = None
+        self._start_lock = threading.Lock()
+
+    def _active(self):
+        if self._owner != threading.get_ident():
+            raise ExternalActionGateError("Capture sequence is not active on this thread")
+
+    def _current(self):
+        self._active()
+        if self._position >= len(self._approvals):
+            raise ExternalActionGateError("No remaining capture request approval")
+        return self._approvals[self._position]
+
+    def _check(self, scope):
+        return self._current().check(scope)
+
+    def _consume(self, scope):
+        result = self._current().consume(scope)
+        if result is not True:
+            raise ExternalActionGateError("Capture approval consumption not confirmed")
+        self._position += 1
+        return result
+
+    def _destination(self, root):
+        self._active()
+        # All receipts share this context. Final writes still need its guard
+        # after the final request has exhausted the ordered receipt list.
+        return self._approvals[0].check_destination(root)
+
+    def run(self, *, api_key, api_secret):
+        """Never retain credentials on this object or reuse a started attempt."""
+        result = {"schema": "kraken_approved_capture_sequence_v1", "status": "BLOCKED",
+                  "consistent": False, "capture_custody_verified": False, "reasons": [],
+                  "planned_request_count": len(self._approvals), "completed_request_approvals": 0,
+                  "receipt_audit_required": True, "execution_authorized": False,
+                  "journal_clear_authorized": False, "accounting_complete": False,
+                  "provider_authenticity_verified": False}
+        with self._start_lock:
+            if self._started:
+                return {**result, "reasons": ["capture_sequence_already_started"]}
+            self._started = True
+            self._owner = threading.get_ident()
+        transport = None
+        try:
+            from execution.kraken_order_evidence_capture import (
+                KrakenOrderEvidenceTransport, capture_order_bundle, verify_captured_bundle)
+            self._destination(self._root)
+            transport = KrakenOrderEvidenceTransport(
+                api_key=api_key, api_secret=api_secret, approval_check=self._check,
+                approval_consume=self._consume, destination_check=self._destination)
+            capture = capture_order_bundle(self._root, transport)
+            result["capture_status"] = capture["status"]
+            if capture["consistent"] is not True:
+                result["reasons"] = list(capture["reasons"])
+            elif self._position != len(self._approvals):
+                result["reasons"] = ["capture_approval_sequence_not_exhausted"]
+            else:
+                self._destination(self._root)
+                review = verify_captured_bundle(self._root)
+                self._destination(self._root)
+                if review.get("capture_custody_verified") is True and review.get("consistent") is True:
+                    result.update(status="CAPTURED_CONSISTENT", consistent=True,
+                                  capture_custody_verified=True,
+                                  capture_manifest_sha256=review["capture_manifest_sha256"])
+                else:
+                    result["reasons"] = ["capture_custody_unverified"]
+        except Exception:
+            result["reasons"] = ["capture_sequence_failed"]
+        finally:
+            result["completed_request_approvals"] = self._position
+            if transport is not None:
+                try:
+                    transport.close()
+                except Exception:
+                    result.update(status="BLOCKED", consistent=False, receipt_audit_required=True,
+                                  reasons=["capture_transport_close_failed"])
+            self._owner = None
+        return result

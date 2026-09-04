@@ -226,6 +226,41 @@ certify accounting completeness, clear the journal or grant execution authority.
 4. Establish an operator-reviewed, durable reconciliation transition that cannot duplicate an order, discard partial exposure or erase unresolved events. No such clearing transition is implemented here.
 5. Exercise the complete capture/reconcile/recovery flow against approved real evidence and independent replay before promotion. Synthetic test passes are not provider validation.
 
+## One-Attempt Approval Sequence
+
+`ApprovedCaptureSequence` in the existing governance adapter wires the source,
+destination and per-request receipt hooks to the capture transport. It accepts
+3-53 distinct already-issued receipt IDs in exact request order, one approved
+source-context digest and one private bundle destination. It performs no receipt
+issuance, credential discovery, portal login or live-order operation. Credentials
+are explicit arguments to `run`, not retained on the sequence object.
+
+The runner routes both checks and consumption to the current receipt and advances
+only after confirmed consumption. It rejects reordered or missing approvals at
+the first scope mismatch and will not discover/approve new fill IDs. Initial and
+final identical order reads still require separate receipts. A complete attempt
+requires every planned receipt to be used and the existing offline custody check
+to pass, with source/destination checks around that verification. Connections are
+closed in the terminal path; close failures are reported as blocked.
+
+Each runner instance is one-attempt, not resumable: concurrent or repeated calls
+are denied, even after initialization failure. It never restores spent receipts,
+restarts the capture or overwrites partial exports. The private receipt store and
+fresh-export checks remain authoritative across new instances/processes.
+`completed_request_approvals` counts consumption callbacks that returned success;
+it is NOT an authoritative count of consumed database rows if a callback failed
+after committing. A returned BLOCKED result requires receipt-store and partial-file
+review, not automatic retry. `receipt_audit_required` remains true even on local
+success. File custody is not operator authentication, account ownership, complete
+accounting, independent validation or permission to clear the pending journal.
+
+The trusted authenticated controller must still collect approval for the exact
+requests. Unknown fill IDs need a separately approved read-only discovery step
+and subsequent human review; the runner does not solve that by granting itself
+broader authority. Private ACLs, cross-process destination/nonce ownership,
+loaded-code/dependency verification and deployment remain outstanding. Tests use
+synthetic records, temporary receipts and fake HTTP only.
+
 ## Official References
 
 Checked September 3, 2026:

@@ -21,7 +21,10 @@ from urllib.parse import urlencode
 
 import requests
 
-from order_submission_journal import _bundle_file, parse_private_response, reconcile_bundle
+if __package__:
+    from .order_submission_journal import _bundle_file, parse_private_response, reconcile_bundle
+else:
+    from order_submission_journal import _bundle_file, parse_private_response, reconcile_bundle
 
 
 ORIGIN = "https://api.kraken.com"

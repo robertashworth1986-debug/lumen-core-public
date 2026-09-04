@@ -1,4 +1,5 @@
 """Real receipt-store/transport integration, synthetic credentials and fake HTTP."""
+import base64
 import hashlib
 import json
 import sqlite3
@@ -13,8 +14,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from governance.external_action_gate import ExternalActionGate, ExternalActionGateError, build_receipt_claims
-from governance.kraken_capture_approval import CaptureRequestApproval, capture_request_bindings, capture_source_context_sha256
-from test_kraken_order_evidence_capture import module, prepared, transport
+from governance.kraken_capture_approval import (
+    ApprovedCaptureSequence, CaptureRequestApproval, capture_request_bindings, capture_source_context_sha256)
+from test_kraken_order_evidence_capture import Session, module, prepared, transport
 
 
 SOURCE = "b" * 64
@@ -472,3 +474,154 @@ def test_source_drift_after_http_blocks_saving_to_destination(tmp_path, monkeypa
     assert status(gate, receipt_id) == "consumed"
     assert before == {p.name: p.read_bytes() for p in root.iterdir()}
     assert session.responses[0].closed
+
+
+def sequence_fixture(tmp_path, monkeypatch, variant="filled"):
+    root, _ = context_export(tmp_path, monkeypatch)
+    session = Session()
+    session.close = Mock()
+    monkeypatch.setattr(module.requests, "Session", lambda: session)
+    if variant == "unfilled":
+        session.values[2]["fixture-order"].update(status="canceled", vol_exec="0", cost="0", fee="0", trades=[])
+        session.values[3].clear()
+    requests = [scope()]
+    if variant != "unfilled":
+        requests.append(scope("/0/private/QueryTrades", {
+            "txid": ",".join(session.values[2]["fixture-order"]["trades"]),
+            "trades": "false", "rebase_multiplier": "base"}))
+    requests += [scope("/0/public/AssetPairs", {"pair": session.values[0]["pair"]}), scope()]
+    if variant == "wrong_order":
+        requests = requests[1:] + requests[:1]
+    elif variant == "missing_batch":
+        requests.pop(1)
+    elif variant == "extra":
+        requests.append(scope())
+    elif variant == "unknown_fills":
+        requests[1]["parameters"]["txid"] = "previously-approved-other-fill"
+    digest = capture_source_context_sha256(root)
+    gate = ExternalActionGate(tmp_path / "approvals.sqlite")
+    receipt_ids = [issued(gate, request, source=digest)[1] for request in requests]
+    runner = ApprovedCaptureSequence(gate, receipt_ids, source_sha256=digest, bundle_dir=root)
+    return root, gate, receipt_ids, runner, session
+
+
+def run_sequence(runner):
+    return runner.run(api_key="SYNTHETIC_KEY_ONLY", api_secret=base64.b64encode(b"SYNTHETIC_SECRET_ONLY").decode())
+
+
+@pytest.mark.parametrize("variant,count", [("filled", 4), ("unfilled", 3)])
+def test_sequence_runs_existing_capture_with_exact_receipts_and_closes(tmp_path, monkeypatch, variant, count):
+    root, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch, variant)
+    receipts.reverse()  # Caller aliases cannot reorder an already-created plan.
+    result = run_sequence(runner)
+    assert result["status"] == "CAPTURED_CONSISTENT" and result["consistent"]
+    assert result["capture_custody_verified"]
+    assert result["completed_request_approvals"] == count == len(session.calls)
+    assert all(status(gate, receipt) == "consumed" for receipt in receipts)
+    assert module.verify_captured_bundle(root)["capture_custody_verified"]
+    session.close.assert_called_once()
+    assert result["execution_authorized"] is False and result["accounting_complete"] is False
+    raw = json.dumps(result)
+    assert str(root) not in raw and "SYNTHETIC" not in raw and "fixture-order" not in raw
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    assert run_sequence(runner)["reasons"] == ["capture_sequence_already_started"]
+    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    assert len(session.calls) == count
+
+
+@pytest.mark.parametrize("variant,count", [("wrong_order", 0), ("missing_batch", 1), ("unknown_fills", 1)])
+def test_sequence_stops_at_first_unapproved_request_without_issuing_more(tmp_path, monkeypatch, variant, count):
+    _, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch, variant)
+    result = run_sequence(runner)
+    assert result["status"] == "BLOCKED" and result["reasons"] == ["exact_capture_approval_required"]
+    assert len(session.calls) == count == result["completed_request_approvals"]
+    assert sum(status(gate, receipt) == "consumed" for receipt in receipts) == count
+    assert result["receipt_audit_required"] is True
+    session.close.assert_called_once()
+
+
+def test_sequence_does_not_call_a_partial_plan_complete(tmp_path, monkeypatch):
+    _, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch, "extra")
+    result = run_sequence(runner)
+    assert result["status"] == "BLOCKED"
+    assert result["reasons"] == ["capture_approval_sequence_not_exhausted"]
+    assert len(session.calls) == 4 and status(gate, receipts[-1]) == "approved"
+
+
+@pytest.mark.parametrize("receipts", [[], ["a" * 64] * 3, ["a" * 64] * 54,
+    ["a" * 64, "b" * 64], [True, "a" * 64, "b" * 64], "a" * 64,
+    ["a" * 64, "b" * 64, "NOT_AN_ID"]])
+def test_sequence_rejects_malformed_duplicate_or_unbounded_receipts(tmp_path, receipts):
+    with pytest.raises(ExternalActionGateError, match="Invalid capture approval sequence"):
+        ApprovedCaptureSequence(None, receipts, source_sha256=SOURCE, bundle_dir=tmp_path)
+
+
+def test_failed_sequence_does_not_retry_or_restore_consumed_approval(tmp_path, monkeypatch):
+    _, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    session.on_request = Mock(side_effect=OSError("PRIVATE_CONNECTION_DETAIL"))
+    result = run_sequence(runner)
+    assert result["status"] == "BLOCKED" and result["completed_request_approvals"] == 1
+    assert status(gate, receipts[0]) == "consumed" and len(session.calls) == 1
+    assert run_sequence(runner)["reasons"] == ["capture_sequence_already_started"]
+    assert len(session.calls) == 1 and "PRIVATE" not in json.dumps(result)
+    session.close.assert_called_once()
+
+
+def test_close_failure_is_reported_without_leaking_details(tmp_path, monkeypatch):
+    _, _, _, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    session.close.side_effect = OSError("PRIVATE_CLOSE_DETAIL")
+    result = run_sequence(runner)
+    assert result["status"] == "BLOCKED" and not result["consistent"]
+    assert result["reasons"] == ["capture_transport_close_failed"]
+    assert "PRIVATE" not in json.dumps(result)
+
+
+def test_sequence_cannot_run_concurrently_or_twice(tmp_path, monkeypatch):
+    from threading import Event
+    _, _, _, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    entered, release = Event(), Event()
+    original = session.post
+    def wait_once(url, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(15)
+        return original(url, **kwargs)
+    session.post = wait_once
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(run_sequence, runner)
+        try:
+            assert entered.wait(15)
+            assert run_sequence(runner)["reasons"] == ["capture_sequence_already_started"]
+        finally:
+            release.set()
+        assert future.result(timeout=20)["consistent"]
+    assert len(session.calls) == 4
+
+
+def test_sequence_hooks_are_not_callable_outside_the_active_run(tmp_path, monkeypatch):
+    root, _, _, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    for call in (lambda: runner._check(scope()), lambda: runner._consume(scope()),
+                 lambda: runner._destination(root)):
+        with pytest.raises(ExternalActionGateError, match="not active"):
+            call()
+    assert not session.calls
+
+
+@pytest.mark.parametrize("damage", ["failed_verification", "source_drift"])
+def test_sequence_rechecks_custody_and_source_before_success(tmp_path, monkeypatch, damage):
+    import execution.kraken_order_evidence_capture as capture_module
+    _, gate, receipts, runner, session = sequence_fixture(tmp_path, monkeypatch)
+    original = capture_module.verify_captured_bundle
+    def verify(root):
+        review = original(root)
+        assert review["capture_custody_verified"]
+        if damage == "source_drift":
+            (tmp_path / "source/governance/__init__.py").write_text("# changed during verification\n")
+            return review
+        return {"capture_custody_verified": False, "consistent": False}
+    monkeypatch.setattr(capture_module, "verify_captured_bundle", verify)
+    result = run_sequence(runner)
+    assert result["status"] == "BLOCKED" and not result["consistent"]
+    assert result["receipt_audit_required"] is True
+    assert len(session.calls) == 4 and all(status(gate, receipt) == "consumed" for receipt in receipts)
+    session.close.assert_called_once()
