@@ -1,7 +1,8 @@
 """Email resume dispatcher.
 
-Takes scored opportunities from the email opportunity queue and sends an updated
-resume package to matching contacts using SMTP.
+Builds local review candidates from the email opportunity queue. Legacy SMTP
+and Outlook delivery are disabled: these candidates have no recipient-bound
+approval, and the historical resume attachments are not cleared for release.
 
 Outputs:
   out/opportunities/email/outbound_resume_dispatch_latest.json
@@ -9,18 +10,13 @@ Outputs:
   out/opportunities/email/outbound_resume_dispatch_ledger.jsonl
   out/ops/email_resume_dispatcher/email_resume_dispatch_manifest_latest.json
 
-Environment (primary source, no secrets committed):
-  LUMA_SMTP_HOST
-  LUMA_SMTP_PORT            (optional, default 587)
-  LUMA_SMTP_USER            (optional)
-  LUMA_SMTP_PASSWORD        (optional)
-  LUMA_SMTP_FROM            (optional; falls back to company email)
-  LUMA_SMTP_STARTTLS        (optional, default true)
-  LUMA_SMTP_USE_SSL         (optional, default false)
+No SMTP credentials are loaded by the review cycle. Environment credentials
+and a generic unlock token cannot authorize this legacy dispatch path.
 
 Safety:
   - Does not resend the same opportunity id once marked sent.
-  - Supports --dry-run for non-destructive validation.
+  - Requires --dry-run; no external delivery or automatic resume attachment.
+  - Final reviewed packets must use the governed action-time approval workflow.
 """
 
 from __future__ import annotations
@@ -30,17 +26,12 @@ import hashlib
 import json
 import os
 import re
-import smtplib
-import ssl
 import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 from pathlib import Path
 from typing import Any
-
-from application_context_resolver import load_application_profile
-
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_EMAIL = ROOT / "out" / "opportunities" / "email"
@@ -66,6 +57,10 @@ KNOWN_ENV_FILES = [
 ]
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+DELIVERY_BLOCK_REASON = (
+    "legacy_resume_delivery_disabled: use a reviewed target-specific packet "
+    "and fresh recipient-specific approval through the governed outreach workflow"
+)
 
 
 def now_iso() -> str:
@@ -199,28 +194,7 @@ def load_smtp_config() -> dict[str, Any]:
 
 
 def smtp_send(message: EmailMessage, smtp_cfg: dict[str, Any]) -> None:
-    host = str(smtp_cfg.get("host") or "")
-    port = safe_int(smtp_cfg.get("port"), 587)
-    user = str(smtp_cfg.get("user") or "")
-    password = str(smtp_cfg.get("password") or "")
-    starttls = bool(smtp_cfg.get("starttls", True))
-    use_ssl = bool(smtp_cfg.get("use_ssl", False))
-
-    if use_ssl:
-        with smtplib.SMTP_SSL(host=host, port=port, timeout=45, context=ssl.create_default_context()) as server:
-            if user:
-                server.login(user, password)
-            server.send_message(message)
-        return
-
-    with smtplib.SMTP(host=host, port=port, timeout=45) as server:
-        server.ehlo()
-        if starttls:
-            server.starttls(context=ssl.create_default_context())
-            server.ehlo()
-        if user:
-            server.login(user, password)
-        server.send_message(message)
+    raise RuntimeError(DELIVERY_BLOCK_REASON)
 
 
 def build_subject(row: dict[str, Any]) -> str:
@@ -231,28 +205,7 @@ def build_subject(row: dict[str, Any]) -> str:
 
 
 def outlook_send(*, recipient: str, subject: str, body: str) -> dict[str, Any]:
-    try:
-        import win32com.client  # type: ignore
-    except Exception as exc:
-        raise RuntimeError(f"outlook_com_import_failed:{exc}")
-
-    try:
-        app = win32com.client.Dispatch("Outlook.Application")
-        mail = app.CreateItem(0)
-        mail.To = recipient
-        mail.Subject = subject
-        mail.Body = body
-
-        if RESUME_MD_PATH.exists():
-            mail.Attachments.Add(str(RESUME_MD_PATH))
-        if RESUME_PDF_PATH.exists():
-            mail.Attachments.Add(str(RESUME_PDF_PATH))
-
-        mail.Send()
-        synthetic_id = make_msgid(domain="outlook.local")
-        return {"ok": True, "message_id": synthetic_id}
-    except Exception as exc:
-        raise RuntimeError(f"outlook_com_send_failed:{exc}")
+    raise RuntimeError(DELIVERY_BLOCK_REASON)
 
 
 def truth_snippet() -> dict[str, Any]:
@@ -277,9 +230,10 @@ def build_body(profile: dict[str, Any], truth: dict[str, Any], row: dict[str, An
     pi = profile.get("pi", {}) if isinstance(profile, dict) else {}
 
     name = str(pi.get("name") or company.get("founder_pi") or "Robert BabyRay Ashworth")
-    title = str(pi.get("title") or company.get("founder_role") or "Principal Quant Systems Engineer")
-    email = str(company.get("email") or "robertashworth4444@gmail.com")
-    phone = str(company.get("phone") or "615-438-2502")
+    title = str(pi.get("title") or company.get("founder_role") or "")
+    # An absent canonical contact must block a send rather than leak back to a stale mailbox.
+    email = str(company.get("email") or "").strip()
+    phone = str(company.get("phone") or "")
     website = str(company.get("website") or "https://lumen-core.ai")
 
     opp_type = str(row.get("opportunity_type") or "opportunity")
@@ -288,22 +242,18 @@ def build_body(profile: dict[str, Any], truth: dict[str, Any], row: dict[str, An
     lines = [
         "Hello,",
         "",
-        "I am sharing my updated resume package in response to this opportunity.",
+        "LOCAL REVIEW CANDIDATE - NOT APPROVED FOR DELIVERY",
+        "",
+        "A target-specific work sample and factual resume must be reviewed before outreach.",
         "",
         f"Opportunity type: {opp_type}",
         f"Opportunity fit score: {opp_score:.2f}",
         "",
-        "Current production truth snapshot:",
-        f"- Policy: {truth.get('policy', 'current_production_truth_only')}",
-        f"- Status: {truth.get('status', 'UNKNOWN')}",
-        f"- Chain entry SHA256: {truth.get('entry_sha256', '')}",
-        f"- Master valuation proxy USD: {truth.get('master_valuation_proxy_usd', 0.0):,.2f}",
-        f"- Valuation increment USD: {truth.get('valuation_increment_usd', 0.0):,.2f}",
-        f"- Opportunities total: {truth.get('opportunities_total', 0)}",
+        "Source hashes and internal scores do not establish production readiness,",
+        "commercial value, employment history, or independent validation.",
         "",
-        "Attached:",
-        "- Resume (markdown)",
-        "- Resume (pdf, when available)",
+        "Attachments: none. Historical generic resumes are excluded from this candidate.",
+        "Required: verified recipient, role-specific facts, reviewed attachments and exact approval.",
         "",
         "Thank you for your time.",
         "",
@@ -346,13 +296,6 @@ def make_message(
     body = build_body(profile, truth, row)
     message.set_content(body)
 
-    if RESUME_MD_PATH.exists():
-        md_text = RESUME_MD_PATH.read_text(encoding="utf-8", errors="ignore")
-        message.add_attachment(md_text.encode("utf-8"), maintype="text", subtype="plain", filename="RESUME_LUMENCORE.md")
-
-    if RESUME_PDF_PATH.exists():
-        message.add_attachment(RESUME_PDF_PATH.read_bytes(), maintype="application", subtype="pdf", filename="RESUME_LUMENCORE_ELITE.pdf")
-
     return message
 
 
@@ -380,13 +323,20 @@ def render_markdown(summary: dict[str, Any], queue_rows: list[dict[str, Any]]) -
 
 
 def run_cycle(*, min_fit_score: float, limit: int, dry_run: bool) -> dict[str, Any]:
+    if dry_run is not True:
+        raise RuntimeError(DELIVERY_BLOCK_REASON)
+
     OUT_EMAIL.mkdir(parents=True, exist_ok=True)
     OUT_OPS.mkdir(parents=True, exist_ok=True)
 
     queue_raw = read_json(EMAIL_QUEUE_PATH, [])
     queue_rows = [row for row in queue_raw if isinstance(row, dict)] if isinstance(queue_raw, list) else []
 
-    profile = load_application_profile()
+    # Read cached context only; resolving stale context may hydrate private env files.
+    context = read_json(ROOT / "out" / "ops" / "application_context" / "application_context_latest.json", {})
+    profile = context.get("application_profile", {}) if isinstance(context, dict) else {}
+    if not isinstance(profile, dict):
+        profile = {}
     truth = truth_snippet()
 
     state = read_json(STATE_PATH, {})
@@ -395,7 +345,8 @@ def run_cycle(*, min_fit_score: float, limit: int, dry_run: bool) -> dict[str, A
         sent_ids = []
     sent_set = set(str(x) for x in sent_ids)
 
-    smtp_cfg = load_smtp_config()
+    # Local review must not hydrate SMTP credentials or instantiate Outlook.
+    smtp_cfg: dict[str, Any] = {}
     sender = str(smtp_cfg.get("from_addr") or "").strip() or str((profile.get("company") or {}).get("email") or "").strip()
     smtp_ready = bool(str(smtp_cfg.get("host") or "").strip() and sender)
     outlook_ready = bool(smtp_cfg.get("use_outlook", False))
@@ -593,6 +544,9 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=20, help="Max opportunities to evaluate per cycle.")
     parser.add_argument("--dry-run", action="store_true", help="Build dispatch candidates but do not send SMTP mail.")
     args = parser.parse_args()
+
+    if not args.dry_run:
+        parser.error(DELIVERY_BLOCK_REASON + "; use --dry-run for local review")
 
     if args.once:
         summary = run_cycle(min_fit_score=args.min_fit_score, limit=args.limit, dry_run=args.dry_run)
