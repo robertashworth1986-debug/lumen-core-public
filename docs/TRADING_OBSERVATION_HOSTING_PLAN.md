@@ -22,6 +22,34 @@ The existing Windows monitor processes remain the active owners. Do not restart 
 
 Reviewer packaging now checks that the decision-driving policy, SLO and recovery bytes match their copied snapshots, and that policy/runtime configuration did not change during capture. It verifies the copied active history chain, terminal and sample count before creating a ZIP. A consistency failure replaces the latest success receipt with a blocked result; partial staging remains for diagnosis and is not a completed kit. Source hashes describe copied files, while runtime output remains a limited public projection bound to the captured raw-file hash. This does not make separately generated SLO/recovery receipts current or coherent automatically, and it does not repair a failed epoch.
 
+## Reviewer History Admission
+
+The reviewer-kit builder and returned-review intake now reject hash-correct SLO
+histories with invalid schemas, non-boolean health or authority fields, invalid
+cadence, nonfinite JSON values, unqualified or unrepresentable timestamps,
+misaligned or repeated buckets, reversed time, or failed declared-epoch admission.
+History capture is bounded to 1 MiB per line and 256 MiB total; JSON objects are
+bounded to 1 MiB. A configured epoch must match the copied configuration's hash,
+identity, start, active history, genesis and predecessor description. A summary
+cannot substitute an earlier start or a different predecessor.
+
+These checks run locally without executing returned reviewer code. The standalone
+`VERIFY_INPUTS.py` command remains a file-custody check only; its PASS must not be
+confused with the stricter returned-review intake or production acceptance. Legacy
+predecessor histories are checked for valid sample fields and chain continuity;
+they are not assigned invented epoch metadata. The current production-review
+policy requires explicit epoch configuration. Even `--allow-preliminary` does not
+permit a new kit with invalid history admission. Earlier diagnostic packages and
+original history files remain intact for investigation.
+
+The historical `fb38a526628a1f89d3b6b307f7a8492fa063e951` implementation validated
+epoch identity but did not compare an observation to the declared start. Its
+checked-in configuration specified `2026-08-22T23:45:00Z`, while the retained first
+row records `2026-08-22T23:44:55.514988Z`. This establishes a missing historical
+admission guard consistent with the 4.485012-second discrepancy; it does not prove
+which exact bytecode was running or the true wall-clock acquisition time. Do not
+rewrite either value or erase the row to obtain a passing result.
+
 ## Observation Input Recovery
 
 The observation supervisor captures runtime and child-status JSON with a 1 MiB read limit. Invalid encoding, duplicate members, nonfinite numbers, deep/malformed JSON, missing files and read failures produce fixed failure codes and a fresh BLOCKED heartbeat when the output remains writable. Invalid runtime input never starts the child. The normal loop can retry on its existing cadence after the input is repaired; this is not an automatic configuration repair or service restart.

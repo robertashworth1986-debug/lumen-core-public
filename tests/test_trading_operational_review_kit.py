@@ -327,6 +327,7 @@ def test_epoch_review_kit_carries_and_verifies_predecessor_anchor(tmp_path, monk
         "epoch_id": "provider_gate_v1",
         "status": "ACTIVE",
         "valid": True,
+        "started_utc": "2026-08-22T23:45:00Z",
         "active_history_path": active_relative.as_posix(),
         "genesis_previous_terminal_sha256": prior_terminal,
         "prior_history": {
@@ -582,6 +583,229 @@ def test_review_build_verifies_actual_history_not_only_slo_flags(tmp_path, monke
     assert result["status"] == "BLOCKED_INPUT_SNAPSHOT_INCONSISTENT"
     assert result["failed_checks"] == ["history_snapshot_unbound"]
     assert not (builder.OUTPUT_ROOT / "invalid_history.zip").exists()
+
+
+def rewrite_fixture_history(verifier, path, cores):
+    previous = verifier.ZERO_HASH
+    rows = []
+    for core in cores:
+        core = {key: value for key, value in core.items()
+                if key not in {"sample_sha256", "terminal_sha256"}}
+        core["previous_terminal_sha256"] = previous
+        sample_hash = verifier.sha256_value(core)
+        terminal = __import__("hashlib").sha256(f"{previous}|{sample_hash}".encode("ascii")).hexdigest()
+        rows.append({**core, "sample_sha256": sample_hash, "terminal_sha256": terminal})
+        previous = terminal
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return previous
+
+
+@pytest.mark.parametrize("failure", [
+    "schema", "health_string", "unsafe_integer", "authority_null", "interval_bool",
+    "interval_zero", "interval_large", "naive_time", "invalid_time", "offset_overflow",
+    "misaligned_bucket", "duplicate_bucket", "reverse_time", "nan", "infinity",
+    "before_epoch", "wrong_epoch", "missing_epoch_start", "invalid_epoch_start",
+])
+def test_hash_valid_invalid_history_cannot_become_reviewable(tmp_path, monkeypatch, failure):
+    builder, verifier, _, _ = configure(tmp_path, monkeypatch)
+    history = builder.ROOT / "out/ops/trading_production_slo_history.jsonl"
+    row = json.loads(history.read_text(encoding="utf-8"))
+    changes = {
+        "schema": ("schema", "other"), "health_string": ("healthy", "false"),
+        "unsafe_integer": ("unsafe_claim_observed", 0),
+        "authority_null": ("execution_authorized_observed", None),
+        "interval_bool": ("interval_seconds", True), "interval_zero": ("interval_seconds", 0),
+        "interval_large": ("interval_seconds", 86401),
+        "naive_time": ("observed_utc", "2026-08-20T00:00:00"),
+        "invalid_time": ("observed_utc", "not-a-timestamp"),
+        "offset_overflow": ("observed_utc", "0001-01-01T00:00:00+23:00"),
+        "misaligned_bucket": ("bucket_utc", "2026-08-20T00:00:01Z"),
+        "nan": ("extra", float("nan")), "infinity": ("extra", float("inf")),
+    }
+    if failure in changes:
+        key, value = changes[failure]
+        row[key] = value
+    rows = [row]
+    if failure in {"duplicate_bucket", "reverse_time"}:
+        other = dict(row)
+        if failure == "reverse_time":
+            other.update(observed_utc="2026-08-19T23:55:00Z", bucket_utc="2026-08-19T23:55:00Z")
+        rows.append(other)
+    slo = builder.load_object(builder.SLO_FILE)
+    if failure in {"before_epoch", "wrong_epoch", "missing_epoch_start", "invalid_epoch_start"}:
+        row["epoch_id"] = "fixture"
+        slo["epoch"] = {
+            "schema": "trading_production_slo_epoch_v1", "epoch_id": "fixture",
+            "valid": True, "started_utc": "2026-08-20T00:00:00Z",
+            "active_history_path": history.relative_to(builder.ROOT).as_posix(),
+            "genesis_previous_terminal_sha256": verifier.ZERO_HASH,
+        }
+        if failure == "before_epoch":
+            slo["epoch"]["started_utc"] = "2026-08-20T00:00:04.485012Z"
+        elif failure == "wrong_epoch":
+            row["epoch_id"] = "unrelated_epoch"
+        elif failure == "missing_epoch_start":
+            del slo["epoch"]["started_utc"]
+        else:
+            slo["epoch"]["started_utc"] = "not-a-timestamp"
+    terminal = rewrite_fixture_history(verifier, history, rows)
+    slo["history"]["terminal_sha256"] = terminal
+    slo["metrics"]["sample_count"] = len(rows)
+    write_json(builder.SLO_FILE, slo)
+    recovery = builder.load_object(builder.RECOVERY_FILE)
+    recovery["history_terminal_sha256"] = terminal
+    write_json(builder.RECOVERY_FILE, recovery)
+    with pytest.raises(ValueError, match="snapshot consistency"):
+        builder.build_kit(kit_id="invalid_admission", allow_preliminary=True)
+    result = builder.load_object(builder.RECEIPT_FILE)
+    assert result["reviewable_for_production"] is False
+    assert result["kit_built"] is False
+    assert not (builder.OUTPUT_ROOT / "invalid_admission.zip").exists()
+
+
+@pytest.mark.parametrize("raw", [b'{"x": NaN}', b'{"x": Infinity}', b'{"x": -Infinity}', b'{"x": 1e9999}'])
+def test_review_contract_rejects_nonfinite_json(tmp_path, raw):
+    contract = load_module(VERIFIER.with_name("VERIFY_TRADING_REVIEW_INPUTS.py"), "finite_review_contract")
+    path = tmp_path / "input.json"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError):
+        contract.load_object(path)
+
+
+@pytest.mark.parametrize("failure", ["health_string", "before_epoch", "missing_epoch"])
+def test_return_checks_admission_despite_a_consistent_manifest(tmp_path, monkeypatch, failure):
+    builder, verifier, _, output = configure(tmp_path, monkeypatch)
+    receipt = builder.build_kit(kit_id="return_admission")
+    kit = Path(receipt["kit_dir"])
+    history = kit / "snapshot/out/ops/trading_production_slo_history.jsonl"
+    row = json.loads(history.read_text(encoding="utf-8"))
+    context = builder.load_object(kit / "review_context.json")
+    if failure == "health_string":
+        row["healthy"] = "false"
+    elif failure == "before_epoch":
+        row["epoch_id"] = "fixture"
+        context["epoch"] = {
+            "schema": "trading_production_slo_epoch_v1", "epoch_id": "fixture",
+            "valid": True, "started_utc": "2026-08-20T00:00:04.485012Z",
+            "genesis_previous_terminal_sha256": verifier.ZERO_HASH,
+        }
+    else:
+        epoch_relative = "config/trading_production_slo_epoch_v1.json"
+        write_json(builder.ROOT / epoch_relative, {"schema": "fixture_not_an_epoch"})
+        write_json(kit / "snapshot" / epoch_relative, {"schema": "fixture_not_an_epoch"})
+        policy = builder.load_object(builder.POLICY_FILE)
+        policy["required_sources"].append(epoch_relative)
+        write_json(builder.POLICY_FILE, policy)
+    terminal = rewrite_fixture_history(verifier, history, [row])
+    write_json(kit / "review_context.json", context)
+    manifest = builder.load_object(kit / "input_manifest.json")
+    manifest.update(builder.manifest_for(kit))
+    manifest["reviewed_history_terminal_sha256"] = terminal
+    write_json(kit / "input_manifest.json", manifest)
+    result = verifier.verify_return(kit, output_file=output)
+    assert result["checks"]["manifest_valid"] is True
+    assert result["checks"]["history_chain_valid"] is False
+    assert result["independent_review_pass"] is False
+    assert result["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("failure", ["missing", "utf8", "array", "line_limit", "total_limit", "deep"])
+def test_history_capture_is_bounded_and_returns_failures(tmp_path, monkeypatch, failure):
+    builder, verifier, _, _ = configure(tmp_path, monkeypatch)
+    history = builder.ROOT / "out/ops/trading_production_slo_history.jsonl"
+    original = history.read_bytes()
+    if failure == "missing":
+        history.unlink()
+    elif failure == "utf8":
+        history.write_bytes(b"\xff\n")
+    elif failure == "array":
+        history.write_text("[]\n", encoding="utf-8")
+    elif failure == "line_limit":
+        monkeypatch.setattr(verifier.INPUT_CONTRACT, "MAX_OBJECT_BYTES", 64)
+    elif failure == "total_limit":
+        monkeypatch.setattr(verifier.INPUT_CONTRACT, "MAX_HISTORY_BYTES", len(original) - 1)
+    else:
+        history.write_text("[" * 3000 + "]" * 3000 + "\n", encoding="utf-8")
+    result = verifier.verify_history(history)
+    assert result[0] is False
+    assert 1 <= len(result[3]) <= 20
+
+
+def test_review_object_capture_limit_is_enforced(tmp_path, monkeypatch):
+    contract = load_module(VERIFIER.with_name("VERIFY_TRADING_REVIEW_INPUTS.py"), "bounded_review_contract")
+    monkeypatch.setattr(contract, "MAX_OBJECT_BYTES", 16)
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps({"data": "x" * 100}), encoding="utf-8")
+    with pytest.raises(ValueError, match="capture limit"):
+        contract.load_object(path)
+
+
+def test_admission_accepts_offset_times_and_retains_negative_observations(tmp_path, monkeypatch):
+    builder, verifier, _, _ = configure(tmp_path, monkeypatch)
+    history = builder.ROOT / "out/ops/trading_production_slo_history.jsonl"
+    row = json.loads(history.read_text(encoding="utf-8"))
+    row.update(epoch_id="fixture", observed_utc="2026-08-19T19:00:00-05:00",
+               healthy=False, unsafe_claim_observed=True, execution_authorized_observed=False)
+    terminal = rewrite_fixture_history(verifier, history, [row])
+    epoch = {"schema": "trading_production_slo_epoch_v1", "epoch_id": "fixture", "valid": True,
+             "started_utc": "2026-08-20T00:00:00Z", "genesis_previous_terminal_sha256": verifier.ZERO_HASH}
+    before = history.read_bytes()
+    result = verifier.verify_history(history, epoch=epoch, require_epoch=True)
+    assert result[:3] == (True, terminal, 1)
+    assert result[3] == []
+    assert history.read_bytes() == before
+
+
+@pytest.mark.parametrize("failure", [None, "start", "epoch_id", "config_hash", "prior_count", "prior_bool", "missing_prior_field"])
+def test_declared_epoch_must_match_snapshot_config(tmp_path, monkeypatch, failure):
+    builder, verifier, _, _ = configure(tmp_path, monkeypatch)
+    epoch_relative = "config/trading_production_slo_epoch_v1.json"
+    config = {
+        "schema": "trading_production_slo_epoch_v1", "epoch_id": "fixture",
+        "started_utc": "2026-08-20T00:00:00Z",
+        "active_history_path": "out/ops/trading_production_slo_history.jsonl",
+        "genesis_previous_terminal_sha256": verifier.ZERO_HASH,
+        "prior_history_path": "out/ops/empty_predecessor.jsonl",
+        "prior_history_file_sha256": "a" * 64,
+        "prior_history_sample_count": 0,
+        "prior_history_terminal_sha256": verifier.ZERO_HASH,
+    }
+    write_json(builder.ROOT / epoch_relative, config)
+    epoch = {**config, "valid": True, "config_sha256": verifier.sha256_file(builder.ROOT / epoch_relative),
+             "prior_history": {"path": config["prior_history_path"], "file_sha256": "a" * 64,
+                               "sample_count": 0, "terminal_sha256": verifier.ZERO_HASH}}
+    if failure == "start":
+        epoch["started_utc"] = "2026-08-19T23:59:00Z"
+    elif failure == "epoch_id":
+        epoch["epoch_id"] = "other"
+    elif failure == "config_hash":
+        epoch["config_sha256"] = "b" * 64
+    elif failure == "prior_count":
+        epoch["prior_history"]["sample_count"] = 1
+    elif failure == "prior_bool":
+        epoch["prior_history"]["sample_count"] = False
+    elif failure == "missing_prior_field":
+        del epoch["prior_history"]["terminal_sha256"]
+    assert verifier.INPUT_CONTRACT.verify_epoch_binding(builder.ROOT, epoch) is (failure is None)
+    if failure is None:
+        return
+    history = builder.ROOT / config["active_history_path"]
+    row = json.loads(history.read_text(encoding="utf-8"))
+    row["epoch_id"] = epoch["epoch_id"]
+    terminal = rewrite_fixture_history(verifier, history, [row])
+    policy = builder.load_object(builder.POLICY_FILE)
+    policy["required_sources"].append(epoch_relative)
+    write_json(builder.POLICY_FILE, policy)
+    slo = builder.load_object(builder.SLO_FILE)
+    slo["epoch"] = epoch
+    slo["history"]["terminal_sha256"] = terminal
+    write_json(builder.SLO_FILE, slo)
+    recovery = builder.load_object(builder.RECOVERY_FILE)
+    recovery["history_terminal_sha256"] = terminal
+    write_json(builder.RECOVERY_FILE, recovery)
+    with pytest.raises(ValueError, match="epoch_snapshot_unbound"):
+        builder.build_kit(kit_id="unbound_epoch", allow_preliminary=True)
+    assert builder.load_object(builder.RECEIPT_FILE)["kit_built"] is False
 
 
 def test_standalone_rejects_empty_manifest(tmp_path, monkeypatch):

@@ -89,8 +89,9 @@ def verify_manifest(kit_dir: Path, manifest: dict[str, Any]) -> tuple[bool, str,
 def verify_history(
     path: Path,
     genesis_previous_sha256: str = ZERO_HASH,
+    *, epoch: dict[str, Any] | None = None, require_epoch: bool = False,
 ) -> tuple[bool, str, int, list[str]]:
-    return INPUT_CONTRACT.verify_history(path, genesis_previous_sha256)
+    return INPUT_CONTRACT.verify_history(path, genesis_previous_sha256, epoch=epoch, require_epoch=require_epoch)
 
 
 def verify_current_required_sources(
@@ -155,11 +156,16 @@ def _verify_return(kit_dir: Path, *, output_file: Path) -> dict[str, Any]:
     active_relative = history_path.relative_to(kit_dir / "snapshot")
     active_path_safe = True
     genesis_previous = str(manifest.get("genesis_previous_terminal_sha256") or ZERO_HASH).lower()
+    epoch = context.get("epoch")
+    epoch_required = "config/trading_production_slo_epoch_v1.json" in policy.get("required_sources", [])
+    if epoch == {} and not epoch_required:
+        epoch = None
     history_ok, history_terminal, row_count, history_errors = verify_history(
         history_path,
         genesis_previous,
+        epoch=epoch, require_epoch=epoch_required,
     )
-    epoch = context.get("epoch") or {}
+    epoch = epoch or {}
     prior = epoch.get("prior_history") or {}
     prior_required = bool(prior)
     prior_path_safe = True
@@ -234,6 +240,9 @@ def _verify_return(kit_dir: Path, *, output_file: Path) -> dict[str, Any]:
         "history_chain_valid": history_ok,
         "history_terminal_matches_manifest": history_terminal == expected_terminal,
         "epoch_registry_valid": not epoch or epoch.get("valid") is True,
+        "epoch_matches_snapshot_configuration": (
+            not epoch_required or INPUT_CONTRACT.verify_epoch_binding(kit_dir / "snapshot", epoch)
+        ),
         "prior_history_path_safe": prior_path_safe,
         "prior_history_chain_valid": prior_history_ok,
         "prior_history_file_hash_matches": prior_file_hash_matches,
@@ -387,7 +396,7 @@ def failed_input_receipt(output_file: Path, errors: list[str]) -> dict[str, Any]
 def verify_return(kit_dir: Path, *, output_file: Path = OUTPUT_FILE) -> dict[str, Any]:
     try:
         return _verify_return(kit_dir, output_file=output_file)
-    except (ValueError, OSError, TypeError, AttributeError, KeyError):
+    except (ValueError, OSError, TypeError, AttributeError, KeyError, RecursionError, OverflowError):
         # Replace any previous PASS without echoing private or malformed input bodies.
         return failed_input_receipt(output_file, ["review_input_unreadable_or_invalid"])
 

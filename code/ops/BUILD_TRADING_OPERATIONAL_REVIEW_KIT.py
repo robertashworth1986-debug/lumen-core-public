@@ -288,19 +288,27 @@ def verify_snapshot_consistency(
                 if sha256_file(path) != captures[relative][1]:
                     failure = "configuration_changed_during_capture"
                     break
+        captured_slo = captures[SLO_FILE.relative_to(ROOT).as_posix()][0]
+        captured_policy = captures[POLICY_FILE.relative_to(ROOT).as_posix()][0]
+        epoch_required = "config/trading_production_slo_epoch_v1.json" in captured_policy.get("required_sources", [])
+        if failure is None and epoch_required and not INPUT_CONTRACT.verify_epoch_binding(snapshot, captured_slo.get("epoch")):
+            failure = "epoch_snapshot_unbound"
         history_ok, observed_terminal, rows, _ = INPUT_CONTRACT.verify_history(
             INPUT_CONTRACT.safe_path(snapshot, active_history_relative.as_posix()), genesis,
+            epoch=captured_slo.get("epoch"), require_epoch=epoch_required,
         )
         expected_rows = (captures[SLO_FILE.relative_to(ROOT).as_posix()][0].get("metrics") or {}).get("sample_count")
         if failure is None and (not history_ok or observed_terminal != terminal or type(expected_rows) is not int or rows != expected_rows):
             failure = "history_snapshot_unbound"
-    except (ValueError, OSError, TypeError, KeyError):
+    except (ValueError, OSError, TypeError, KeyError, RecursionError, OverflowError):
         failure = "snapshot_input_unreadable_or_invalid"
     if failure:
         block_input_build("BLOCKED_INPUT_SNAPSHOT_INCONSISTENT", failure)
         raise ValueError("snapshot consistency failed: " + failure)
     return {
         "passed": True, "history_chain_verified": True, "history_rows": rows,
+        "history_sample_admission_verified": True,
+        "epoch_configuration_binding_required": epoch_required,
         "history_terminal_sha256": observed_terminal,
         "captured_input_sha256": {path: captured[1] for path, captured in captures.items()},
         "runtime_capture_is_public_projection_only": True,
