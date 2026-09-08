@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import os
 import subprocess
 from datetime import datetime, timezone
@@ -35,11 +36,11 @@ def parse_utc(value: Any) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(timezone.utc)
 
 
 def load_object(path: Path) -> dict[str, Any]:
@@ -148,17 +149,82 @@ $rows = foreach ($name in $names) {{
     return result if isinstance(result, list) else [result]
 
 
+def parse_windows_command_line(value: Any) -> tuple[list[str] | None, str]:
+    if not isinstance(value, str) or not value.strip():
+        return None, "unreadable"
+    if len(value) > 32767 or "\x00" in value:
+        return None, "invalid"
+    if os.name != "nt":
+        return None, "parser_unavailable"
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        shell = ctypes.WinDLL("shell32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        parser = shell.CommandLineToArgvW
+        parser.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+        parser.restype = ctypes.POINTER(wintypes.LPWSTR)
+        kernel.LocalFree.argtypes = [wintypes.HLOCAL]
+        kernel.LocalFree.restype = wintypes.HLOCAL
+        count = ctypes.c_int()
+        pointer = parser(value, ctypes.byref(count))
+        if not pointer:
+            return None, "invalid"
+        try:
+            argv = [pointer[index] for index in range(count.value)]
+        finally:
+            kernel.LocalFree(ctypes.cast(pointer, wintypes.HLOCAL))
+        if not argv or not argv[0]:
+            return None, "invalid"
+        return argv, "parsed"
+    except (AttributeError, OSError):
+        return None, "parser_unavailable"
+
+
 def query_python_processes() -> list[dict[str, Any]]:
     script = """
+$ErrorActionPreference = 'Stop'
 $rows = Get-CimInstance Win32_Process | Where-Object {
-  $_.Name -eq 'python.exe' -and -not [string]::IsNullOrWhiteSpace($_.CommandLine)
+  $_.Name -in @('python.exe', 'pythonw.exe')
 } | ForEach-Object {
-  [pscustomobject]@{ process_id=[int]$_.ProcessId; command_line=[string]$_.CommandLine }
+  [pscustomobject]@{
+    process_id=[int]$_.ProcessId
+    executable_path=[string]$_.ExecutablePath
+    created_utc=if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null }
+    command_line=[string]$_.CommandLine
+  }
 }
 @($rows) | ConvertTo-Json -Depth 4 -Compress
 """
     result = run_powershell_json(script)
-    return result if isinstance(result, list) else [result]
+    rows = result if isinstance(result, list) else [result]
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("process_query_shape_invalid")
+    rows = [dict(row) for row in rows]
+    for row in rows:
+        argv, status = parse_windows_command_line(row.pop("command_line", None))
+        row["argv"], row["command_parse_status"] = argv, status
+    return rows
+
+
+def same_windows_path(left: Any, right: Any) -> bool:
+    return (isinstance(left, str) and isinstance(right, str)
+            and ntpath.isabs(left) and ntpath.isabs(right)
+            and ntpath.normcase(ntpath.normpath(left)) == ntpath.normcase(ntpath.normpath(right)))
+
+
+def process_identity_known(row: Any, reference: datetime) -> bool:
+    if not isinstance(row, dict):
+        return False
+    argv = row.get("argv")
+    created = parse_utc(row.get("created_utc"))
+    return (type(row.get("process_id")) is int and row["process_id"] > 0
+            and row.get("command_parse_status") == "parsed"
+            and isinstance(argv, list) and bool(argv)
+            and all(isinstance(value, str) for value in argv) and bool(argv[0])
+            and isinstance(row.get("executable_path"), str) and ntpath.isabs(row["executable_path"])
+            and created is not None and created <= reference)
 
 
 def receipt_safety(task_id: str, receipt: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -200,8 +266,29 @@ def verify(
     policy = load_object(POLICY_FILE)
     specs = list(policy.get("tasks") or [])
     task_names = [str(spec.get("task_name") or "") for spec in specs]
-    actual_tasks = {str(row.get("task_name") or ""): row for row in task_query(task_names)}
-    processes = process_query()
+    task_query_error = None
+    try:
+        tasks = task_query(task_names)
+        if (not isinstance(tasks, list)
+                or any(not isinstance(row, dict) or row.get("task_name") not in task_names for row in tasks)):
+            raise ValueError("task_query_shape_invalid")
+        actual_tasks = {row["task_name"]: row for row in tasks}
+        if len(actual_tasks) != len(tasks):
+            raise ValueError("task_query_duplicate_identity")
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        actual_tasks, task_query_error = {}, "task_query_failed"
+    process_query_error = None
+    try:
+        processes = process_query()
+        if not isinstance(processes, list):
+            raise ValueError("process_list_required")
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        processes, process_query_error = [], "process_query_failed"
+    process_checked_at = reference or now_utc()
+    known_processes = [row for row in processes if process_identity_known(row, process_checked_at)]
+    known_ids = [row["process_id"] for row in known_processes]
+    inventory_complete = (process_query_error is None and len(known_processes) == len(processes)
+                          and len(set(known_ids)) == len(known_ids))
     settings = policy.get("task_settings") or {}
     forbidden = [str(value).lower() for value in policy.get("forbidden_command_markers") or []]
     rows: list[dict[str, Any]] = []
@@ -248,16 +335,15 @@ def verify(
             "start_when_available": actual.get("start_when_available") is True,
             "forbidden_markers_absent": not any(marker in command_text for marker in forbidden),
         }
-        matching_processes = [
-            row
-            for row in processes
-            if str(script).lower() in str(row.get("command_line") or "").lower()
-            and all(
-                f'"{argument}"'.lower() in str(row.get("command_line") or "").lower()
-                or f" {argument.lower()}" in str(row.get("command_line") or "").lower()
-                for argument in process_arguments
-            )
-        ]
+        # Only the declared Python script invocation counts, never a command substring.
+        candidates = [row for row in known_processes
+                      if any(same_windows_path(argument, str(script)) for argument in row["argv"][1:])]
+        allowed_arguments = [process_arguments, [str(value) for value in spec.get("arguments") or []]]
+        matching_processes = [row for row in candidates
+                              if same_windows_path(row["argv"][1], str(script))
+                              and same_windows_path(row["executable_path"], actual.get("execute"))
+                              and row["argv"][2:] in allowed_arguments]
+        conflicting_processes = [row for row in candidates if row not in matching_processes]
         receipt_path = ROOT / str(spec.get("receipt") or "")
         receipt = load_object(receipt_path)
         # A producer can refresh while Windows task/process queries are running.
@@ -270,9 +356,9 @@ def verify(
             "current": age is not None and 0 <= age <= float(spec.get("receipt_max_age_seconds") or 0),
             "safe": receipt_safe,
         }
-        process_count_valid = (
+        process_count_valid = (inventory_complete and not conflicting_processes and (
             len(matching_processes) <= 1 if task_mode == "periodic" else len(matching_processes) == 1
-        )
+        ))
         passed = all(task_checks.values()) and process_count_valid and all(receipt_checks.values())
         rows.append(
             {
@@ -283,7 +369,11 @@ def verify(
                 "task_checks": task_checks,
                 "matching_process_count": len(matching_processes),
                 "process_count_valid": process_count_valid,
+                "process_inventory_complete": inventory_complete,
+                "conflicting_process_count": len(conflicting_processes),
                 "process_ids": [int(row.get("process_id") or 0) for row in matching_processes],
+                "matching_process_identities": [{"process_id": row["process_id"],
+                    "created_utc": iso_utc(parse_utc(row["created_utc"]))} for row in matching_processes],
                 "receipt_path": relative(receipt_path),
                 "receipt_checked_utc": iso_utc(receipt_checked_at),
                 "receipt_age_seconds": round(age, 3) if age is not None else None,
@@ -299,7 +389,19 @@ def verify(
         "generated_utc": iso_utc(reference or now_utc()),
         "status": "PASS" if gate_pass else "BLOCKED",
         "gate_pass": gate_pass,
+        "task_query_error": task_query_error,
         "tasks": rows,
+        "process_inventory": {
+            "checked_utc": iso_utc(process_checked_at),
+            "complete": inventory_complete,
+            "query_error": process_query_error,
+            "observed_process_count": len(processes),
+            "unresolved_process_count": len(processes) - len(known_processes),
+            "duplicate_process_id_count": len(known_ids) - len(set(known_ids)),
+            "scope": "Win32_Process python.exe and pythonw.exe, exact declared direct-script invocations only",
+            "loaded_source_identity_verified": False,
+            "activation_authorized": False,
+        },
         "source_hashes": {relative(path): sha256_file(path) for path in SOURCE_FILES if path.exists()},
         "execution_authorized": False,
         "claim_boundary": policy.get("claim_boundary"),

@@ -40,6 +40,47 @@ The new capture diagnostics are additive to future rows; old rows are not rewrit
 
 ## Remaining Hosting Checks
 
+### Windows Monitor Identity
+
+`VERIFY_TRADING_CONTROL_PLANE_MONITORS.py` now parses Windows command lines with
+the native `CommandLineToArgvW` API and compares complete ordered arguments,
+normalized absolute script paths and the observed executable path against the
+registered task action. The declared legacy process arguments and the current
+task arguments with `--exit-if-active` are the only accepted forms. A similar
+interval, extra argument, backup filename or inline command is not an exact
+monitor invocation. Another process naming the same script as a separate argument
+is a conflict if it does not match, including an interpreter-flag variant.
+
+The read-only query includes both `python.exe` and `pythonw.exe`, retaining
+unreadable records as unresolved rather than dropping them. Process IDs must be
+positive integers, creation times must be valid and not future-dated, executable
+paths must be absolute, and duplicate IDs block inventory completeness. Failed
+task/process queries produce a fresh blocked verification with sanitized failure
+codes, replacing an older passing receipt. The output does not include raw
+command lines, arbitrary arguments or exception text.
+
+At 2026-09-08T12:45:46Z, the local inventory observed 11 Python processes, of
+which 6 had unresolved identity. Each of the three declared daemon monitors had
+one exact match and no known same-script conflict. The periodic assurance task
+had no active instance; its latest receipt was current and safe under the
+existing policy. All four scheduled-task configuration checks passed. The
+overall verifier was BLOCKED because complete process identity was not available,
+not because the three monitors were absent. This is a point observation, not
+continuing liveness or an authorization to stop any process.
+
+Before an approved ownership transfer, resolve those unknown identities through
+an authorized read-only administrative observation, refresh PID plus creation
+time at action time, and stop only the exact approved owner. This bounded direct-
+invocation check does not prove absence of arbitrary imported, renamed or copied
+writers; it is not a loaded-bytecode attestation. Source-on-disk hashes, matching
+arguments and heartbeat freshness cannot prove that a pre-existing process loaded
+the latest repair. No task, process, epoch or permission was changed by this check.
+
+Official API references: [CommandLineToArgvW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-commandlinetoargvw)
+and [Win32_Process](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process).
+
+### Target Host
+
 - Authenticated remote host inventory, host capacity, runtime version, clock synchronization and service ownership. Deployment environment variables were not configured in the current session. No SSH account, key or host identity was guessed.
 - Linux execution of this dependency set. The only listed local WSL environment was stopped; it was not started. Passing Windows relocation tests do not establish Linux operation.
 - Fresh provider access on the target, private credential provisioning, network/firewall policy and authorized endpoint scope.
