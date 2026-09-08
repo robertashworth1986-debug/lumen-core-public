@@ -65,3 +65,20 @@ python code/ops/VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py --expect-temp
 ## Decision Boundary
 
 A passing completed-receipt validation proves structural completeness, agreement with the committed source bytes, and agreement with supplied authority and signature artifact hashes. It does not authenticate the evaluator by itself, establish legal authority or independence, prove alpha or profitability, complete the forward experiment, establish production readiness, or authorize live trading.
+
+## Settlement Validation Controls
+
+The prospective after-cost validator was hardened on September 8, 2026. Its receipt is an internal control result, not an independently computed economic result.
+
+- Settlement completion requires the locked end boundary and settlement generation time to have elapsed at the evaluation reference time. A future-dated settlement cannot complete or promote the experiment.
+- Timestamps require an explicit UTC designator or timezone offset. Missing or timezone-naive fill timestamps are not assumed to be UTC.
+- Only fills inside the inclusive locked start/end window and no later than the reference time count as forward evidence. Pre-start, post-end, future-dated and undated fills are counted separately; future-dated or undated fills block custody readiness.
+- Numeric results, duration, costs and confidence controls must be finite and correctly typed. Completed round trips must be an integer, and claimed duration cannot exceed the locked window. A stricter protocol sample minimum takes precedence over the policy floor.
+- A valid negative result remains a completed negative result, never a promoted result. Even a passing synthetic control fixture grants no execution or public-performance authority.
+
+The evaluator must still independently verify trade matching, completed-round-trip counts, cost arithmetic, baseline returns, statistical inference, source authenticity and their own independence. These checks do not derive those facts from the summary fields, authenticate a signature, or prove measured fill quality. Historical paper fills remain excluded from the future experiment, and no production date can be established before the required prospective observations and independent acceptance exist.
+
+```powershell
+python -m pytest -q tests/test_trading_prospective_after_cost_alpha.py tests/test_trading_independent_evaluator_acceptance.py tests/test_trading_operational_review_kit.py tests/test_trading_stack_safety_audit.py
+python code/ops/BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py
+```

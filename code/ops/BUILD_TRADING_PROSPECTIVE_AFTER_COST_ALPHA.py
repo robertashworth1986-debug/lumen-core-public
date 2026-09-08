@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,7 +60,7 @@ def parse_utc(value: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        return None
     return parsed.astimezone(timezone.utc)
 
 
@@ -106,7 +107,16 @@ def is_sha256(value: Any) -> bool:
 
 
 def is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def is_positive_integer(value: Any) -> bool:
+    return type(value) is int and value > 0
 
 
 def check(check_id: str, passed: bool, detail: str) -> dict[str, Any]:
@@ -117,7 +127,13 @@ def file_hashes(paths: tuple[Path, ...]) -> dict[str, str | None]:
     return {relative(path): sha256_file(path) if path.exists() and path.is_file() else None for path in paths}
 
 
-def ledger_summary(path: Path, forward_start: datetime | None) -> dict[str, Any]:
+def ledger_summary(
+    path: Path,
+    forward_start: datetime | None,
+    forward_end: datetime | None = None,
+    reference: datetime | None = None,
+) -> dict[str, Any]:
+    reference = reference or now_utc()
     summary: dict[str, Any] = {
         "exists": path.exists(),
         "venue": None,
@@ -125,6 +141,9 @@ def ledger_summary(path: Path, forward_start: datetime | None) -> dict[str, Any]
         "fill_count": 0,
         "legacy_fill_count": 0,
         "forward_fill_count": 0,
+        "post_window_fill_count": 0,
+        "future_fill_count": 0,
+        "undated_fill_count": 0,
         "first_timestamp_utc": None,
         "last_timestamp_utc": None,
     }
@@ -153,8 +172,15 @@ def ledger_summary(path: Path, forward_start: datetime | None) -> dict[str, Any]
             if str(row.get("event_type") or "") not in {"alpaca_fill", "kraken_fill", "fill"}:
                 continue
             summary["fill_count"] += 1
-            if forward_start is None or timestamp is None or timestamp < forward_start:
+            # Only explicitly dated fills inside the elapsed locked window are forward evidence.
+            if timestamp is None:
+                summary["undated_fill_count"] += 1
+            elif timestamp > reference:
+                summary["future_fill_count"] += 1
+            elif forward_start is None or timestamp < forward_start:
                 summary["legacy_fill_count"] += 1
+            elif forward_end is not None and timestamp > forward_end:
+                summary["post_window_fill_count"] += 1
             else:
                 summary["forward_fill_count"] += 1
     summary["venue"] = next(iter(venues)) if len(venues) == 1 else sorted(venues)
@@ -249,7 +275,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     window = protocol.get("forward_window") if isinstance(protocol.get("forward_window"), dict) else {}
     forward_start = parse_utc(window.get("start_utc"))
     forward_end = parse_utc(window.get("end_utc"))
-    ledger = ledger_summary(CANONICAL_LEDGER_FILE, forward_start)
+    ledger = ledger_summary(CANONICAL_LEDGER_FILE, forward_start, forward_end, reference)
 
     protocol_checks: list[dict[str, Any]] = [
         check("policy_schema", policy.get("schema") == "trading_prospective_after_cost_policy_v1", str(policy.get("schema"))),
@@ -258,6 +284,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         check("protocol_status_frozen", protocol.get("status") == policy.get("required_protocol_status"), str(protocol.get("status"))),
         check("freeze_explicitly_approved", protocol.get("freeze_approved") is True, str(protocol.get("freeze_approved"))),
         check("freeze_timestamp_valid", frozen_utc is not None, str(protocol.get("frozen_utc"))),
+        check("freeze_not_future_dated", frozen_utc is not None and frozen_utc <= reference, str(protocol.get("frozen_utc"))),
         check("candidate_registered", bool(candidate), candidate_id or "candidate id missing"),
         check("candidate_financial_domain", candidate.get("domain") == policy.get("required_candidate_domain"), str(candidate.get("domain"))),
         check(
@@ -381,14 +408,18 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     )
     for component in policy.get("required_cost_components") or []:
         value = costs.get(component)
-        valid = isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) >= 0.0
+        valid = is_number(value) and value >= 0.0
         protocol_checks.append(check(f"cost_locked:{component}", valid, str(value)))
     cost_floor = costs.get("roundtrip_floor_bps")
-    component_roundtrip = 2.0 * sum(
-        float(costs.get(name) or 0.0)
-        for name in ("fee_bps_per_side", "spread_bps_per_side", "slippage_bps_per_side", "impact_bps_per_side")
+    component_values = [costs.get(name) for name in (
+        "fee_bps_per_side", "spread_bps_per_side", "slippage_bps_per_side", "impact_bps_per_side"
+    )]
+    component_roundtrip = (
+        2.0 * sum(float(value) for value in component_values)
+        if all(is_number(value) and value >= 0 for value in component_values)
+        else None
     )
-    floor_valid = isinstance(cost_floor, (int, float)) and not isinstance(cost_floor, bool)
+    floor_valid = is_number(cost_floor) and is_number(component_roundtrip)
     protocol_checks.append(
         check(
             "roundtrip_cost_floor_conservative",
@@ -397,8 +428,17 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         )
     )
 
-    minimum_weeks = int(policy.get("minimum_forward_weeks") or 0)
-    minimum_round_trips = int(policy.get("minimum_completed_round_trips") or 0)
+    # A protocol can require more evidence than the policy floor, never less.
+    minima = {}
+    for field in ("minimum_forward_weeks", "minimum_completed_round_trips"):
+        policy_value, protocol_value = policy.get(field), window.get(field)
+        policy_valid = is_positive_integer(policy_value)
+        protocol_valid = is_positive_integer(protocol_value)
+        protocol_checks.append(check(f"policy_locked:{field}", policy_valid, str(policy_value)))
+        protocol_checks.append(check(f"window_locked:{field}", protocol_valid, str(protocol_value)))
+        minima[field] = max(policy_value if policy_valid else 0, protocol_value if protocol_valid else 0)
+    minimum_weeks = minima["minimum_forward_weeks"]
+    minimum_round_trips = minima["minimum_completed_round_trips"]
     window_duration_weeks = None
     if forward_start is not None and forward_end is not None:
         window_duration_weeks = (forward_end - forward_start).total_seconds() / (7 * 24 * 3600)
@@ -408,7 +448,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
             check("forward_window_ordered", forward_start is not None and forward_end is not None and forward_end > forward_start, f"start={window.get('start_utc')}; end={window.get('end_utc')}"),
             check("forward_window_minimum_duration", window_duration_weeks is not None and window_duration_weeks >= minimum_weeks, f"weeks={window_duration_weeks}; required={minimum_weeks}"),
             check("never_before_scored_attested", window.get("never_before_scored") is True, str(window.get("never_before_scored"))),
-            check("minimum_round_trips_locked", int(window.get("minimum_completed_round_trips") or 0) >= minimum_round_trips, str(window.get("minimum_completed_round_trips"))),
+            check("minimum_round_trips_locked", is_positive_integer(window.get("minimum_completed_round_trips")) and window["minimum_completed_round_trips"] >= minimum_round_trips, str(window.get("minimum_completed_round_trips"))),
         ]
     )
 
@@ -416,9 +456,10 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     for field in policy.get("required_statistical_controls") or []:
         value = statistics.get(field)
         if field == "confidence_level":
-            valid = isinstance(value, (int, float)) and float(value) >= float(policy.get("minimum_confidence_level") or 0.0)
+            floor = policy.get("minimum_confidence_level")
+            valid = is_number(value) and is_number(floor) and 0.0 < floor <= value < 1.0
         elif field == "rejection_threshold":
-            valid = isinstance(value, (int, float)) and 0.0 < float(value) < 1.0
+            valid = is_number(value) and 0.0 < value < 1.0
         else:
             valid = bool(str(value or "").strip())
         protocol_checks.append(check(f"statistic_locked:{field}", valid, str(value)))
@@ -542,6 +583,8 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         check("paper_execution_intent_manifest_valid", paper_state.get("execution_intent_manifest_valid") is True, str(paper_state.get("execution_intent_manifest_valid"))),
         check("paper_execution_intent_verified", paper_state.get("execution_intent_gate") == "VERIFIED_PAPER_EXECUTION_INTENT", str(paper_state.get("execution_intent_gate"))),
         check("protocol_venue_matches_observed_ledger", isinstance(observed_venue, str) and configured_venue == observed_venue, f"protocol={configured_venue}; observed={observed_venue}"),
+        check("ledger_fill_timestamps_valid", ledger["undated_fill_count"] == 0, str(ledger["undated_fill_count"])),
+        check("ledger_fills_not_future_dated", ledger["future_fill_count"] == 0, str(ledger["future_fill_count"])),
     ]
 
     protocol_frozen = all(row["passed"] for row in protocol_checks)
@@ -565,8 +608,11 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         check("settlement_start_match", settlement.get("forward_start_utc") == window.get("start_utc"), str(settlement.get("forward_start_utc"))),
         check("settlement_end_match", settlement.get("forward_end_utc") == window.get("end_utc"), str(settlement.get("forward_end_utc"))),
         check("settlement_after_window_end", forward_end is not None and settlement_generated is not None and settlement_generated >= forward_end, str(settlement.get("generated_utc"))),
+        check("settlement_window_elapsed", forward_end is not None and forward_end <= reference, str(window.get("end_utc"))),
+        check("settlement_not_future_dated", settlement_generated is not None and settlement_generated <= reference, str(settlement.get("generated_utc"))),
         check("settlement_minimum_duration", is_number(settlement.get("forward_weeks")) and float(settlement.get("forward_weeks")) >= minimum_weeks, str(settlement.get("forward_weeks"))),
-        check("settlement_minimum_round_trips", is_number(settlement.get("completed_round_trips")) and int(settlement.get("completed_round_trips")) >= minimum_round_trips, str(settlement.get("completed_round_trips"))),
+        check("settlement_duration_within_window", is_number(settlement.get("forward_weeks")) and window_duration_weeks is not None and 0 <= settlement["forward_weeks"] <= window_duration_weeks + 1 / (7 * 24 * 3600), str(settlement.get("forward_weeks"))),
+        check("settlement_minimum_round_trips", is_positive_integer(settlement.get("completed_round_trips")) and settlement["completed_round_trips"] >= minimum_round_trips, str(settlement.get("completed_round_trips"))),
         check("settlement_net_excess_recorded", is_number(settlement.get("net_excess_return")), str(settlement.get("net_excess_return"))),
         check("settlement_lower_bound_recorded", is_number(settlement.get("risk_adjusted_lower_confidence_bound")), str(settlement.get("risk_adjusted_lower_confidence_bound"))),
         check("settlement_multiplicity_result_recorded", isinstance(settlement.get("multiplicity_correction_passed"), bool), str(settlement.get("multiplicity_correction_passed"))),
@@ -611,6 +657,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "protocol_status_frozen",
         "freeze_explicitly_approved",
         "freeze_timestamp_valid",
+        "freeze_not_future_dated",
         "candidate_qualified_for_freeze",
         "forward_start_after_freeze",
         "forward_window_ordered",
@@ -680,8 +727,11 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "legacy_evidence_boundary": {
             "legacy_fill_count": ledger.get("legacy_fill_count"),
             "forward_fill_count": ledger.get("forward_fill_count"),
+            "post_window_fill_count": ledger.get("post_window_fill_count"),
+            "future_fill_count": ledger.get("future_fill_count"),
+            "undated_fill_count": ledger.get("undated_fill_count"),
             "legacy_fills_counted_as_prospective": False,
-            "statement": "Rows before the locked forward start are retained for custody but excluded from prospective evaluation.",
+            "statement": "Pre-start, post-end, future-dated and undated fills are retained and counted separately, never as eligible prospective evidence. The locked start and end are inclusive.",
         },
         "draft_readiness": {
             "status": (
