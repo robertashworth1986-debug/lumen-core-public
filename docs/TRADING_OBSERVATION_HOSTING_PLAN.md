@@ -1,0 +1,43 @@
+# Trading Observation Hosting Handoff
+
+Status: LOCAL_PREPARATION_ONLY_NOT_DEPLOYED
+
+Observed: 2026-09-08. This plan is not production approval or a claim of uninterrupted operation.
+
+## Decision
+
+Do not use `deploy/PUSH_TO_VPS.ps1 -Apply` or the broad `code/deploy/deploy_vps.sh` to migrate this lane. The broad installer also manages gateway, dashboard, paper ticker, awareness and other services. An observation migration must have a separate exact file/service scope and action-time approval.
+
+The existing Windows monitor processes remain the active owners. Do not restart them from this document. The current failed SLO epoch and its predecessor must be preserved, not reset or relabeled as passing.
+
+## Verified Locally
+
+- The observation wrapper invokes the paper executor with `--no-orders` and rejects unsafe runtime flags before starting it.
+- The wrapper now passes its resolved `LUMA_STACK_ROOT` to the child. The executor resolves its configured root or its own installation instead of hard-coding the Windows checkout. Empty configuration uses the installation root, not an unrelated working directory.
+- Both `--no-orders` and `--status-only` now report `can_submit_orders: false` in state and status, in addition to existing submission suppression.
+- The relocation regression runs copied source and dependency files from temporary folders, with fake account/position/asset data, blocked network calls, and no credentials. It covers absent, empty and explicit root settings, paths containing spaces, closure candidates, open orders, over-cap positions and a synthetic entry candidate. Its outputs are fixtures, not provider evidence.
+- Windows Kernel-Power observations from the September 8 availability audit show standby and hibernation during the latest gap. That supports investigating host availability, not attributing every prior incident to sleep.
+
+## Not Yet Verified
+
+- Authenticated remote host inventory, host capacity, runtime version, clock synchronization and service ownership. Deployment environment variables were not configured in the current session. No SSH account, key or host identity was guessed.
+- Linux execution of this dependency set. The only listed local WSL environment was stopped; it was not started. Passing Windows relocation tests do not establish Linux operation.
+- Fresh provider access on the target, private credential provisioning, network/firewall policy and authorized endpoint scope.
+- Fully host-local source generation for every SLO check. Shipping stale workstation receipts to a server cannot prove uptime or current provider reachability.
+- Controlled ownership transfer, retention/backup restore, sustained monitoring and independent acceptance.
+
+## Bounded Migration Sequence
+
+1. Restore or select the legitimate configured deployment connection privately. Verify the existing host identity without disabling SSH verification. Use a read-only inventory before proposing changes: operating system, Python/dependency versions, free capacity, time service, current service names/states and the intended stack root. Do not print environment values or credential contents.
+2. Build an exact source/configuration allowlist from the existing monitor policy and reviewer source manifest. Use a separate private observation installation with one consistent root. Never copy the entire `code` tree, runtime key files, private account state or public-site deployment bundle by default. Required provider credentials must be provisioned outside repository artifacts through an approved mechanism.
+3. Replay the relocation and authority tests on the target runtime before starting a persistent service. Verify that provider reads, state/heartbeat writes, watchdog outputs, security/incident receipts and collector inputs all refer to this installation. A public website HTTP success is not this test.
+4. Present exact proposed files, hashes, service identity, endpoint access, resource limits, writable paths, start/stop actions, retention and rollback to the founder for action-time approval. No live executor, order endpoint, payout path, DNS, public publication, or broad installer is included. Any such scope expansion requires a separate decision.
+5. After approval, qualify an observation-only canary in an explicitly separate non-authoritative test location. Prove negative authority behavior, failure receipts, recovery after loss of network/process, fresh source timing and lack of duplicate writers. Do not interleave canary rows into the current epoch or silently replace its collector.
+6. Reconcile current writer state immediately before an approved ownership transfer. Record the old terminal hash and final source time, stop only the approved prior owner, verify it actually stopped, and start one intended new owner. Any new formal epoch requires a documented remediation rationale, explicit governed approval and predecessor linkage. Preserve failed history and downtime.
+7. Continue the unchanged monitoring gates and obtain a named independent review. The after-cost forward study is separate: evaluator acceptance, founder freeze, untouched future window, at least 26 weeks and 100 round trips are still required under the current protocol. Monitoring samples cannot replace trading/economic evidence.
+
+## Current Boundaries
+
+No deployment, scheduler change, power-setting change, credential transfer, provider capture, external contact, order submission, production acceptance or payment is established by this preparation. Do not infer live profitability or an institutional certification from passing tests or a portable manifest.
+
+Local test/observation receipt: `out/ops/alpaca_observation_portability_validation_20260908.json`.

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path(os.environ.get("LUMA_STACK_ROOT", Path(__file__).resolve().parents[2])).resolve()
+ROOT = Path(os.environ.get("LUMA_STACK_ROOT") or Path(__file__).resolve().parents[2]).resolve()
 RUNTIME_FILE = ROOT / "config" / "runtime_control.json"
 EXECUTOR_FILE = ROOT / "code" / "execution" / "alpaca_paper_executor.py"
 STATUS_FILE = ROOT / "out" / "execution" / "alpaca_paper_status.json"
@@ -195,9 +195,12 @@ def run_cycle(timeout_sec: float = 180.0) -> dict[str, Any]:
         return heartbeat
 
     try:
+        child_env = os.environ.copy()
+        child_env["LUMA_STACK_ROOT"] = str(ROOT)
         completed = subprocess.run(
             [sys.executable, str(EXECUTOR_FILE), "--no-orders"],
             cwd=str(ROOT),
+            env=child_env,
             capture_output=True,
             text=True,
             timeout=max(float(timeout_sec), 10.0),

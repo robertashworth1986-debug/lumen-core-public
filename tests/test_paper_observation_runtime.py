@@ -227,6 +227,7 @@ def test_cycle_consumes_fresh_child_completion_and_failure(tmp_path, monkeypatch
     def fake_child(command, **kwargs):
         assert command[-1] == "--no-orders"
         assert kwargs["capture_output"] is True
+        assert kwargs["env"]["LUMA_STACK_ROOT"] == str(module.ROOT)
         status = safe_status(datetime.now(timezone.utc))
         if failure:
             status.update(observation_completed=False, failure_code="dns_resolution_error")
@@ -240,3 +241,11 @@ def test_cycle_consumes_fresh_child_completion_and_failure(tmp_path, monkeypatch
     if failure:
         assert "child_return_code_1" in result["blockers"]
         assert result["source_status"]["failure_code"] == "dns_resolution_error"
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_supervisor_root_defaults_to_its_installation_or_explicit_root(tmp_path, monkeypatch, configured):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUMA_STACK_ROOT", str(tmp_path) if configured else "")
+    module = load_module()
+    assert module.ROOT == (tmp_path if configured else ROOT).resolve()

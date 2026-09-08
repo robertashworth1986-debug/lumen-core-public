@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import requests
 
-ROOT = Path(r"C:\LumaTrader\INSTITUTIONAL_STACK_V2")
+ROOT = Path(os.environ.get("LUMA_STACK_ROOT") or Path(__file__).resolve().parents[2]).resolve()
 CODE = ROOT / "code"
 if str(CODE) not in sys.path:
     sys.path.insert(0, str(CODE))
@@ -1025,7 +1025,9 @@ def execute_once(client: AlpacaPaperClient, runtime: dict, paper_runtime: dict, 
 
     order_results = []
     can_submit_orders = (
-        (market_open or allow_off_hours_orders)
+        not args.no_orders
+        and not args.status_only
+        and (market_open or allow_off_hours_orders)
         and not weekend_closed
         and not entry_pause_active
         and paper_runtime_enabled
