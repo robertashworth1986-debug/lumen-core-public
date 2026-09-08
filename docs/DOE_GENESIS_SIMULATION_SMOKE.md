@@ -56,6 +56,23 @@ synchronous device call that blocks before returning a status or reading is also
 outside this wait-level protection; process supervision and real interlocks remain
 necessary before any equipment integration.
 
+The receipt verifier also binds the fixed simulator's complete document stream:
+one start, the scalar detector descriptor when readings exist, ordered events,
+and one stop. It checks unique document IDs across all eight cases, run and
+descriptor references, the declared contract and development-only purpose,
+detector data keys/type/shape/source, integer event sequence and completion counts,
+reading timestamps, and the exact admission/denial decisions for each fixture.
+Missing or contradictory records cannot be repaired merely by recomputing the
+outer hash. This is a fixed single-stream simulator check, not a general Bluesky
+schema validator or independent verification of the host clock or document author.
+
+Document order must remain chronological. Run times cannot extend past the
+receipt's generation time, except for one microsecond of ISO timestamp
+serialization resolution. A bounded local diagnostic found sub-microsecond
+differences between RunEngine float timestamps and Python's ISO representation;
+tests distinguish this from a 100-microsecond discrepancy and a future run.
+No clock accuracy, physical timing, or real-instrument synchronization is claimed.
+
 ## Reproduce Locally
 
 Use a dedicated Python 3.11 process/environment; do not import this simulator into
@@ -78,7 +95,7 @@ evidence of successful integration. All integration cases must run in the pinned
 environment. Root environment packages are unchanged.
 
 The pitch builder checks the dated source-bound receipt at
-`out/doe_genesis_simulation/bounded_wait_smoke_20260908/receipt.json`. Missing,
+`out/doe_genesis_simulation/document_lineage_smoke_20260908/receipt.json`. Missing,
 altered, stale or future-dated evidence cannot add the smoke-test claim to a
 pitch. Full submission readiness stays false.
 
@@ -101,5 +118,6 @@ pitch. Full submission readiness stays false.
 ## Primary References
 
 - [Bluesky tutorial](https://blueskyproject.io/bluesky/main/tutorial.html)
+- [Bluesky document model](https://blueskyproject.io/bluesky/main/documents.html)
 - [Ophyd simulation source](https://github.com/bluesky/ophyd/blob/master/ophyd/sim.py)
 - [DOE Genesis official pitch opportunity](https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/)

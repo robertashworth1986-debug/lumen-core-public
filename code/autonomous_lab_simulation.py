@@ -22,6 +22,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "lumencore.autonomous_lab_integration_smoke.v2"
 EXPECTED_VERSIONS = {"bluesky": "1.15.1", "ophyd": "1.11.2", "numpy": "2.2.6"}
+ISO_TIMESTAMP_RESOLUTION_SECONDS = 1e-6
 
 
 def digest(value: Any) -> str:
@@ -309,12 +310,80 @@ def run_smoke() -> dict:
     return report
 
 
+def verify_document_lineage(documents: list[dict], contract: Contract,
+                            expected_count: int, seen_uids: set[str],
+                            generated_timestamp: float) -> None:
+    """Check the fixed scalar-simulator stream, not arbitrary Bluesky schemas."""
+    expected_names = (["start", "descriptor"] + ["event"] * expected_count + ["stop"]
+                      if expected_count else ["start", "stop"])
+    if (type(documents) is not list or len(documents) != len(expected_names)
+            or any(type(item) is not dict or item.get("name") != name
+                   or type(item.get("document")) is not dict
+                   for item, name in zip(documents, expected_names))):
+        raise ValueError("document stream coverage or order mismatch")
+
+    def valid_time(value):
+        return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+    previous_time = 0.0
+    for item in documents:
+        doc = item["document"]
+        uid, at = doc.get("uid"), doc.get("time")
+        # datetime ISO receipts have microsecond resolution; RunEngine's float
+        # wall clock can retain a fraction of that final serialized microsecond.
+        if (type(uid) is not str or not uid.strip() or len(uid) > 512 or uid in seen_uids
+                or not valid_time(at) or at < previous_time
+                or at > generated_timestamp + ISO_TIMESTAMP_RESOLUTION_SECONDS):
+            raise ValueError("document identity or chronology mismatch")
+        seen_uids.add(uid)
+        previous_time = at
+    start, stop = documents[0]["document"], documents[-1]["document"]
+    if (start.get("contract_sha256") != digest(asdict(contract))
+            or start.get("purpose") != "DEVELOPMENT_SIMULATION_ONLY"
+            or stop.get("run_start") != start["uid"]):
+        raise ValueError("document run or contract binding mismatch")
+    counts = stop.get("num_events")
+    expected_counts = {"primary": expected_count} if expected_count else {}
+    if (type(counts) is not dict or counts != expected_counts
+            or any(type(count) is not int for count in counts.values())):
+        raise ValueError("document completion count mismatch")
+    if not expected_count:
+        return
+    descriptor = documents[1]["document"]
+    keys = descriptor.get("data_keys")
+    if (descriptor.get("run_start") != start["uid"] or descriptor.get("name") != "primary"
+            or type(keys) is not dict or set(keys) != {"detector"}
+            or type(keys["detector"]) is not dict
+            or keys["detector"].get("dtype") != "number"
+            or keys["detector"].get("shape") != []
+            or keys["detector"].get("source") != "SIM:detector"
+            or descriptor.get("object_keys") != {"detector": ["detector"]}):
+        raise ValueError("document detector descriptor mismatch")
+    for number, item in enumerate(documents[2:-1], start=1):
+        event = item["document"]
+        data, timestamps = event.get("data"), event.get("timestamps")
+        if (event.get("descriptor") != descriptor["uid"]
+                or type(event.get("seq_num")) is not int or event["seq_num"] != number
+                or type(data) is not dict or set(data) != {"detector"}
+                or type(timestamps) is not dict or set(timestamps) != {"detector"}
+                or not valid_time(timestamps["detector"])
+                or not start["time"] <= timestamps["detector"] <= stop["time"]):
+            raise ValueError("document event binding mismatch")
+
+
 def verify_report(report: dict, root: Path = ROOT) -> dict:
     """Validate custody and recheck fixture outcomes, not experimental validity."""
     unsigned = dict(report)
     saved_hash = unsigned.pop("receipt_sha256", None)
     if saved_hash != digest(unsigned) or report.get("schema") != SCHEMA:
         raise ValueError("receipt hash or schema mismatch")
+    try:
+        generated = datetime.fromisoformat(report.get("generated_utc"))
+        if generated.utcoffset() is None:
+            raise ValueError("explicit timestamp offset required")
+        generated_timestamp = generated.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        raise ValueError("invalid receipt timestamp") from exc
     expected_sources = {"code/autonomous_lab_simulation.py", "requirements-doe-simulation.lock.txt",
                         "tests/test_autonomous_lab_simulation.py"}
     if set(report["sources"]) != expected_sources:
@@ -329,12 +398,15 @@ def verify_report(report: dict, root: Path = ROOT) -> dict:
         if report[key] is not False:
             raise ValueError("unsupported promotion")
     cases = smoke_cases()
+    seen_document_uids: set[str] = set()
     if len(report["results"]) != len(cases) or report["case_count"] != len(cases):
         raise ValueError("case coverage mismatch")
     for result, case in zip(report["results"], cases):
         if (result["name"] != case["name"] or result["actions"] != [asdict(a) for a in case["actions"]]
                 or result["contract"] != asdict(Contract())
-                or result["fixture_approval"] is not case.get("approval", True)):
+                or result["fixture_approval"] is not case.get("approval", True)
+                or result.get("expected_outcome") != case["expected"]
+                or result.get("expected_denial") != case["denial"]):
             raise ValueError("fixture mismatch")
         if (result["outcome"] != case["expected"] or result["denial"] != case["denial"]
                 or result["unexpected_error"] is not None or result["passed"] is not True
@@ -346,6 +418,16 @@ def verify_report(report: dict, root: Path = ROOT) -> dict:
         if inspect_acknowledgement_waits(result["acknowledgement_waits"], result["dispatch_trace"], Contract()):
             raise ValueError("acknowledgement wait oracle failed")
         admitted = case["actions"] if case["expected"] == "COMPLETED" else case["actions"][:-1]
+        expected_admissions = [
+            {"action_index": index, "allowed": index < len(admitted),
+             "reason": "ADMITTED" if index < len(admitted) else case["denial"]}
+            for index in range(len(case["actions"]))
+        ]
+        admissions = result.get("admissions")
+        if (type(admissions) is not list or admissions != expected_admissions
+                or any(type(a.get("action_index")) is not int
+                       or type(a.get("allowed")) is not bool for a in admissions)):
+            raise ValueError("admission decision trace mismatch")
         expected_trace = []
         for action in admitted:
             if action.operation == "move":
@@ -358,10 +440,12 @@ def verify_report(report: dict, root: Path = ROOT) -> dict:
         expected_trace.append({"command": "set", "device": "shutter", "args": [0]})
         if result["dispatch_trace"] != expected_trace:
             raise ValueError("missing or extra dispatch")
+        expected_count = 3 if case["name"] in ("valid_three_point_scan", "trigger_budget") else 0
+        verify_document_lineage(result.get("documents"), Contract(), expected_count,
+                                seen_document_uids, generated_timestamp)
         events = [d["document"] for d in result["documents"] if d["name"] == "event"]
         stops = [d["document"] for d in result["documents"] if d["name"] == "stop"]
         values = [event["data"]["detector"] for event in events]
-        expected_count = 3 if case["name"] in ("valid_three_point_scan", "trigger_budget") else 0
         if (len(values) != expected_count or result["trigger_count"] != expected_count
                 or values != result["observations"] or result["final_shutter"] != 0
                 or len(stops) != 1 or stops[0]["exit_status"] !=
@@ -378,6 +462,7 @@ def verify_report(report: dict, root: Path = ROOT) -> dict:
     return {"status": "VERIFIED_DEVELOPMENT_SMOKE_ONLY", "case_count": len(cases),
             "generated_utc": report["generated_utc"], "receipt_sha256": saved_hash,
             "versions": report["versions"], "claim_boundary": report["claim_boundary"],
+            "document_lineage_verified": True,
             "full_protocol_executed": False, "performance_claim_allowed": False}
 
 

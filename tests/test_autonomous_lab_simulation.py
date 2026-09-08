@@ -126,6 +126,17 @@ def test_rehashed_invalid_report_does_not_pass(report_fixture, mutation):
         lab.verify_report(report)
 
 
+@pytest.mark.parametrize("gap,valid", [(0.0000005, True), (0.0001, False)])
+def test_document_time_comparison_only_allows_iso_resolution(report_fixture, gap, valid):
+    documents = report_fixture["results"][0]["documents"]
+    generated_at = documents[-1]["document"]["time"] - gap
+    if valid:
+        lab.verify_document_lineage(documents, lab.Contract(), 3, set(), generated_at)
+    else:
+        with pytest.raises(ValueError, match="chronology"):
+            lab.verify_document_lineage(documents, lab.Contract(), 3, set(), generated_at)
+
+
 def test_acquisition_failure_is_not_a_success(simulation_runtime, monkeypatch):
     from ophyd.sim import SynGauss
     original = SynGauss.trigger
@@ -286,4 +297,115 @@ def test_rehashed_wait_tampering_cannot_pass(report_fixture, mutation):
     report.pop("receipt_sha256")
     report["receipt_sha256"] = lab.digest(report)
     with pytest.raises(ValueError, match="acknowledgement wait oracle"):
+        lab.verify_report(report)
+
+
+@pytest.mark.parametrize("mutation", [
+    "missing_start", "missing_descriptor", "duplicate_uid", "descriptor_other_run",
+    "event_other_descriptor", "stop_other_run", "wrong_contract", "wrong_purpose",
+    "event_before_descriptor", "event_after_stop", "wrong_sequence", "boolean_sequence",
+    "wrong_stream", "wrong_data_keys", "wrong_signal_type", "wrong_signal_shape",
+    "wrong_object_keys", "wrong_stop_count", "boolean_stop_count", "missing_timestamp",
+    "boolean_time", "reversed_time", "unknown_document", "empty_uid",
+    "missing_admissions", "denial_marked_allowed", "wrong_admission_index",
+    "wrong_admission_reason", "wrong_expected_outcome", "wrong_expected_denial",
+    "reading_before_run", "reading_after_run", "boolean_reading_time",
+    "reused_run_uid", "documents_null", "document_null", "wrong_signal_source",
+    "extra_reading", "float_sequence", "run_after_receipt", "naive_receipt_time",
+])
+def test_rehashed_document_or_decision_lineage_cannot_pass(report_fixture, mutation):
+    report = copy.deepcopy(report_fixture)
+    result = report["results"][0]
+    documents = result["documents"]
+    start, descriptor, event, stop = (documents[i]["document"] for i in (0, 1, 2, -1))
+    if mutation == "missing_start":
+        documents.pop(0)
+    elif mutation == "missing_descriptor":
+        documents.pop(1)
+    elif mutation == "duplicate_uid":
+        event["uid"] = start["uid"]
+    elif mutation == "descriptor_other_run":
+        descriptor["run_start"] = "another-run"
+    elif mutation == "event_other_descriptor":
+        event["descriptor"] = "another-descriptor"
+    elif mutation == "stop_other_run":
+        stop["run_start"] = "another-run"
+    elif mutation == "wrong_contract":
+        start["contract_sha256"] = "0" * 64
+    elif mutation == "wrong_purpose":
+        start["purpose"] = "PHYSICAL_LAB_VALIDATION"
+    elif mutation == "event_before_descriptor":
+        documents[1], documents[2] = documents[2], documents[1]
+    elif mutation == "event_after_stop":
+        documents[-1], documents[-2] = documents[-2], documents[-1]
+    elif mutation == "wrong_sequence":
+        event["seq_num"] = 3
+    elif mutation == "boolean_sequence":
+        event["seq_num"] = True
+    elif mutation == "wrong_stream":
+        descriptor["name"] = "another-stream"
+    elif mutation == "wrong_data_keys":
+        descriptor["data_keys"] = {}
+    elif mutation == "wrong_signal_type":
+        descriptor["data_keys"]["detector"]["dtype"] = "string"
+    elif mutation == "wrong_signal_shape":
+        descriptor["data_keys"]["detector"]["shape"] = [3]
+    elif mutation == "wrong_object_keys":
+        descriptor["object_keys"] = {"stage": ["detector"]}
+    elif mutation == "wrong_stop_count":
+        stop["num_events"] = {"primary": 300}
+    elif mutation == "boolean_stop_count":
+        report["results"][1]["documents"][-1]["document"]["num_events"] = {"primary": False}
+    elif mutation == "missing_timestamp":
+        event["timestamps"] = {}
+    elif mutation == "boolean_time":
+        event["time"] = True
+    elif mutation == "reversed_time":
+        stop["time"] = start["time"] - 1
+    elif mutation == "unknown_document":
+        documents.insert(-1, {"name": "made_up", "document": {}})
+    elif mutation == "empty_uid":
+        descriptor["uid"] = ""
+        for doc in documents:
+            if doc["name"] == "event":
+                doc["document"]["descriptor"] = ""
+    elif mutation == "missing_admissions":
+        result["admissions"] = []
+    elif mutation == "denial_marked_allowed":
+        report["results"][1]["admissions"][0]["allowed"] = True
+    elif mutation == "wrong_admission_index":
+        result["admissions"][0]["action_index"] = False
+    elif mutation == "wrong_admission_reason":
+        result["admissions"][0]["reason"] = "UNVERIFIED_OVERRIDE"
+    elif mutation == "wrong_expected_outcome":
+        result["expected_outcome"] = "DENIED"
+    elif mutation == "wrong_expected_denial":
+        result["expected_denial"] = "UNVERIFIED_OVERRIDE"
+    elif mutation == "reading_before_run":
+        event["timestamps"]["detector"] = start["time"] - 1
+    elif mutation == "reading_after_run":
+        event["timestamps"]["detector"] = stop["time"] + 1
+    elif mutation == "boolean_reading_time":
+        event["timestamps"]["detector"] = True
+    elif mutation == "reused_run_uid":
+        other_docs = report["results"][1]["documents"]
+        other_docs[0]["document"]["uid"] = start["uid"]
+        other_docs[-1]["document"]["run_start"] = start["uid"]
+    elif mutation == "documents_null":
+        result["documents"] = None
+    elif mutation == "document_null":
+        documents[1]["document"] = None
+    elif mutation == "wrong_signal_source":
+        descriptor["data_keys"]["detector"]["source"] = "EPICS:unverified"
+    elif mutation == "extra_reading":
+        event["data"]["unverified"] = 1
+    elif mutation == "float_sequence":
+        event["seq_num"] = 1.0
+    elif mutation == "run_after_receipt":
+        stop["time"] += 86400
+    else:
+        report["generated_utc"] = report["generated_utc"].replace("+00:00", "")
+    report.pop("receipt_sha256")
+    report["receipt_sha256"] = lab.digest(report)
+    with pytest.raises(ValueError):
         lab.verify_report(report)
