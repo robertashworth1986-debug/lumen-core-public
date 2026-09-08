@@ -265,8 +265,9 @@
           "kind": "reviewer_claim_gate",
           "min_bytes": 1024,
           "max_age_hours": 168,
-          "expected_schema": "reviewer_evidence_gate_v1",
+          "expected_schema": "reviewer_evidence_gate_v2",
           "required_keys": [
+            "generated_utc",
             "claim_boundary",
             "promote",
             "quarantine"

@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "code" / "ops" / "BUILD_PRODUCT_LANE_PRIORITY_ENGINE.py"
@@ -43,6 +45,13 @@ def stage_hypercore_evidence(tmp_path: Path, *, include_preflight_receipt: bool)
         destination = tmp_path / relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(source.read_bytes())
+
+    # Isolate the fixture clock; never retimestamp the real reviewer receipt.
+    gate_path = tmp_path / "dashboard/data/reviewer_evidence_gate.json"
+    gate = json.loads(gate_path.read_text(encoding="utf-8-sig"))
+    gate["generated_utc"] = "2026-08-02T10:30:00Z"
+    gate["test_fixture_only"] = True
+    gate_path.write_text(json.dumps(gate), encoding="utf-8")
 
     if not include_preflight_receipt:
         return
@@ -284,10 +293,18 @@ def test_productization_matrix_is_complete_and_fail_closed():
 
     top = matrix[0]
     assert top["lane_id"] == "prooflock_opportunity_ops"
-    assert top["current_stage"] == (
-        "PAID_PROOF_SPRINT_SCOPE_READY_HUMAN_APPROVAL_REQUIRED"
-    )
-    assert "fixed-scope proof sprint" in top["minimum_honest_sale"]
+    if top["internal_evidence_gate_passed"]:
+        assert top["current_stage"] == (
+            "PAID_PROOF_SPRINT_SCOPE_READY_HUMAN_APPROVAL_REQUIRED"
+        )
+        assert "fixed-scope proof sprint" in top["minimum_honest_sale"]
+    else:
+        assert top["current_stage"] == "INTERNAL_EVIDENCE_REPAIR_REQUIRED"
+        assert top["minimum_honest_sale"].startswith("No external offer")
+        assert any(
+            check["required"] and not check["valid"]
+            for check in payload["ranking"][0]["evidence_checks"]
+        )
 
     lumascout = next(row for row in matrix if row["lane_id"] == "lumascout_ar_intelligence")
     assert lumascout["internal_evidence_gate_passed"] is False
@@ -300,6 +317,38 @@ def test_productization_matrix_is_complete_and_fail_closed():
     assert "Legacy Harmonic/Backprop Claim Gate" in markdown
     assert "362" in markdown
     assert "WhiteHoleLab Remediation Gate" in markdown
+
+
+@pytest.mark.parametrize("age_hours,internal_ready", [(12, True), (25, False), (-1, False)])
+def test_opportunity_product_stage_respects_receipt_clock(
+    tmp_path, monkeypatch, age_hours, internal_ready
+):
+    module = load_module()
+    config = module.read_json(ROOT / "config/product_lane_priority_v1.json")
+    lane = deepcopy(next(row for row in config["lanes"] if row["id"] == "prooflock_opportunity_ops"))
+    at = datetime(2026, 8, 2, 12, tzinfo=timezone.utc)
+    (tmp_path / "receipt.json").write_text(json.dumps({
+        "schema": "readiness_test_fixture_v1",
+        "generated_utc": (at - timedelta(hours=age_hours)).isoformat(),
+        "test_fixture_only": True,
+    }), encoding="utf-8")
+    lane["evidence_paths"] = [{
+        "path": "receipt.json", "required": True, "min_bytes": 2,
+        "expected_schema": "readiness_test_fixture_v1",
+        "required_keys": ["generated_utc"], "max_age_hours": 24,
+        "claim_scope": "Tests stage propagation only, not product or buyer readiness.",
+    }]
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    ranked = module.rank_lanes({"weights": config["weights"], "lanes": [lane]}, at)
+    row = module.build_productization_matrix(ranked)[0]
+    assert row["internal_evidence_gate_passed"] is internal_ready
+    assert row["current_stage"] == (
+        "PAID_PROOF_SPRINT_SCOPE_READY_HUMAN_APPROVAL_REQUIRED" if internal_ready
+        else "INTERNAL_EVIDENCE_REPAIR_REQUIRED"
+    )
+    assert row["product_ready"] is False
+    assert row["buyer_acceptance_proven"] is False
+    assert row["external_send_allowed"] is False
 
 
 def test_whiteholelab_remediation_is_fail_closed_and_archive_preserving():
