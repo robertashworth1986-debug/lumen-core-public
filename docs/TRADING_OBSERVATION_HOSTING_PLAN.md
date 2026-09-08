@@ -32,11 +32,59 @@ The isolated regression uses a copied supervisor, a synthetic no-orders child, t
 
 ## SLO Source Integrity
 
-The collector now captures each of its eight observation inputs with a 1 MiB read limit, duplicate-member and nonfinite-number rejection, and a hash of those same parsed bytes. Missing/unreadable/invalid sources produce fixed capture diagnostics and an unhealthy observation when the collector policy, epoch, history and output storage are otherwise valid. No raw exception or rejected source body enters the history. The existing policy/epoch loading and singleton mechanism are outside this change.
+The collector now captures each of its eight observation inputs with a 1 MiB read limit, duplicate-member and nonfinite-number rejection, and a hash of those same parsed bytes. Missing/unreadable/invalid sources produce fixed capture diagnostics and an unhealthy observation when the collector policy, epoch, history and output storage are otherwise valid. No raw exception or rejected source body enters the history. The existing epoch loading and singleton mechanism are outside this change; SLO policy handling is addressed below.
 
 Source timestamps must identify an explicit timezone and a representable instant. Future ages stay negative and cannot count as fresh. Live observations are dated after capture; explicit replay times stay fixed. Exact boolean runtime authority, integer symbol/queue counts and an explicit empty ticket list replace loose coercion. A clock regression produces a blocked latest receipt without appending or changing prior rows. Same-bucket idempotence and sealed-history behavior are preserved.
 
 The new capture diagnostics are additive to future rows; old rows are not rewritten or re-evaluated against these checks. Their source hashes do not independently identify the bytecode loaded by an older long-running process. Updated collector source on disk is not an activation receipt. A separate read-only `--inspect-sources` process can check current inputs with the new implementation, but cannot claim the persistent collector was reloaded, authorize an epoch transition, or establish production acceptance. Sequential input captures are not an atomic snapshot or provider-authentication guarantee.
+
+## SLO Policy Failure And Recovery
+
+The collector and recovery-readout entrypoints capture the SLO policy with the same
+bounded parser. They require the v1 schema, both complete threshold objects,
+explicit booleans, positive integer minimum sample counts, nonnegative integer
+incident limits, finite nonnegative durations/gaps, availability within 0-100,
+all four positive source-freshness limits and a nonempty claim boundary. Policy
+sample cadence must be an integer from 1 through 86,400 seconds; the optional CLI
+sleep interval must be finite and within (0, 86,400]. These are parser/operability
+constraints, not changes to the actual 300-second cadence or 24-hour/30-day gates.
+Zero durations/availability remain valid for explicitly configured diagnostics;
+the actual policy values have not been weakened.
+
+Missing, unreadable, oversized, duplicate-member, nonfinite, malformed or
+structurally invalid policy input produces a fresh `BLOCKED_POLICY_INVALID`
+receipt when output storage is writable. No history row is appended, no invalid
+policy body or raw exception is published, and every gate remains false. The
+loop waits on its safe retry cadence and can resume after an operator repairs
+the input; it does not substitute default evaluation thresholds. Read-only
+`--inspect-sources` emits a blocked diagnostic without a lock or file mutation.
+
+The parsed policy is passed through epoch evaluation instead of being reloaded
+there. Exact policy bytes are rechecked before append and before final success;
+new rows and successful receipts bind the capture hash. A detected change returns
+`BLOCKED_POLICY_CHANGED_DURING_CAPTURE`. If a row was already appended before a
+late change, that evidence is retained and the blocked receipt says so, with all
+gates false. Recovery output also rechecks and binds its decision-driving policy.
+Old rows are neither rewritten nor retroactively given new policy hashes.
+
+Initial regression reproduced 27 failures among 106 tests. The expanded
+collector/recovery regression passed 151 tests, followed by two additional sealed
+history/read-only race cases. The final 15-suite regression passed 600 tests with
+no failures, errors or skips. Coverage includes invalid-input recovery, read-only
+inspection, before/after-append policy changes, fixed diagnostics and exact-byte
+binding. Receipts are in `out/ops/trading_slo_policy_*_20260908.junit.xml`.
+These are local software tests, not provider, operating-history or independent
+validation. Existing loaded processes remain unverified until separately approved
+activation. Sequential checks do not prevent hostile replacement after the last
+check; unwritable output, epoch/history defects and the singleton mechanism are
+separate operational failure paths.
+
+The first broad run also retained three failures caused by a stale product-lane
+bundle manifest, not a weakened trading threshold. Existing generated files were
+hash-verified into a private pre-refresh E-drive copy, then the current product
+builder regenerated its own outputs and manifest. The final regression above
+includes the mirror and product-lane suites. Local metadata refresh does not
+refresh opportunity terms, establish a sale, or authorize a release.
 
 ## Remaining Hosting Checks
 

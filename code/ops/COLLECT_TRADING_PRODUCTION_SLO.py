@@ -191,6 +191,86 @@ def capture_source_object(path: Path) -> tuple[dict[str, Any], str | None, str]:
     return value, digest, "valid"
 
 
+def finite_policy_number(value: Any, minimum: float = 0) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= minimum
+    except OverflowError:
+        return False
+
+
+def capture_slo_policy() -> tuple[dict[str, Any], dict[str, Any]]:
+    policy, digest, status = capture_source_object(POLICY_FILE)
+    errors = []
+    if status != "valid":
+        errors.append("policy_capture_invalid")
+    else:
+        if policy.get("schema") != "trading_production_slo_policy_v1":
+            errors.append("schema_invalid")
+        interval = policy.get("sample_interval_seconds")
+        if type(interval) is not int or not 1 <= interval <= 86400:
+            errors.append("sample_interval_seconds_invalid")
+        if type(policy.get("seal_history_on_production_gate")) is not bool:
+            errors.append("seal_history_on_production_gate_invalid")
+        boundary = policy.get("claim_boundary")
+        if not isinstance(boundary, str) or not boundary.strip():
+            errors.append("claim_boundary_invalid")
+        freshness = policy.get("source_freshness_seconds")
+        if not isinstance(freshness, dict):
+            freshness = {}
+        for key in ("paper_observation", "claim_watchdog", "security_review", "incident_drill"):
+            value = freshness.get(key)
+            if not finite_policy_number(value) or value <= 0:
+                errors.append(f"source_freshness_seconds.{key}_invalid")
+        for name, duration in (
+            ("paper_operations_history_gate", "minimum_observation_hours"),
+            ("production_slo_history_gate", "minimum_observation_days"),
+        ):
+            gate = policy.get(name)
+            if not isinstance(gate, dict):
+                errors.append(f"{name}_invalid")
+                continue
+            for key in (duration, "maximum_gap_seconds", "minimum_availability_pct"):
+                value = gate.get(key)
+                if not finite_policy_number(value) or (key == "minimum_availability_pct" and value > 100):
+                    errors.append(f"{name}.{key}_invalid")
+            for key, minimum in (("minimum_samples", 1), ("maximum_unsafe_claim_observations", 0),
+                                 ("maximum_execution_authorized_observations", 0)):
+                value = gate.get(key)
+                if type(value) is not int or value < minimum:
+                    errors.append(f"{name}.{key}_invalid")
+    capture = {"path": relative(POLICY_FILE), "sha256": digest, "capture_status": status,
+               "valid": not errors, "errors": errors}
+    return (policy if not errors else {}), capture
+
+
+def recheck_slo_policy(capture: dict[str, Any]) -> dict[str, Any] | None:
+    _, current = capture_slo_policy()
+    return None if current["valid"] and current["sha256"] == capture["sha256"] else current
+
+
+def blocked_policy_receipt(
+    reference: datetime, capture: dict[str, Any], *, recheck: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema": "trading_production_slo_receipt_v1",
+        "generated_utc": iso_utc(reference),
+        "status": "BLOCKED_POLICY_INVALID" if recheck is None else "BLOCKED_POLICY_CHANGED_DURING_CAPTURE",
+        "policy_capture": capture,
+        "policy_recheck": recheck,
+        "sample_appended": False,
+        "history_sealed": False,
+        "paper_history_gate_pass": False,
+        "production_history_gate_pass": False,
+        "gate_pass": False,
+        "independent_review_pass": False,
+        "execution_authorized": False,
+        "claim_status": "POLICY_VALIDATION_BLOCKED",
+        "claim_boundary": "No SLO or recovery gate can pass without a valid, unchanged policy capture.",
+    }
+
+
 def source_count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
@@ -400,7 +480,7 @@ def read_history(
     }
 
 
-def resolve_epoch() -> tuple[dict[str, Any], Path]:
+def resolve_epoch(policy: dict[str, Any] | None = None) -> tuple[dict[str, Any], Path]:
     if not EPOCH_FILE.is_file():
         return {
             "schema": "trading_production_slo_epoch_v1",
@@ -495,10 +575,13 @@ def resolve_epoch() -> tuple[dict[str, Any], Path]:
         if sha256_file(prior_history) != expected_prior_file_hash:
             errors.append("prior_history_file_hash_mismatch")
 
+    if policy is None:
+        policy, policy_capture = capture_slo_policy()
+        if not policy_capture["valid"]:
+            errors.append("slo_policy_invalid")
     prior_summary = (
-        summarize(prior_rows, prior_verification, load_object(POLICY_FILE))
-        if prior_verification.get("chain_valid") is True
-        else {}
+        summarize(prior_rows, prior_verification, policy)
+        if policy and prior_verification.get("chain_valid") is True else {}
     )
     prior_production_gate = prior_summary.get("production_history_gate_pass") is True
 
@@ -780,9 +863,13 @@ def independent_review_status(terminal_sha256: str) -> dict[str, Any]:
 
 def collect(reference: datetime | None = None) -> dict[str, Any]:
     observed_at = reference or now_utc()
-    policy = load_object(POLICY_FILE)
-    interval = max(int(policy.get("sample_interval_seconds") or 300), 1)
-    epoch, active_history_file = resolve_epoch()
+    policy, policy_capture = capture_slo_policy()
+    if not policy_capture["valid"]:
+        result = blocked_policy_receipt(observed_at, policy_capture)
+        atomic_write_json(OUTPUT_FILE, result)
+        return result
+    interval = policy["sample_interval_seconds"]
+    epoch, active_history_file = resolve_epoch(policy)
     if epoch.get("valid") is not True:
         result = {
             "generated_utc": iso_utc(observed_at),
@@ -834,6 +921,11 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
     if not history_sealed:
         observation = evaluate_sources(reference, policy)
         observed_at = datetime.fromisoformat(observation["observed_utc"].replace("Z", "+00:00"))
+    policy_recheck = recheck_slo_policy(policy_capture)
+    if policy_recheck is not None:
+        result = blocked_policy_receipt(observed_at, policy_capture, recheck=policy_recheck)
+        atomic_write_json(OUTPUT_FILE, result)
+        return result
     bucket = floor_bucket(observed_at, interval)
     bucket_utc = iso_utc(bucket)
     previous_observed = parse_utc(rows[-1].get("observed_utc")) if rows else None
@@ -860,6 +952,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
             "observed_utc": iso_utc(observed_at),
             "bucket_utc": bucket_utc,
             "interval_seconds": interval,
+            "policy_sha256": policy_capture["sha256"],
             "healthy": observation["healthy"],
             "unsafe_claim_observed": observation["unsafe_claim_observed"],
             "execution_authorized_observed": observation["execution_authorized_observed"],
@@ -882,8 +975,15 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
     source_hashes = {
         relative(path): sha256_file(path)
         for path in SOURCE_FILES
-        if path.exists()
+        if path != POLICY_FILE and path.exists()
     }
+    source_hashes[relative(POLICY_FILE)] = policy_capture["sha256"]
+    policy_recheck = recheck_slo_policy(policy_capture)
+    if policy_recheck is not None:
+        result = blocked_policy_receipt(observed_at, policy_capture, recheck=policy_recheck)
+        result.update(sample_appended=appended, history=verification, epoch=epoch)
+        atomic_write_json(OUTPUT_FILE, result)
+        return result
     result = {
         "generated_utc": iso_utc(observed_at),
         "schema": "trading_production_slo_receipt_v1",
@@ -894,6 +994,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         ),
         "sample_appended": appended,
         "policy": policy,
+        "policy_capture": policy_capture,
         "epoch": epoch,
         "history": verification,
         "history_sealed": history_sealed,
@@ -968,17 +1069,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.interval_seconds is not None and (
+        not finite_policy_number(args.interval_seconds) or not 0 < args.interval_seconds <= 86400
+    ):
+        parser.error("--interval-seconds must be finite and within (0, 86400]")
     if args.inspect_sources:
-        observation = evaluate_sources(None, load_object(POLICY_FILE))
+        policy, policy_capture = capture_slo_policy()
+        if not policy_capture["valid"]:
+            observation = blocked_policy_receipt(now_utc(), policy_capture)
+        else:
+            observation = evaluate_sources(None, policy)
+            policy_recheck = recheck_slo_policy(policy_capture)
+            if policy_recheck is not None:
+                observation = blocked_policy_receipt(now_utc(), policy_capture, recheck=policy_recheck)
         print(json.dumps({
+            **observation,
             "schema": "trading_source_diagnostics_v1",
-            "generated_utc": observation["observed_utc"], **observation,
+            "generated_utc": observation.get("observed_utc") or observation["generated_utc"],
+            "policy_capture": policy_capture,
             "history_mutated": False, "execution_authorized": False,
             "production_readiness_assessed": False,
             "claim_boundary": "Read-only current-source diagnostics, not an SLO sample or production approval.",
         }, indent=2))
-        return 0 if observation["healthy"] else 1
+        return 0 if observation.get("healthy") is True else 1
     if not acquire_lock(exit_if_active=args.exit_if_active):
         print(json.dumps({"status": "ALREADY_ACTIVE", "execution_authorized": False}))
         return 0
@@ -993,9 +1108,9 @@ def main() -> int:
             "execution_authorized": False,
         }, indent=2))
         if not args.loop:
-            return 0 if result.get("history", {}).get("chain_valid") is True else 1
-        policy = load_object(POLICY_FILE)
-        interval = args.interval_seconds or float(policy.get("sample_interval_seconds") or 300)
+            return 0 if not result["status"].startswith("BLOCKED_") and result.get("history", {}).get("chain_valid") is True else 1
+        # Invalid policy blocks collection but must not terminate the observer loop.
+        interval = args.interval_seconds or (result.get("policy") or {}).get("sample_interval_seconds", 300)
         time.sleep(max(interval, 10.0))
 
 

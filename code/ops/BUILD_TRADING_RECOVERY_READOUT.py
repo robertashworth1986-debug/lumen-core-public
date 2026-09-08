@@ -114,10 +114,8 @@ def assemble_readout(
         "authoritative_epoch_outlook": epoch_gate_outlook(full_summary, policy),
         "recovery_window": full_summary["recovery_window"],
         "source_hashes": {
-            collector.relative(Path(__file__)): collector.sha256_file(Path(__file__)),
-            collector.relative(COLLECTOR_PATH): collector.sha256_file(COLLECTOR_PATH),
-            collector.relative(collector.POLICY_FILE): collector.sha256_file(collector.POLICY_FILE),
-            collector.relative(collector.EPOCH_FILE): collector.sha256_file(collector.EPOCH_FILE),
+            collector.relative(path): collector.sha256_file(path)
+            for path in (Path(__file__), COLLECTOR_PATH, collector.EPOCH_FILE) if path.is_file()
         },
         "authoritative_history_gate_override": False,
         "execution_authorized": False,
@@ -128,8 +126,21 @@ def assemble_readout(
 
 def build_readout(collector: Any | None = None) -> dict[str, Any]:
     collector = collector or load_collector()
-    policy = collector.load_object(collector.POLICY_FILE)
-    epoch, history_path = collector.resolve_epoch()
+    policy, policy_capture = collector.capture_slo_policy()
+
+    def blocked_policy(recheck=None):
+        return {
+            **collector.blocked_policy_receipt(datetime.now(timezone.utc), policy_capture, recheck=recheck),
+            "schema": "trading_recovery_window_readout_v1",
+            "authoritative_paper_history_gate_pass": False,
+            "authoritative_production_history_gate_pass": False,
+            "authoritative_history_gate_override": False,
+            "history_mutated": False,
+        }
+
+    if not policy_capture["valid"]:
+        return blocked_policy()
+    epoch, history_path = collector.resolve_epoch(policy)
     if epoch.get("valid") is not True:
         return {
             "schema": "trading_recovery_window_readout_v1",
@@ -142,7 +153,13 @@ def build_readout(collector: Any | None = None) -> dict[str, Any]:
 
     genesis = str(epoch.get("genesis_previous_terminal_sha256") or collector.ZERO_HASH)
     rows, verification = collector.read_history(history_path, genesis)
-    return assemble_readout(collector, policy, epoch, history_path, rows, verification)
+    result = assemble_readout(collector, policy, epoch, history_path, rows, verification)
+    policy_recheck = collector.recheck_slo_policy(policy_capture)
+    if policy_recheck is not None:
+        return blocked_policy(policy_recheck)
+    result["policy_capture"] = policy_capture
+    result.setdefault("source_hashes", {})[collector.relative(collector.POLICY_FILE)] = policy_capture["sha256"]
+    return result
 
 
 def main() -> int:

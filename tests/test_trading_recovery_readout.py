@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,63 @@ def load_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def configure_policy(monkeypatch, collector, tmp_path):
+    raw = collector.POLICY_FILE.read_bytes()
+    policy = tmp_path / "policy.json"
+    policy.write_bytes(raw)
+    monkeypatch.setattr(collector, "ROOT", tmp_path)
+    monkeypatch.setattr(collector, "POLICY_FILE", policy)
+    monkeypatch.setattr(collector, "EPOCH_FILE", tmp_path / "epoch.json")
+    monkeypatch.setattr(collector, "HISTORY_FILE", tmp_path / "history.jsonl")
+    return policy
+
+
+@pytest.mark.parametrize("raw", ["{}", "{", "[]", '{"x":NaN}'])
+def test_recovery_main_replaces_old_success_for_invalid_policy(monkeypatch, tmp_path, raw):
+    module = load_module()
+    collector = module.load_collector()
+    policy = configure_policy(monkeypatch, collector, tmp_path)
+    policy.write_text(raw)
+    output = tmp_path / "recovery.json"
+    output.write_text('{"status":"OLD_PASS"}')
+    monkeypatch.setattr(module, "load_collector", lambda: collector)
+    monkeypatch.setattr(collector, "resolve_epoch", lambda *a: pytest.fail("invalid policy reached history"))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(output)])
+    assert module.main() == 2
+    result = json.loads(output.read_text())
+    assert result["schema"] == "trading_recovery_window_readout_v1"
+    assert result["status"] == "BLOCKED_POLICY_INVALID"
+    assert result["authoritative_paper_history_gate_pass"] is False
+    assert result["authoritative_production_history_gate_pass"] is False
+    assert result["history_mutated"] is False
+    assert result["execution_authorized"] is False
+    assert not collector.HISTORY_FILE.exists()
+
+
+def test_recovery_policy_hash_binds_capture_not_late_reread(monkeypatch, tmp_path):
+    module = load_module()
+    collector = module.load_collector()
+    policy = configure_policy(monkeypatch, collector, tmp_path)
+    result = module.build_readout(collector)
+    assert result["policy_capture"]["valid"] is True
+    assert result["source_hashes"][collector.relative(policy)] == collector.sha256_file(policy)
+    assert result["execution_authorized"] is False
+    assert not collector.HISTORY_FILE.exists()
+    original = module.assemble_readout
+
+    def change_policy(*a, **kw):
+        result = original(*a, **kw)
+        policy.write_text("{}")
+        return result
+
+    monkeypatch.setattr(module, "assemble_readout", change_policy)
+    result = module.build_readout(collector)
+    assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
+    assert result["authoritative_production_history_gate_pass"] is False
+    assert result["history_mutated"] is False
+    assert not collector.HISTORY_FILE.exists()
 
 
 def test_readout_is_visibility_only_and_preserves_failed_epoch():

@@ -47,6 +47,8 @@
     "code/ops/WATCH_PUBLIC_PORTAL_CLAIM_SAFETY.py",
     "code/ops/COLLECT_TRADING_PRODUCTION_SLO.py",
     "code/ops/BUILD_TRADING_RECOVERY_READOUT.py",
+    "tests/test_trading_production_slo.py",
+    "tests/test_trading_recovery_readout.py",
     "code/ops/INSTALL_TRADING_CONTROL_PLANE_MONITORS.ps1",
     "code/ops/VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
     "code/ops/REFRESH_TRADING_DAILY_ASSURANCE.py",

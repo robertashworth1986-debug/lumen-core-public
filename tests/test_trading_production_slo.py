@@ -23,6 +23,305 @@ def write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+@pytest.mark.parametrize("fault", [
+    "missing", "malformed", "empty", "list", "duplicate", "nonfinite",
+    "oversized", "schema", "interval_bool", "interval_fraction", "interval_zero",
+    "seal_text", "freshness_missing", "freshness_negative", "gate_missing",
+    "duration_missing", "duration_negative", "samples_bool", "samples_fraction",
+    "samples_zero", "availability_text", "availability_high", "gap_negative",
+    "unsafe_fraction", "execution_bool", "boundary_missing",
+])
+def test_invalid_policy_replaces_success_without_appending(monkeypatch, tmp_path, fault):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    policy = json.loads(paths["policy"].read_text())
+    if fault == "missing":
+        paths["policy"].unlink()
+    elif fault in ("malformed", "empty", "list", "duplicate", "nonfinite", "oversized"):
+        raw = {"malformed": "{", "empty": "{}", "list": "[]",
+               "duplicate": '{"schema":"bad","schema":"trading_production_slo_policy_v1"}',
+               "nonfinite": '{"sample_interval_seconds":Infinity}',
+               "oversized": " " * (module.MAX_SOURCE_BYTES + 1)}[fault]
+        paths["policy"].write_text(raw)
+    else:
+        if fault == "schema":
+            policy["schema"] = "wrong"
+        elif fault.startswith("interval_"):
+            policy["sample_interval_seconds"] = {"interval_bool": True, "interval_fraction": 0.5,
+                                                  "interval_zero": 0}[fault]
+        elif fault == "seal_text":
+            policy["seal_history_on_production_gate"] = "true"
+        elif fault == "freshness_missing":
+            policy["source_freshness_seconds"].pop("claim_watchdog")
+        elif fault == "freshness_negative":
+            policy["source_freshness_seconds"]["paper_observation"] = -1
+        elif fault == "gate_missing":
+            policy.pop("production_slo_history_gate")
+        elif fault == "boundary_missing":
+            policy.pop("claim_boundary")
+        else:
+            gate = policy["paper_operations_history_gate"]
+            if fault == "duration_missing":
+                gate.pop("minimum_observation_hours")
+            else:
+                key, value = {
+                    "duration_negative": ("minimum_observation_hours", -1),
+                    "samples_bool": ("minimum_samples", True),
+                    "samples_fraction": ("minimum_samples", 1.5),
+                    "samples_zero": ("minimum_samples", 0),
+                    "availability_text": ("minimum_availability_pct", "99"),
+                    "availability_high": ("minimum_availability_pct", 101),
+                    "gap_negative": ("maximum_gap_seconds", -1),
+                    "unsafe_fraction": ("maximum_unsafe_claim_observations", 0.5),
+                    "execution_bool": ("maximum_execution_authorized_observations", False),
+                }[fault]
+                gate[key] = value
+        write_json(paths["policy"], policy)
+    write_json(paths["output"], {"status": "OLD_PASS", "gate_pass": True})
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_POLICY_INVALID"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert result["paper_history_gate_pass"] is False
+    assert result["production_history_gate_pass"] is False
+    assert result["independent_review_pass"] is False
+    assert result["execution_authorized"] is False
+    assert json.loads(paths["output"].read_text()) == result
+    assert not paths["history"].exists()
+
+
+def test_policy_change_during_capture_does_not_append_mixed_policy(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    original = module.evaluate_sources
+
+    def change_policy(reference, policy):
+        result = original(reference, policy)
+        changed = dict(policy, sample_interval_seconds=600)
+        write_json(paths["policy"], changed)
+        return result
+
+    monkeypatch.setattr(module, "evaluate_sources", change_policy)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert not paths["history"].exists()
+
+
+@pytest.mark.parametrize("raw", [b'\xff', b'null', b'{"x":1e400}',
+                                  b'{"x":' + b'[' * 1500 + b'0' + b']' * 1500 + b'}'])
+def test_policy_parse_failures_do_not_disclose_or_crash(monkeypatch, tmp_path, raw):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    paths["policy"].write_bytes(raw)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_POLICY_INVALID"
+    assert result["policy_capture"]["capture_status"] == "invalid_json"
+    assert result["policy_capture"]["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert result["policy_capture"]["errors"] == ["policy_capture_invalid"]
+    assert not paths["history"].exists()
+
+
+def test_unreadable_policy_preserves_history_and_replaces_latest(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    module.collect(at)
+    history = paths["history"].read_bytes()
+    original = Path.open
+
+    def deny(path, *args, **kwargs):
+        if path == paths["policy"]:
+            raise PermissionError("PRIVATE_DIAGNOSTIC_MUST_NOT_LEAK")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny)
+    result = module.collect(at + timedelta(minutes=5))
+    assert result["status"] == "BLOCKED_POLICY_INVALID"
+    assert result["policy_capture"]["capture_status"] == "unreadable"
+    assert "PRIVATE_DIAGNOSTIC" not in json.dumps(result)
+    assert result["sample_appended"] is False
+    assert paths["history"].read_bytes() == history
+    assert json.loads(paths["output"].read_text()) == result
+
+
+@pytest.mark.parametrize("field,value", [
+    ("sample_interval_seconds", 86401), ("sample_interval_seconds", 10**400),
+    ("source_freshness_seconds", []), ("paper_operations_history_gate", []),
+    ("claim_boundary", " "), ("claim_boundary", []),
+])
+def test_policy_structure_and_interval_bounds(monkeypatch, tmp_path, field, value):
+    module = load_module()
+    paths = configure(monkeypatch, module, tmp_path, datetime.now(timezone.utc))
+    policy = json.loads(paths["policy"].read_text())
+    policy[field] = value
+    write_json(paths["policy"], policy)
+    parsed, capture = module.capture_slo_policy()
+    assert not parsed
+    assert capture["valid"] is False
+    assert capture["errors"]
+
+
+def test_receipt_and_new_row_bind_exact_policy_bytes(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    raw = paths["policy"].read_bytes()
+    paths["policy"].write_bytes(b'\xef\xbb\xbf' + raw + b'\n')
+    expected = hashlib.sha256(paths["policy"].read_bytes()).hexdigest()
+    result = module.collect(at)
+    rows, verification = module.read_history(paths["history"])
+    assert result["policy_capture"]["valid"] is True
+    assert result["source_hashes"][module.relative(paths["policy"])] == expected
+    assert rows[0]["policy_sha256"] == expected
+    assert verification["chain_valid"] is True
+
+
+def test_sealed_history_cannot_skip_policy_recheck(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    policy = json.loads(paths["policy"].read_text())
+    for key in ("paper_operations_history_gate", "production_slo_history_gate"):
+        policy[key].update(minimum_observation_hours=0, minimum_observation_days=0,
+                           minimum_samples=1, minimum_availability_pct=0)
+    write_json(paths["policy"], policy)
+    assert module.collect(at)["history_sealed"] is True
+    history = paths["history"].read_bytes()
+    original = module.summarize
+
+    def change_policy(*args, **kwargs):
+        result = original(*args, **kwargs)
+        paths["policy"].unlink()
+        return result
+
+    monkeypatch.setattr(module, "summarize", change_policy)
+    monkeypatch.setattr(module, "evaluate_sources", lambda *a: pytest.fail("sealed history evaluated sources"))
+    result = module.collect(at + timedelta(minutes=5))
+    assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert paths["history"].read_bytes() == history
+
+
+def test_late_policy_change_keeps_appended_evidence_but_clears_gates(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    expected = hashlib.sha256(paths["policy"].read_bytes()).hexdigest()
+    original = module.independent_review_status
+
+    def change_policy(terminal):
+        result = original(terminal)
+        paths["policy"].write_text("{}")
+        return result
+
+    monkeypatch.setattr(module, "independent_review_status", change_policy)
+    result = module.collect(at)
+    rows, verification = module.read_history(paths["history"])
+    assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
+    assert result["sample_appended"] is True
+    assert result["gate_pass"] is False
+    assert result["production_history_gate_pass"] is False
+    assert rows[0]["policy_sha256"] == expected
+    assert verification["chain_valid"] is True
+    assert result["history"]["terminal_sha256"] == verification["terminal_sha256"]
+
+
+def test_invalid_policy_source_inspection_is_read_only(monkeypatch, tmp_path, capsys):
+    import sys
+
+    module = load_module()
+    paths = configure(monkeypatch, module, tmp_path, datetime.now(timezone.utc))
+    paths["policy"].write_text("{}")
+    paths["output"].write_text("prior-receipt")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--inspect-sources"])
+    monkeypatch.setattr(module, "acquire_lock", lambda **kw: pytest.fail("read-only inspection acquired lock"))
+    monkeypatch.setattr(module, "evaluate_sources", lambda *a: pytest.fail("invalid policy used"))
+    assert module.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["schema"] == "trading_source_diagnostics_v1"
+    assert result["status"] == "BLOCKED_POLICY_INVALID"
+    assert result["history_mutated"] is False
+    assert result["execution_authorized"] is False
+    assert paths["output"].read_text() == "prior-receipt"
+    assert not paths["history"].exists()
+
+
+def test_policy_change_during_source_inspection_is_blocked(monkeypatch, tmp_path, capsys):
+    import sys
+
+    module = load_module()
+    at = datetime.now(timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    original = module.evaluate_sources
+
+    def change_policy(*args):
+        result = original(*args)
+        paths["policy"].write_text("{}")
+        return result
+
+    monkeypatch.setattr(module, "evaluate_sources", change_policy)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--inspect-sources"])
+    assert module.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
+    assert result["history_mutated"] is False
+    assert not paths["history"].exists()
+    assert not paths["output"].exists()
+
+
+def test_loop_recovers_from_policy_failure_without_default_threshold_samples(monkeypatch, tmp_path):
+    import sys
+
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    valid_policy = paths["policy"].read_bytes()
+    paths["policy"].write_text("{}")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--loop"])
+    monkeypatch.setattr(module, "now_utc", lambda: at)
+    monkeypatch.setattr(module, "acquire_lock", lambda **kw: True)
+    sleeps = []
+
+    class Completed(Exception):
+        pass
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        result = json.loads(paths["output"].read_text())
+        if len(sleeps) == 1:
+            assert result["status"] == "BLOCKED_POLICY_INVALID"
+            assert not paths["history"].exists()
+            paths["policy"].write_bytes(valid_policy)
+        else:
+            assert result["status"] == "ACCUMULATING"
+            assert result["sample_appended"] is True
+            raise Completed
+
+    monkeypatch.setattr(module.time, "sleep", sleep)
+    with pytest.raises(Completed):
+        module.main()
+    assert sleeps == [300, 300]
+    assert len(module.read_history(paths["history"])[0]) == 1
+
+
+@pytest.mark.parametrize("interval", ["nan", "inf", "-1", "0", "86401"])
+def test_invalid_cli_interval_never_acquires_lock(monkeypatch, interval):
+    import sys
+
+    module = load_module()
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--interval-seconds", interval])
+    monkeypatch.setattr(module, "acquire_lock", lambda **kw: pytest.fail("invalid CLI acquired lock"))
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 2
+
+
 def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[str, Path]:
     root = tmp_path / "stack"
     paths = {
