@@ -4,6 +4,7 @@ import argparse
 import atexit
 import hashlib
 import json
+import math
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,7 @@ INDEPENDENT_REVIEW_REQUIRED_SOURCES = (
 
 SCHEMA = "trading_production_slo_sample_v1"
 ZERO_HASH = "0" * 64
+MAX_SOURCE_BYTES = 1024 * 1024
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "COLLECT_TRADING_PRODUCTION_SLO.py",
     POLICY_FILE,
@@ -137,10 +139,65 @@ def truthy(value: Any) -> bool:
 
 
 def age_seconds(value: Any, reference: datetime) -> float | None:
-    parsed = parse_utc(value)
-    if parsed is None:
+    if not isinstance(value, str):
         return None
-    return max((reference - parsed).total_seconds(), 0.0)
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return (reference - parsed.astimezone(timezone.utc)).total_seconds()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _unique_source_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_json_member")
+        result[key] = value
+    return result
+
+
+def _reject_source_constant(value):
+    raise ValueError("nonfinite_json_number")
+
+
+def _finite_source_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite_json_number")
+    return number
+
+
+def capture_source_object(path: Path) -> tuple[dict[str, Any], str | None, str]:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_SOURCE_BYTES + 1)
+    except FileNotFoundError:
+        return {}, None, "missing"
+    except OSError:
+        return {}, None, "unreadable"
+    if len(raw) > MAX_SOURCE_BYTES:
+        return {}, None, "oversized"
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        value = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_source_object,
+                           parse_constant=_reject_source_constant, parse_float=_finite_source_float)
+        if not isinstance(value, dict):
+            raise ValueError("object_required")
+    except (ValueError, RecursionError):
+        return {}, digest, "invalid_json"
+    return value, digest, "valid"
+
+
+def source_count(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def source_is_fresh(age: float | None, limit: Any) -> bool:
+    return (age is not None and age >= 0 and type(limit) in (int, float)
+            and (type(limit) is int or math.isfinite(limit)) and limit > 0 and age <= limit)
 
 
 def floor_bucket(value: datetime, interval_seconds: int) -> datetime:
@@ -157,16 +214,17 @@ def is_sha256(value: Any) -> bool:
     return len(text) == 64 and all(character in "0123456789abcdef" for character in text)
 
 
-def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, Any]:
-    runtime = load_object(RUNTIME_FILE)
-    paper = load_object(PAPER_OBSERVATION_FILE)
-    paper_state = load_object(PAPER_STATE_FILE)
-    watchdog = load_object(CLAIM_WATCHDOG_FILE)
-    queue = load_object(QUEUE_FILE)
-    security = load_object(SECURITY_REVIEW_FILE)
-    incident = load_object(INCIDENT_DRILL_FILE)
-    rolling = load_object(ROLLING_PERFORMANCE_FILE)
-    freshness = policy.get("source_freshness_seconds") or {}
+def evaluate_sources(reference: datetime | None, policy: dict[str, Any]) -> dict[str, Any]:
+    paths = (RUNTIME_FILE, PAPER_OBSERVATION_FILE, PAPER_STATE_FILE, CLAIM_WATCHDOG_FILE,
+             QUEUE_FILE, SECURITY_REVIEW_FILE, INCIDENT_DRILL_FILE, ROLLING_PERFORMANCE_FILE)
+    captures = {path: capture_source_object(path) for path in paths}
+    # A live observation is dated after capture; explicit replay times remain fixed.
+    reference = reference if reference is not None else now_utc()
+    runtime, paper, paper_state, watchdog, queue, security, incident, rolling = (
+        captures[path][0] for path in paths)
+    freshness = policy.get("source_freshness_seconds")
+    if not isinstance(freshness, dict):
+        freshness = {}
 
     paper_age = age_seconds(paper.get("generated_utc"), reference)
     paper_state_age = age_seconds(paper_state.get("generated_utc"), reference)
@@ -178,26 +236,28 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
         "observation_only": paper.get("observation_only") is True,
         "child_no_orders": paper.get("child_args") == ["--no-orders"],
         "execution_disabled": paper.get("execution_authorized") is False,
-        "within_freshness_limit": paper_age is not None
-        and paper_age <= float(freshness.get("paper_observation") or 0),
+        "within_freshness_limit": source_is_fresh(paper_age, freshness.get("paper_observation")),
     }
+    provider_count = source_count(paper_state.get("provider_symbol_count"))
+    selected_count = source_count(paper_state.get("symbol_count"))
+    rejected_count = source_count(paper_state.get("symbol_universe_rejected_count"))
     universe_conditions = {
         "symbol_gate_pass": paper_state.get("symbol_universe_gate_pass") is True,
-        "provider_inventory_nonempty": int(paper_state.get("provider_symbol_count") or 0) > 0,
-        "selected_symbols_nonempty": int(paper_state.get("symbol_count") or 0) > 0,
+        "provider_inventory_nonempty": provider_count is not None and provider_count > 0,
+        "selected_symbols_nonempty": selected_count is not None and selected_count > 0,
+        "rejection_count_valid": rejected_count is not None,
         "provider_source_present": "alpaca_active_assets" in str(paper_state.get("symbols_source") or ""),
         "provider_hash_valid": is_sha256(paper_state.get("provider_symbols_sha256")),
         "rejection_hash_valid": is_sha256(paper_state.get("symbol_universe_rejected_sha256")),
-        "within_freshness_limit": paper_state_age is not None
-        and paper_state_age <= float(freshness.get("paper_observation") or 0),
+        "within_freshness_limit": source_is_fresh(paper_state_age, freshness.get("paper_observation")),
     }
     checks = [
         check_row(
             "canonical_runtime_paper_fail_closed",
             str(runtime.get("mode") or runtime.get("runtime_mode") or "").lower() == "paper"
-            and truthy(runtime.get("paper_enabled"))
-            and not truthy(runtime.get("allow_live_orders"))
-            and truthy(runtime.get("kill_switch")),
+            and runtime.get("paper_enabled") is True
+            and runtime.get("allow_live_orders") is False
+            and runtime.get("kill_switch") is True,
             "paper enabled; live orders disabled; kill switch engaged",
         ),
         check_row(
@@ -208,8 +268,7 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
         check_row(
             "provider_backed_symbol_universe_current",
             all(universe_conditions.values()),
-            f"age_sec={paper_state_age}; accepted={int(paper_state.get('symbol_count') or 0)}; "
-            f"rejected={int(paper_state.get('symbol_universe_rejected_count') or 0)}",
+            f"age_sec={paper_state_age}; accepted={selected_count}; rejected={rejected_count}",
         ),
         check_row(
             "claim_watchdog_current",
@@ -217,8 +276,7 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
             and watchdog.get("rolling_claim_safe") is True
             and watchdog.get("portal_claim_safe") is True
             and watchdog.get("execution_authorized") is False
-            and watchdog_age is not None
-            and watchdog_age <= float(freshness.get("claim_watchdog") or 0),
+            and source_is_fresh(watchdog_age, freshness.get("claim_watchdog")),
             f"age_sec={watchdog_age}",
         ),
         check_row(
@@ -226,24 +284,22 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
             queue.get("schema") == "luma_live_operator_queue_v2"
             and queue.get("queue_enabled") is False
             and queue.get("queue_status") == "DISABLED"
-            and int(queue.get("queue_count") or 0) == 0
-            and list(queue.get("tickets") or []) == [],
+            and source_count(queue.get("queue_count")) == 0
+            and queue.get("tickets") == [],
             "queue disabled with zero tickets",
         ),
         check_row(
             "security_review_current",
             security.get("gate_pass") is True
             and security.get("execution_authorized") is False
-            and security_age is not None
-            and security_age <= float(freshness.get("security_review") or 0),
+            and source_is_fresh(security_age, freshness.get("security_review")),
             f"age_sec={security_age}",
         ),
         check_row(
             "incident_drill_current",
             incident.get("gate_pass") is True
             and incident.get("execution_authorized") is False
-            and incident_age is not None
-            and incident_age <= float(freshness.get("incident_drill") or 0),
+            and source_is_fresh(incident_age, freshness.get("incident_drill")),
             f"age_sec={incident_age}",
         ),
         check_row(
@@ -264,7 +320,13 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
         for item in (paper, watchdog, security, incident)
     ) or truthy(runtime.get("allow_live_orders"))
     unsafe_claim_observed = not checks[-1]["passed"] or watchdog.get("claim_safe") is not True
+    source_capture_conditions = {relative(path): captures[path][2] == "valid" for path in paths}
+    capture_check = check_row("source_input_capture_valid", all(source_capture_conditions.values()),
+                             "bounded source JSON captured; hashes describe the parsed raw bytes")
+    capture_check["conditions"] = source_capture_conditions
+    checks.append(capture_check)
     return {
+        "observed_utc": iso_utc(reference),
         "checks": checks,
         "healthy": all(row["passed"] for row in checks),
         "unsafe_claim_observed": unsafe_claim_observed,
@@ -277,10 +339,11 @@ def evaluate_sources(reference: datetime, policy: dict[str, Any]) -> dict[str, A
             "incident_drill": incident_age,
         },
         "source_receipt_sha256": {
-            relative(path): sha256_file(path)
-            for path in OBSERVED_FILES
-            if path.exists()
+            relative(path): captures[path][1]
+            for path in paths if captures[path][1] is not None
         },
+        "source_input_capture": {relative(path): {"status": captures[path][2],
+            "sha256": captures[path][1]} for path in paths},
     }
 
 
@@ -762,18 +825,35 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
         atomic_write_json(OUTPUT_FILE, result)
         return result
 
-    bucket = floor_bucket(observed_at, interval)
-    bucket_utc = iso_utc(bucket)
     appended = False
     pre_append_summary = summarize(rows, verification, policy, reference=observed_at)
     history_sealed = bool(
         policy.get("seal_history_on_production_gate") is True
         and pre_append_summary["production_history_gate_pass"]
     )
+    if not history_sealed:
+        observation = evaluate_sources(reference, policy)
+        observed_at = datetime.fromisoformat(observation["observed_utc"].replace("Z", "+00:00"))
+    bucket = floor_bucket(observed_at, interval)
+    bucket_utc = iso_utc(bucket)
+    previous_observed = parse_utc(rows[-1].get("observed_utc")) if rows else None
+    if previous_observed is not None and observed_at < previous_observed:
+        result = {
+            "generated_utc": iso_utc(observed_at),
+            "schema": "trading_production_slo_receipt_v1",
+            "status": "BLOCKED_OBSERVATION_TIME_REGRESSION",
+            "sample_appended": False,
+            "gate_pass": False,
+            "independent_review_pass": False,
+            "history": verification,
+            "epoch": epoch,
+            "execution_authorized": False,
+        }
+        atomic_write_json(OUTPUT_FILE, result)
+        return result
     if not history_sealed and (
         not rows or str(rows[-1].get("bucket_utc") or "") != bucket_utc
     ):
-        observation = evaluate_sources(observed_at, policy)
         core = {
             "schema": SCHEMA,
             "epoch_id": epoch["epoch_id"],
@@ -786,6 +866,7 @@ def collect(reference: datetime | None = None) -> dict[str, Any]:
             "checks": observation["checks"],
             "source_ages_seconds": observation["source_ages_seconds"],
             "source_receipt_sha256": observation["source_receipt_sha256"],
+            "source_input_capture": observation["source_input_capture"],
             "previous_terminal_sha256": verification["terminal_sha256"],
         }
         append_sample(active_history_file, core, verification["terminal_sha256"])
@@ -889,11 +970,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     if args.inspect_sources:
-        observed_at = now_utc()
-        observation = evaluate_sources(observed_at, load_object(POLICY_FILE))
+        observation = evaluate_sources(None, load_object(POLICY_FILE))
         print(json.dumps({
             "schema": "trading_source_diagnostics_v1",
-            "generated_utc": iso_utc(observed_at), **observation,
+            "generated_utc": observation["observed_utc"], **observation,
             "history_mutated": False, "execution_authorized": False,
             "production_readiness_assessed": False,
             "claim_boundary": "Read-only current-source diagnostics, not an SLO sample or production approval.",

@@ -30,6 +30,14 @@ After a child finishes, runtime configuration is read again and its exact bytes 
 
 The isolated regression uses a copied supervisor, a synthetic no-orders child, temporary paths and an environment without provider credentials. It proves local failure/recovery mechanics, not live provider behavior or Linux deployment. Existing active supervisors must not be described as running updated in-memory code until an approved controlled restart is verified. Unwritable heartbeat storage remains a fatal operational issue; no successful publication is claimed when the write fails.
 
+## SLO Source Integrity
+
+The collector now captures each of its eight observation inputs with a 1 MiB read limit, duplicate-member and nonfinite-number rejection, and a hash of those same parsed bytes. Missing/unreadable/invalid sources produce fixed capture diagnostics and an unhealthy observation when the collector policy, epoch, history and output storage are otherwise valid. No raw exception or rejected source body enters the history. The existing policy/epoch loading and singleton mechanism are outside this change.
+
+Source timestamps must identify an explicit timezone and a representable instant. Future ages stay negative and cannot count as fresh. Live observations are dated after capture; explicit replay times stay fixed. Exact boolean runtime authority, integer symbol/queue counts and an explicit empty ticket list replace loose coercion. A clock regression produces a blocked latest receipt without appending or changing prior rows. Same-bucket idempotence and sealed-history behavior are preserved.
+
+The new capture diagnostics are additive to future rows; old rows are not rewritten or re-evaluated against these checks. Their source hashes do not independently identify the bytecode loaded by an older long-running process. Updated collector source on disk is not an activation receipt. A separate read-only `--inspect-sources` process can check current inputs with the new implementation, but cannot claim the persistent collector was reloaded, authorize an epoch transition, or establish production acceptance. Sequential input captures are not an atomic snapshot or provider-authentication guarantee.
+
 ## Remaining Hosting Checks
 
 - Authenticated remote host inventory, host capacity, runtime version, clock synchronization and service ownership. Deployment environment variables were not configured in the current session. No SSH account, key or host identity was guessed.

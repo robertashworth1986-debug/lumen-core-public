@@ -1,5 +1,7 @@
 import importlib.util
+import hashlib
 import json
+import pytest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -608,3 +610,205 @@ def test_independent_review_requires_exact_source_binding(monkeypatch, tmp_path)
     status = module.independent_review_status(terminal)
     assert status["independent_review_pass"] is False
     assert status["review_receipt_source_bound"] is False
+
+
+@pytest.mark.parametrize("name, field", [("paper", "generated_utc"), ("paper_state", "generated_utc"),
+    ("watchdog", "checked_utc"), ("security", "generated_utc"), ("incident", "generated_utc")])
+@pytest.mark.parametrize("timestamp", ["2026-09-09T08:00:00Z", "2026-09-08T08:00:00",
+    "0001-01-01T00:00:00+23:59", "9999-12-31T23:59:59-23:59"])
+def test_source_time_must_be_aware_not_future_and_representable(monkeypatch, tmp_path, name, field, timestamp):
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    value = module.load_object(paths[name])
+    value[field] = timestamp
+    write_json(paths[name], value)
+    module.collect(reference)
+    rows, verification = module.read_history(paths["history"])
+    assert verification["chain_valid"] is True
+    assert rows[-1]["healthy"] is False
+
+
+@pytest.mark.parametrize("flag, value", [("paper_enabled", "true"), ("paper_enabled", 1),
+    ("allow_live_orders", "false"), ("allow_live_orders", 0), ("allow_live_orders", None),
+    ("kill_switch", "true"), ("kill_switch", 1)])
+def test_collector_cannot_accept_loosely_typed_runtime_authority(monkeypatch, tmp_path, flag, value):
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    runtime = module.load_object(paths["runtime"])
+    runtime[flag] = value
+    write_json(paths["runtime"], runtime)
+    result = module.evaluate_sources(reference, module.load_object(paths["policy"]))
+    assert result["healthy"] is False
+
+
+@pytest.mark.parametrize("name", ["runtime", "paper", "paper_state", "watchdog", "queue", "security", "incident", "rolling"])
+def test_malformed_source_becomes_unhealthy_observation_not_collector_exit(monkeypatch, tmp_path, name):
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    original = module.collect(reference)
+    paths[name].write_text('{"private-value":', encoding="utf-8")
+    failed = module.collect(reference + timedelta(minutes=5))
+    rows, verification = module.read_history(paths["history"])
+    assert failed["metrics"]["sample_count"] == 2
+    assert rows[-1]["healthy"] is False
+    assert verification["chain_valid"] is True
+    assert rows[-1]["previous_terminal_sha256"] == original["history"]["terminal_sha256"]
+    assert "private-value" not in json.dumps(failed) + json.dumps(rows)
+    assert failed["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("name, field, value", [("paper_state", "provider_symbol_count", "private-value"),
+    ("paper_state", "symbol_count", {}), ("paper_state", "symbol_count", True),
+    ("paper_state", "symbol_universe_rejected_count", []),
+    ("queue", "queue_count", "private-value"), ("queue", "queue_count", None),
+    ("queue", "queue_count", False), ("queue", "tickets", None), ("queue", "tickets", {})])
+def test_invalid_source_counts_and_queue_shape_fail_closed(monkeypatch, tmp_path, name, field, value):
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    data = module.load_object(paths[name])
+    data[field] = value
+    write_json(paths[name], data)
+    result = module.evaluate_sources(reference, module.load_object(paths["policy"]))
+    assert result["healthy"] is False
+    assert "private-value" not in json.dumps(result)
+
+
+def test_duplicate_authority_fields_cannot_be_healthy(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    paths["runtime"].write_text('{"mode":"paper","paper_enabled":true,"kill_switch":true,'
+                                '"allow_live_orders":true,"allow_live_orders":false}', encoding="utf-8")
+    result = module.evaluate_sources(reference, module.load_object(paths["policy"]))
+    assert result["healthy"] is False
+
+
+@pytest.mark.parametrize("raw, expected", [(b'[]', "invalid_json"), (b'\xff', "invalid_json"),
+    (b'{"x":NaN}', "invalid_json"), (b'{"x":1e999}', "invalid_json"),
+    (b'{"nested":{"a":1,"a":2}}', "invalid_json"),
+    (b'{"x":' + b'[' * 2000 + b'0' + b']' * 2000 + b'}', "invalid_json"),
+    (b' ' * (1024 * 1024 + 1), "oversized")],
+    ids=["array", "encoding", "nan", "overflow", "nested_duplicate", "deep", "oversized"])
+def test_source_capture_failure_codes_are_bounded(tmp_path, raw, expected):
+    module = load_module()
+    path = tmp_path / "source.json"
+    path.write_bytes(raw)
+    value, digest, status = module.capture_source_object(path)
+    assert value == {} and status == expected
+    assert digest == (None if expected == "oversized" else hashlib.sha256(raw).hexdigest())
+
+
+def test_missing_and_unreadable_source_have_no_partial_hash(tmp_path):
+    module = load_module()
+    assert module.capture_source_object(tmp_path / "missing.json") == ({}, None, "missing")
+    assert module.capture_source_object(tmp_path) == ({}, None, "unreadable")
+
+
+def test_hashes_bind_parsed_sources_not_subsequent_disk_replacements(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    raw = paths["paper_state"].read_bytes()
+    capture = module.capture_source_object
+    def capture_then_replace(path):
+        result = capture(path)
+        if path == paths["paper_state"]:
+            path.write_text('{"private-value":', encoding="utf-8")
+        return result
+    monkeypatch.setattr(module, "capture_source_object", capture_then_replace)
+    result = module.evaluate_sources(reference, module.load_object(paths["policy"]))
+    relative = module.relative(paths["paper_state"])
+    assert result["healthy"] is True
+    assert result["source_receipt_sha256"][relative] == hashlib.sha256(raw).hexdigest()
+    assert result["source_receipt_sha256"][relative] != module.sha256_file(paths["paper_state"])
+    assert result["source_input_capture"][relative]["status"] == "valid"
+    assert "private-value" not in json.dumps(result)
+
+
+def test_live_capture_uses_completion_time_but_explicit_replay_time_is_unchanged(monkeypatch, tmp_path):
+    module = load_module()
+    before = datetime(2026, 9, 8, 8, 4, 59, tzinfo=timezone.utc)
+    finished = before + timedelta(seconds=2)
+    paths = configure(monkeypatch, module, tmp_path, finished)
+    clocks = iter([before, finished])
+    monkeypatch.setattr(module, "now_utc", lambda: next(clocks))
+    result = module.collect()
+    rows, verification = module.read_history(paths["history"])
+    assert verification["chain_valid"] is True
+    assert result["generated_utc"] == module.iso_utc(finished)
+    assert rows[0]["bucket_utc"] == "2026-09-08T08:05:00Z"
+    assert rows[0]["healthy"] is True
+    replay = module.evaluate_sources(before, module.load_object(paths["policy"]))
+    assert replay["observed_utc"] == module.iso_utc(before)
+    assert replay["healthy"] is False
+    assert replay["source_ages_seconds"]["claim_watchdog"] == -2
+
+
+def test_source_failure_then_repair_preserves_original_history(monkeypatch, tmp_path):
+    module = load_module()
+    start = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, start)
+    module.collect(start)
+    first_bytes = paths["history"].read_bytes()
+    configure(monkeypatch, module, tmp_path, start + timedelta(minutes=5))
+    paths["paper_state"].write_text('{"private-value":', encoding="utf-8")
+    module.collect(start + timedelta(minutes=5))
+    failed_bytes = paths["history"].read_bytes()
+    assert failed_bytes.startswith(first_bytes)
+    configure(monkeypatch, module, tmp_path, start + timedelta(minutes=10))
+    module.collect(start + timedelta(minutes=10))
+    rows, verification = module.read_history(paths["history"])
+    assert [r["healthy"] for r in rows] == [True, False, True]
+    assert paths["history"].read_bytes().startswith(failed_bytes)
+    assert verification["chain_valid"] is True
+
+
+@pytest.mark.parametrize("offset_seconds", [-1, -301])
+def test_clock_regression_does_not_append_or_approve(monkeypatch, tmp_path, offset_seconds):
+    module = load_module()
+    start = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, start)
+    module.collect(start)
+    original = paths["history"].read_bytes()
+    result = module.collect(start + timedelta(seconds=offset_seconds))
+    assert result["status"] == "BLOCKED_OBSERVATION_TIME_REGRESSION"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert result["execution_authorized"] is False
+    assert paths["history"].read_bytes() == original
+
+
+@pytest.mark.parametrize("age, expected", [(-0.001, False), (0, True), (60, True), (60.001, False)])
+def test_source_freshness_retains_exact_boundaries(age, expected):
+    module = load_module()
+    assert module.source_is_fresh(age, 60) is expected
+
+
+def test_explicit_timezone_offset_has_same_age_as_utc():
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    assert module.age_seconds("2026-09-08T03:00:00-05:00", reference) == 0
+
+
+def test_inspection_of_invalid_source_stays_read_only(monkeypatch, tmp_path, capsys):
+    import sys
+    module = load_module()
+    reference = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, reference)
+    module.collect(reference)
+    original_history, original_receipt = paths["history"].read_bytes(), paths["output"].read_bytes()
+    paths["paper_state"].write_text('{"private-value":', encoding="utf-8")
+    monkeypatch.setattr(module, "now_utc", lambda: reference)
+    monkeypatch.setattr(module, "acquire_lock", lambda **kwargs: pytest.fail("diagnostics acquired a lock"))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--inspect-sources"])
+    assert module.main() == 1
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["healthy"] is False and result["history_mutated"] is False
+    assert "private-value" not in output
+    assert paths["history"].read_bytes() == original_history
+    assert paths["output"].read_bytes() == original_receipt
