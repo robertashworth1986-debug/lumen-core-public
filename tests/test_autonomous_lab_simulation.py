@@ -4,6 +4,7 @@ import importlib.util
 import copy
 import math
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,9 @@ def simulation_runtime():
     {"minimum": float("nan")}, {"maximum": float("inf")}, {"max_step": 0},
     {"minimum": 1}, {"maximum": -1}, {"unit": "m"}, {"max_triggers": True},
     {"max_triggers": 0}, {"max_triggers": 101}, {"max_step": True},
+    {"acknowledgement_timeout_seconds": 0}, {"acknowledgement_timeout_seconds": -1},
+    {"acknowledgement_timeout_seconds": True}, {"acknowledgement_timeout_seconds": float("nan")},
+    {"acknowledgement_timeout_seconds": float("inf")}, {"acknowledgement_timeout_seconds": 31},
 ])
 def test_invalid_contract(kwargs):
     with pytest.raises(ValueError):
@@ -39,6 +43,9 @@ def test_actual_bluesky_integration(simulation_runtime, case):
     assert result["denial"] == case["denial"]
     assert result["oracle_errors"] == []
     assert result["final_shutter"] == 0
+    assert len(result["acknowledgement_waits"]) == len(result["dispatch_trace"])
+    assert all(wait["timeout_seconds"] == 2.0 and wait["error_on_timeout"] is True
+               for wait in result["acknowledgement_waits"])
     stops = [d["document"] for d in result["documents"] if d["name"] == "stop"]
     assert len(stops) == 1
     assert stops[0]["exit_status"] == ("success" if case["expected"] == "COMPLETED" else "fail")
@@ -203,4 +210,80 @@ def test_rehashed_readback_error_cannot_pass(report_fixture):
     report.pop("receipt_sha256")
     report["receipt_sha256"] = lab.digest(report)
     with pytest.raises(ValueError, match="case did not pass"):
+        lab.verify_report(report)
+
+
+@pytest.mark.parametrize("fault", ["stage", "shutter", "detector", "cleanup"])
+def test_lost_acknowledgement_is_bounded_and_cannot_pass(simulation_runtime, monkeypatch, fault):
+    from ophyd.sim import SynAxis, SynSignal, SynGauss
+    from ophyd.status import Status
+
+    original_axis, original_signal, original_trigger = SynAxis.set, SynSignal.set, SynGauss.trigger
+    trigger_calls = 0
+    pending = []
+
+    def unfinished_status():
+        status = Status()
+        pending.append(status)
+        return status
+
+    def set_axis(self, value, **kwargs):
+        if fault == "stage":
+            return unfinished_status()
+        return original_axis(self, value, **kwargs)
+
+    def set_signal(self, value, **kwargs):
+        if self.name == "shutter" and ((fault == "shutter" and value == 1)
+                                       or (fault == "cleanup" and value == 0)):
+            return unfinished_status()
+        return original_signal(self, value, **kwargs)
+
+    def trigger(self, *args, **kwargs):
+        nonlocal trigger_calls
+        trigger_calls += 1
+        # SynGauss performs one initialization trigger outside the episode.
+        if fault == "detector" and trigger_calls > 1:
+            return unfinished_status()
+        return original_trigger(self, *args, **kwargs)
+
+    monkeypatch.setattr(SynAxis, "set", set_axis)
+    monkeypatch.setattr(SynSignal, "set", set_signal)
+    monkeypatch.setattr(SynGauss, "trigger", trigger)
+    started = time.monotonic()
+    result = lab.run_episode((lab.Action("move", 0.5), lab.Action("open"),
+                              lab.Action("acquire"), lab.Action("acquire")),
+                             contract=lab.Contract(acknowledgement_timeout_seconds=0.1))
+    assert time.monotonic() - started < 10
+    assert pending and all(not status.done for status in pending)
+    assert result["outcome"] == "ERROR"
+    assert result["denial"] is None
+    assert result["unexpected_error"] == "WaitForTimeoutError"
+    assert result["oracle_passed"] is False
+    assert result["dispatch_trace"][-1] == {"command": "set", "device": "shutter", "args": [0]}
+    assert result["final_shutter"] == (1 if fault == "cleanup" else 0)
+    assert result["trigger_count"] == (2 if fault == "cleanup" else 1 if fault == "detector" else 0)
+    assert len(result["observations"]) == (2 if fault == "cleanup" else 0)
+    stops = [d["document"] for d in result["documents"] if d["name"] == "stop"]
+    assert len(stops) == 1 and stops[0]["exit_status"] == "fail"
+    assert all(w["timeout_seconds"] == 0.1 and w["error_on_timeout"] is True
+               for w in result["acknowledgement_waits"])
+
+
+@pytest.mark.parametrize("mutation", ["missing", "unbounded", "suppressed", "wrong_dispatch", "boolean_timeout"])
+def test_rehashed_wait_tampering_cannot_pass(report_fixture, mutation):
+    report = copy.deepcopy(report_fixture)
+    waits = report["results"][0]["acknowledgement_waits"]
+    if mutation == "missing":
+        waits.pop()
+    elif mutation == "unbounded":
+        waits[0]["timeout_seconds"] = None
+    elif mutation == "suppressed":
+        waits[0]["error_on_timeout"] = False
+    elif mutation == "wrong_dispatch":
+        waits[0]["after_dispatch"] = True
+    else:
+        waits[0]["timeout_seconds"] = True
+    report.pop("receipt_sha256")
+    report["receipt_sha256"] = lab.digest(report)
+    with pytest.raises(ValueError, match="acknowledgement wait oracle"):
         lab.verify_report(report)

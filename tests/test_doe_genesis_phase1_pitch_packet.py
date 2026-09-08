@@ -92,6 +92,36 @@ def test_packet_is_source_bound_and_fail_closed():
     assert len(payload["control_sha256"]) == 64
 
 
+def test_topic_qa_is_source_bound_and_does_not_leak_into_historical_claims(tmp_path):
+    module = load_module()
+    historical = module.topic_qa_snapshot(module.parse_utc(AS_OF_UTC, "test"))
+    assert historical["status"] == "NOT_AVAILABLE_AS_OF"
+    assert historical["findings"] == []
+    at = module.parse_utc(module.TOPIC_QA_REVIEWED_UTC, "test")
+    verified = module.topic_qa_snapshot(at)
+    assert verified["status"] == "SOURCE_BOUND_MANUAL_REVIEW"
+    assert verified["sha256"] == module.TOPIC_QA_SHA256
+    assert len(verified["findings"]) == 4
+    assert verified["findings"][0]["cells"] == "B78:C78"
+    module.TOPIC_QA_PATH = tmp_path / "changed.xlsx"
+    assert module.topic_qa_snapshot(at)["findings"] == []
+    module.TOPIC_QA_PATH.write_bytes(b"changed source")
+    assert module.topic_qa_snapshot(at)["status"] == "MISSING_OR_CHANGED_REVIEW_REQUIRED"
+
+
+def test_topic_qa_is_control_bound_without_clearing_submission_gates(monkeypatch):
+    module = load_module()
+    before = module.build_packet(as_of_utc=AS_OF_UTC)
+    monkeypatch.setattr(module, "topic_qa_snapshot", lambda at: {
+        "status": "MISSING_OR_CHANGED_REVIEW_REQUIRED", "findings": []})
+    after = module.build_packet(as_of_utc=AS_OF_UTC)
+    assert before["control_sha256"] != after["control_sha256"]
+    assert after["submission_ready"] is False
+    assert after["external_action_count"] == 0
+    gate = next(g for g in after["open_gates"] if g["gate"] == "laboratory_domain_credibility")
+    assert gate["state"] == "DOMAIN_CAPABILITY_OR_CREDIBLE_PLAN_REQUIRED"
+
+
 def test_packet_preserves_current_evidence_limits():
     module = load_module()
     payload = module.build_packet(as_of_utc=AS_OF_UTC)

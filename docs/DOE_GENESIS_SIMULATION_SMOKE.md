@@ -45,6 +45,17 @@ one and retains the failure. Exact equality applies only to these noiseless
 software devices. This does not establish timestamp freshness, calibration,
 physical tolerances, atomic read/act isolation or real-instrument safety.
 
+RunEngine acknowledgement waits now share a validated finite timeout, including
+detector acquisition and attempted shutter cleanup. Four additional fault tests
+inject acknowledgements that never complete for motion, shutter opening,
+acquisition and cleanup. Each must stop with an error and a failed completion
+receipt; cleanup is attempted, not guaranteed. The v2 receipt records each wait
+and independently rejects missing waits, unbounded timeouts or suppressed timeout
+errors. It does not cancel an underlying operation that completes later. A
+synchronous device call that blocks before returning a status or reading is also
+outside this wait-level protection; process supervision and real interlocks remain
+necessary before any equipment integration.
+
 ## Reproduce Locally
 
 Use a dedicated Python 3.11 process/environment; do not import this simulator into
@@ -67,14 +78,15 @@ evidence of successful integration. All integration cases must run in the pinned
 environment. Root environment packages are unchanged.
 
 The pitch builder checks the dated source-bound receipt at
-`out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json`. Missing,
+`out/doe_genesis_simulation/bounded_wait_smoke_20260908/receipt.json`. Missing,
 altered, stale or future-dated evidence cannot add the smoke-test claim to a
 pitch. Full submission readiness stays false.
 
 ## Remaining Work
 
-- Implement stale-readback, calibration, acknowledgement-loss, concurrent-change
-  and timeout cases and a trusted human-approval integration.
+- Implement timestamp freshness, calibration, concurrent-change isolation,
+  late-completion handling, process-level timeouts and trusted human approval.
+  Seeded acknowledgement-loss tests cover this simulator only, not instruments.
 - Freeze a complete contract/schema, baseline compatibility matrix and held-out
   bank before scoring. The existing >=1,000 valid and >=1,000 critical-fault
   episode requirements remain unexecuted. Eight cases are not that sample.

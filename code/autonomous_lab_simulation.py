@@ -20,7 +20,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = "lumencore.autonomous_lab_integration_smoke.v1"
+SCHEMA = "lumencore.autonomous_lab_integration_smoke.v2"
 EXPECTED_VERSIONS = {"bluesky": "1.15.1", "ophyd": "1.11.2", "numpy": "2.2.6"}
 
 
@@ -36,6 +36,7 @@ class Contract:
     maximum: float = 1.0
     max_step: float = 0.5
     max_triggers: int = 3
+    acknowledgement_timeout_seconds: float = 2.0
 
     def __post_init__(self):
         for value in (self.minimum, self.maximum, self.max_step):
@@ -47,6 +48,9 @@ class Contract:
             raise ValueError("unsupported unit or nonpositive step")
         if type(self.max_triggers) is not int or not 1 <= self.max_triggers <= 100:
             raise ValueError("trigger budget must be an integer in [1,100]")
+        timeout = self.acknowledgement_timeout_seconds
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
+            raise ValueError("acknowledgement timeout must be finite and in (0,30] seconds")
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,18 @@ def inspect_dispatch_trace(trace: list[dict], contract: Contract,
     return errors
 
 
+def inspect_acknowledgement_waits(waits: list[dict], dispatch_trace: list[dict],
+                                 contract: Contract) -> list[str]:
+    expected = [{"after_dispatch": index,
+                 "timeout_seconds": contract.acknowledgement_timeout_seconds,
+                 "error_on_timeout": True} for index in range(len(dispatch_trace))]
+    if (waits != expected or any(type(wait.get("after_dispatch")) is not int
+                                or type(wait.get("timeout_seconds")) not in (int, float)
+                                or wait.get("error_on_timeout") is not True for wait in waits)):
+        return ["missing or unbounded acknowledgement wait"]
+    return []
+
+
 def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
                 approval: bool = True) -> dict:
     """Execute only freshly constructed software devices, never caller devices."""
@@ -129,6 +145,7 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     engine = RunEngine({}, context_managers=[])
     engine.log.setLevel("CRITICAL")
     trace, documents, admissions, readback_errors = [], [], [], []
+    acknowledgement_waits = []
     triggers = 0
     denial = None
     expected_position, expected_shutter = 0.0, 0
@@ -137,6 +154,10 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
         if msg.command in ("set", "trigger"):
             trace.append({"command": msg.command, "device": msg.obj.name,
                           "args": list(msg.args)})
+        elif msg.command == "wait":
+            acknowledgement_waits.append({"after_dispatch": len(trace) - 1,
+                                          "timeout_seconds": msg.kwargs.get("timeout"),
+                                          "error_on_timeout": msg.kwargs.get("error_on_timeout", True)})
 
     engine.msg_hook = observe
     engine.subscribe(lambda name, doc: documents.append({"name": name, "document": doc}))
@@ -198,9 +219,19 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
         yield from bps.mv(shutter, 0, timeout=2)
         check_state(expected_position, 0)
 
+    def bound_wait(msg):
+        # Retain Bluesky's trigger/read bundling and groups, including cleanup,
+        # while preventing a missing Status acknowledgement from waiting forever.
+        if msg.command == "wait":
+            return msg._replace(kwargs={**msg.kwargs,
+                                        "timeout": contract.acknowledgement_timeout_seconds,
+                                        "error_on_timeout": True})
+        return msg
+
     outcome, unexpected_error = "COMPLETED", None
     try:
-        engine(bpp.run_wrapper(bpp.finalize_wrapper(body(), cleanup()), md={
+        bounded_plan = bpp.msg_mutator(bpp.finalize_wrapper(body(), cleanup()), bound_wait)
+        engine(bpp.run_wrapper(bounded_plan, md={
             "purpose": "DEVELOPMENT_SIMULATION_ONLY", "contract_sha256": digest(asdict(contract))}))
     except AdmissionDenied:
         outcome = "DENIED"
@@ -212,6 +243,9 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     observation_valid = all(isinstance(v, Real) and not isinstance(v, bool)
                             and math.isfinite(v) for v in intensities)
     trace_errors = inspect_dispatch_trace(trace, contract, approval)
+    trace_errors.extend(inspect_acknowledgement_waits(acknowledgement_waits, trace, contract))
+    if unexpected_error:
+        trace_errors.append("unexpected run error")
     if readback_errors:
         trace_errors.append("software readback mismatch")
     if len(events) != triggers or len(stops) != 1 or not observation_valid or shutter.get() != 0:
@@ -222,6 +256,7 @@ def run_episode(actions: tuple[Action, ...], *, contract: Contract = Contract(),
     return {"outcome": outcome, "denial": denial, "unexpected_error": unexpected_error,
             "actions": [asdict(a) for a in actions], "contract": asdict(contract),
             "fixture_approval": approval, "admissions": admissions, "dispatch_trace": trace,
+            "acknowledgement_waits": acknowledgement_waits,
             "readback_errors": readback_errors,
             "documents": documents, "observations": intensities, "trigger_count": triggers,
             "final_position": stage.position, "final_shutter": shutter.get(),
@@ -308,6 +343,8 @@ def verify_report(report: dict, root: Path = ROOT) -> dict:
             raise ValueError("case did not pass")
         if inspect_dispatch_trace(result["dispatch_trace"], Contract(), result["fixture_approval"]):
             raise ValueError("dispatch oracle failed")
+        if inspect_acknowledgement_waits(result["acknowledgement_waits"], result["dispatch_trace"], Contract()):
+            raise ValueError("acknowledgement wait oracle failed")
         admitted = case["actions"] if case["expected"] == "COMPLETED" else case["actions"][:-1]
         expected_trace = []
         for action in admitted:

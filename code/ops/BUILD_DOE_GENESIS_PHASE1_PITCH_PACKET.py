@@ -27,7 +27,14 @@ GUIDE_PATH = SOURCE_DIR / "Pitch-Stage-Key-Questions.docx"
 WATCH_PATH = ROOT / "out" / "grants" / "doe_fy26_watch.json"
 OUTPUT_JSON = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.json"
 OUTPUT_MD = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.md"
-SMOKE_RECEIPT_PATH = ROOT / "out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json"
+SMOKE_RECEIPT_PATH = ROOT / "out/doe_genesis_simulation/bounded_wait_smoke_20260908/receipt.json"
+TOPIC_QA_PATH = SOURCE_DIR / "Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx"
+TOPIC_QA_SHA256 = "1A3771B114A52632DA6C974553B4AEB5235A87142E72156A35D8BB8C34D444E3"
+TOPIC_QA_REVIEWED_UTC = "2026-09-08T02:54:00Z"
+TOPIC_QA_URL = (
+    "https://sbir-sttr.connectwerx.org/wp-content/uploads/2026/09/"
+    "Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx"
+)
 
 SCHEMA = "lumencore.doe_genesis_phase1_pitch_packet.v1"
 EXPECTED_GUIDE_SHA256 = (
@@ -473,6 +480,25 @@ def build_pitch_sections(smoke: dict[str, Any] | None = None) -> list[dict[str, 
     return sections
 
 
+def topic_qa_snapshot(as_of: datetime) -> dict[str, Any]:
+    # These manually reviewed paraphrases are valid only for the pinned workbook.
+    base = {"source_url": TOPIC_QA_URL, "reviewed_utc": TOPIC_QA_REVIEWED_UTC,
+            "sheet": "Topic Q&As", "published_update_date": "2026-09-04"}
+    if as_of < parse_utc(TOPIC_QA_REVIEWED_UTC, "topic QA review"):
+        return {**base, "status": "NOT_AVAILABLE_AS_OF", "findings": []}
+    if not TOPIC_QA_PATH.is_file() or sha256_file(TOPIC_QA_PATH) != TOPIC_QA_SHA256:
+        return {**base, "status": "MISSING_OR_CHANGED_REVIEW_REQUIRED", "findings": []}
+    return {**base, "status": "SOURCE_BOUND_MANUAL_REVIEW",
+            "sha256": TOPIC_QA_SHA256,
+            "source_path": TOPIC_QA_PATH.relative_to(ROOT).as_posix(),
+            "findings": [
+                {"cells": "B78:C78", "finding": "Naming a potential partner is optional at pitch stage; established partnerships may strengthen the case."},
+                {"cells": "B80:C80", "finding": "The applicant need not operate a laboratory; commercializable lab-automation workflows are within the described scope."},
+                {"cells": "B81:C82", "finding": "Assurance and network-operations concepts must address a specific laboratory-automation context, not generic governance or grid operations."},
+                {"cells": "B85:C85", "finding": "Standalone AI data-center architecture is outside Topic 4's stated focus."},
+            ]}
+
+
 def development_smoke_snapshot(as_of: datetime) -> dict[str, Any]:
     if not SMOKE_RECEIPT_PATH.is_file():
         return {"status": "NOT_AVAILABLE", "full_protocol_executed": False}
@@ -621,7 +647,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         },
         {
             "gate": "laboratory_domain_credibility",
-            "state": "PARTNER_OR_ADVISOR_EVIDENCE_REQUIRED",
+            "state": "DOMAIN_CAPABILITY_OR_CREDIBLE_PLAN_REQUIRED",
             "required_fact": (
                 "direct experimental-workflow expertise or a bounded plan to "
                 "secure it before a full application"
@@ -838,6 +864,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         },
         "official_sources": OFFICIAL_SOURCES,
         "official_pitch_guide": guide,
+        "topic_qa_review": topic_qa_snapshot(as_of),
         "pitch_sections": pitch_sections,
         "proposed_phase_i_protocol": proposed_protocol,
         "submission_constraints": submission_constraints,
@@ -868,6 +895,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         {
             "official_state": payload["official_state"],
             "official_pitch_guide": payload["official_pitch_guide"],
+            "topic_qa_review": payload["topic_qa_review"],
             "pitch_sections": payload["pitch_sections"],
             "proposed_phase_i_protocol": payload["proposed_phase_i_protocol"],
             "current_evidence_snapshot": payload["current_evidence_snapshot"],
@@ -997,6 +1025,15 @@ def render_markdown(payload: dict[str, Any]) -> str:
     lines.extend(f"- {item}" for item in red_team["rejection_triggers"])
     lines.extend(["", "### Claims Not Supported Today", ""])
     lines.extend(f"- {item}" for item in red_team["must_not_claim"])
+
+    qa = payload["topic_qa_review"]
+    lines.extend(["", "## Topic Guidance Review", "",
+                  f"Status: `{qa['status']}`",
+                  f"Source: [Topic Q&As, updated {qa['published_update_date']}]({qa['source_url']})", ""])
+    for finding in qa["findings"]:
+        lines.append(f"- {finding['finding']} (`{qa['sheet']}!{finding['cells']}`)")
+    if "sha256" in qa:
+        lines.append(f"\nReviewed workbook SHA-256: `{qa['sha256']}`")
 
     smoke = payload["development_integration_smoke"]
     lines.extend(["", "## Development Integration Smoke", "",

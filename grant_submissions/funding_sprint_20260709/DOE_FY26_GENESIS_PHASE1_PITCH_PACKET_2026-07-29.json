@@ -1,6 +1,6 @@
 {
   "schema": "lumencore.doe_genesis_phase1_pitch_packet.v1",
-  "generated_utc": "2026-09-03T23:28:48.760245Z",
+  "generated_utc": "2026-09-08T02:54:20.824157Z",
   "status": "CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN",
   "opportunity": "DOE FY26 Phase I - Genesis Mission",
   "topic": "Achieving AI-Driven Autonomous Laboratories",
@@ -9,13 +9,13 @@
   "fit_basis": "The current stack supports evidence contracts, provenance, replay, adversarial testing, and fail-closed promotion. It does not yet establish laboratory integration or autonomous-lab performance.",
   "official_state": {
     "source_url": "https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/",
-    "source_checked_utc": "2026-09-03T18:47:33.203766+00:00",
-    "watcher_receipt_sha256": "4C7C43DC403DCDD29227741C156DB64D4AB222EFFBF5918A0E876CDC9B5E1899",
-    "source_html_sha256": "c4204846be6d6f48bf215562f897130a38b000e2a39d60972cddf884e951df17",
+    "source_checked_utc": "2026-09-08T02:54:16.792607+00:00",
+    "watcher_receipt_sha256": "93E3CDCF3E6524F86314D96E77A025FCB4DB3960ADF82E5F433C3CADFBCA6580",
+    "source_html_sha256": "28f4e2e79c7e6815b97e960fa0ea2a9cfb008fe01562060417162948fd85070b",
     "active_solicitation": true,
     "deadline_literal": "September 10, 2026 at 2 PM ET",
     "deadline_iso": "2026-09-10T14:00:00-04:00",
-    "days_to_deadline_at_generation": 6.772,
+    "days_to_deadline_at_generation": 2.629,
     "application_portal_state": "LINKED",
     "application_portal_url": "https://sbirsttr-amp.ati.org/",
     "full_application_invitation_required": true,
@@ -39,6 +39,33 @@
       "commercialization_potential": 200,
       "team_qualifications": 200
     }
+  },
+  "topic_qa_review": {
+    "source_url": "https://sbir-sttr.connectwerx.org/wp-content/uploads/2026/09/Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx",
+    "reviewed_utc": "2026-09-08T02:54:00Z",
+    "sheet": "Topic Q&As",
+    "published_update_date": "2026-09-04",
+    "status": "SOURCE_BOUND_MANUAL_REVIEW",
+    "sha256": "1A3771B114A52632DA6C974553B4AEB5235A87142E72156A35D8BB8C34D444E3",
+    "source_path": "grant_submissions/funding_sprint_20260709/source_attachments/DOE_FY26_GENESIS/Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx",
+    "findings": [
+      {
+        "cells": "B78:C78",
+        "finding": "Naming a potential partner is optional at pitch stage; established partnerships may strengthen the case."
+      },
+      {
+        "cells": "B80:C80",
+        "finding": "The applicant need not operate a laboratory; commercializable lab-automation workflows are within the described scope."
+      },
+      {
+        "cells": "B81:C82",
+        "finding": "Assurance and network-operations concepts must address a specific laboratory-automation context, not generic governance or grid operations."
+      },
+      {
+        "cells": "B85:C85",
+        "finding": "Standalone AI data-center architecture is outside Topic 4's stated focus."
+      }
+    ]
   },
   "pitch_sections": [
     {
@@ -349,8 +376,8 @@
   "development_integration_smoke": {
     "status": "VERIFIED_DEVELOPMENT_SMOKE_ONLY",
     "case_count": 8,
-    "generated_utc": "2026-09-03T23:28:39.117118+00:00",
-    "receipt_sha256": "a969bd9243afdeb98bf8c68594774124ee773c1fd8103e8b66f6829c1c77e359",
+    "generated_utc": "2026-09-08T02:53:20.316131+00:00",
+    "receipt_sha256": "e4b1ac6e30c99d161887d56095f3cbc7fdff87127cb4287baded8ab8ef617a7f",
     "versions": {
       "bluesky": "1.15.1",
       "ophyd": "1.11.2",
@@ -359,8 +386,8 @@
     "claim_boundary": "Eight hand-authored software development cases, not independent statistical trials. No physical devices, authenticated approval, adversarial Python isolation, baseline superiority or paid validation.",
     "full_protocol_executed": false,
     "performance_claim_allowed": false,
-    "receipt_path": "out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json",
-    "file_sha256": "DE38A1A2444680990D6B6CBA6C1E9A5C9A7DCD7A7EE70D87EA6932D636D24F61"
+    "receipt_path": "out/doe_genesis_simulation/bounded_wait_smoke_20260908/receipt.json",
+    "file_sha256": "CA35FBF9810044E607B5FCED894095F8E9511325F2F25DD4498B6EB56AC92F49"
   },
   "reference_candidates": [
     {
@@ -423,7 +450,7 @@
     },
     {
       "gate": "laboratory_domain_credibility",
-      "state": "PARTNER_OR_ADVISOR_EVIDENCE_REQUIRED",
+      "state": "DOMAIN_CAPABILITY_OR_CREDIBLE_PLAN_REQUIRED",
       "required_fact": "direct experimental-workflow expertise or a bounded plan to secure it before a full application"
     },
     {
@@ -450,5 +477,5 @@
   "autonomous_upload_allowed": false,
   "claim_boundary": "This packet is a source-bound R&D pitch draft. It does not establish DOE eligibility, invitation, laboratory integration, autonomous-lab performance, adoption, savings, field validation, award, or authority to sign in, certify, upload, or submit.",
   "safest_next_action": "Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.",
-  "control_sha256": "764E33FAA9C11B28BE14243E4513309DD73D000B883FD5B19A7A44144467334D"
+  "control_sha256": "18E6F87E8938B670FC16C24DE9E5ECA1AF99E0A7980D74CC7396871FCF60099F"
 }

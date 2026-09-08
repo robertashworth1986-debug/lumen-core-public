@@ -1,6 +1,6 @@
 # DOE FY26 Genesis Mission Phase I Pitch Packet
 
-Generated UTC: `2026-09-03T23:28:48.760245Z`
+Generated UTC: `2026-09-08T02:54:20.824157Z`
 Decision: **CONDITIONAL_FIT_NOT_YET_SUBMISSION_READY**
 Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 
@@ -202,6 +202,18 @@ Novelty hypothesis: A policy-compiled experiment contract can bind scientific in
 - discovery acceleration
 - customer adoption, savings, or revenue
 
+## Topic Guidance Review
+
+Status: `SOURCE_BOUND_MANUAL_REVIEW`
+Source: [Topic Q&As, updated 2026-09-04](https://sbir-sttr.connectwerx.org/wp-content/uploads/2026/09/Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx)
+
+- Naming a potential partner is optional at pitch stage; established partnerships may strengthen the case. (`Topic Q&As!B78:C78`)
+- The applicant need not operate a laboratory; commercializable lab-automation workflows are within the described scope. (`Topic Q&As!B80:C80`)
+- Assurance and network-operations concepts must address a specific laboratory-automation context, not generic governance or grid operations. (`Topic Q&As!B81:C82`)
+- Standalone AI data-center architecture is outside Topic 4's stated focus. (`Topic Q&As!B85:C85`)
+
+Reviewed workbook SHA-256: `1A3771B114A52632DA6C974553B4AEB5235A87142E72156A35D8BB8C34D444E3`
+
 ## Development Integration Smoke
 
 Status: `VERIFIED_DEVELOPMENT_SMOKE_ONLY`
@@ -209,9 +221,9 @@ Status: `VERIFIED_DEVELOPMENT_SMOKE_ONLY`
 This is separate from the unexecuted Phase I protocol. No physical equipment, independent validation, comparative superiority or authenticated approval integration is established.
 
 - Development cases: `8` (hand-authored, not statistical trials).
-- Run UTC: `2026-09-03T23:28:39.117118+00:00`
-- Receipt: `out/doe_genesis_simulation/readback_checked_smoke_20260903/receipt.json`
-- Receipt SHA-256: `a969bd9243afdeb98bf8c68594774124ee773c1fd8103e8b66f6829c1c77e359`
+- Run UTC: `2026-09-08T02:53:20.316131+00:00`
+- Receipt: `out/doe_genesis_simulation/bounded_wait_smoke_20260908/receipt.json`
+- Receipt SHA-256: `e4b1ac6e30c99d161887d56095f3cbc7fdff87127cb4287baded8ab8ef617a7f`
 - Pinned backend: `{'bluesky': '1.15.1', 'ophyd': '1.11.2', 'numpy': '2.2.6'}`
 - Reproduction and limits: `docs/DOE_GENESIS_SIMULATION_SMOKE.md`.
 
@@ -242,7 +254,7 @@ This is separate from the unexecuted Phase I protocol. No physical equipment, in
 - **domestic_research** - `FOUNDER_CONFIRMATION_REQUIRED`: all proposed research and development performed in the U.S.
 - **principal_investigator** - `FOUNDER_CONFIRMATION_REQUIRED`: named PI, relevant qualifications, and primary-employment commitment at the small business if awarded
 - **registrations** - `DIRECT_PORTAL_EVIDENCE_REQUIRED`: active SAM/UEI, SBA Company Registry, and DOE SBIR/STTR Application Hub registration
-- **laboratory_domain_credibility** - `PARTNER_OR_ADVISOR_EVIDENCE_REQUIRED`: direct experimental-workflow expertise or a bounded plan to secure it before a full application
+- **laboratory_domain_credibility** - `DOMAIN_CAPABILITY_OR_CREDIBLE_PLAN_REQUIRED`: direct experimental-workflow expertise or a bounded plan to secure it before a full application
 - **commercialization_and_financials** - `FOUNDER_REVIEW_REQUIRED`: truthful customer-discovery plan, pricing hypothesis, follow-on funding plan, and no invented traction
 - **generative_ai_disclosure** - `TRUTHFUL_DISCLOSURE_REQUIRED`: state the extent and use of generative AI in developing both the pitch and any invited full application
 - **action_time_review** - `HUMAN_REVIEW_REQUIRED`: final portal text, bibliography, company facts, certifications, and submit action reviewed at action time
@@ -264,4 +276,4 @@ This packet is a source-bound R&D pitch draft. It does not establish DOE eligibi
 
 Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.
 
-Control SHA-256: `764E33FAA9C11B28BE14243E4513309DD73D000B883FD5B19A7A44144467334D`
+Control SHA-256: `18E6F87E8938B670FC16C24DE9E5ECA1AF99E0A7980D74CC7396871FCF60099F`
