@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -135,6 +136,136 @@ def test_projection_rejects_private_path_content(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="public-safety scan"):
         MODULE.build_projection(root=root)
+
+
+@pytest.mark.parametrize(
+    "source_relative",
+    [MODULE.PROTOCOL_RELATIVE, MODULE.STATUS_RELATIVE, MODULE.CYCLE_RELATIVE],
+)
+def test_projection_rejects_source_changes_after_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_relative: Path
+) -> None:
+    root = fixture_root(tmp_path)
+    target = root / source_relative
+    original_read = MODULE.read_json_snapshot
+
+    def replace_after_capture(path: Path) -> tuple[dict, bytes]:
+        payload, captured = original_read(path)
+        if path == target:
+            # Keep the already parsed object unchanged, as a concurrent writer would.
+            changed = dict(payload)
+            changed["custody_probe"] = True
+            write_json(path, changed)
+        return payload, captured
+
+    monkeypatch.setattr(MODULE, "read_json_snapshot", replace_after_capture)
+    with pytest.raises(ValueError, match="source changed during build"):
+        MODULE.build_projection(root=root)
+
+
+@pytest.mark.parametrize(
+    "source_relative",
+    [MODULE.PROTOCOL_RELATIVE, MODULE.STATUS_RELATIVE, MODULE.CYCLE_RELATIVE],
+)
+def test_projection_rejects_source_disappearance_after_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_relative: Path
+) -> None:
+    root = fixture_root(tmp_path)
+    target = root / source_relative
+    original_read = MODULE.read_json_snapshot
+
+    def remove_after_capture(path: Path) -> tuple[dict, bytes]:
+        payload, captured = original_read(path)
+        if path == target:
+            path.unlink()
+        return payload, captured
+
+    monkeypatch.setattr(MODULE, "read_json_snapshot", remove_after_capture)
+    with pytest.raises(ValueError, match="source changed during build") as caught:
+        MODULE.build_projection(root=root)
+    assert isinstance(caught.value.__cause__, FileNotFoundError)
+
+
+def test_projection_hashes_captured_bytes_and_checks_stable_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = fixture_root(tmp_path)
+    paths = [
+        root / relative
+        for relative in (
+            MODULE.PROTOCOL_RELATIVE, MODULE.STATUS_RELATIVE, MODULE.CYCLE_RELATIVE
+        )
+    ]
+    expected = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+    read_counts = dict.fromkeys(paths, 0)
+    original_read_bytes = Path.read_bytes
+
+    def counted_read(path: Path) -> bytes:
+        if path in read_counts:
+            read_counts[path] += 1
+        return original_read_bytes(path)
+
+    def reject_independent_hash_read(path: Path) -> str:
+        pytest.fail("projection hashes must come from captured parsed bytes")
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read)
+    monkeypatch.setattr(MODULE, "sha256_file", reject_independent_hash_read)
+    projection = MODULE.build_projection(root=root)
+
+    assert projection["integrity"]["gate_passed"] is True
+    assert projection["protocol"]["sha256"] == expected[paths[0]]
+    assert projection["runtime_snapshot"]["status_sha256"] == expected[paths[1]]
+    assert projection["runtime_snapshot"]["cycle_sha256"] == expected[paths[2]]
+    assert read_counts == dict.fromkeys(paths, 2)  # Capture, then end-of-build check.
+
+
+METRIC_KEYS = (
+    "router_mean_scaled_absolute_error",
+    "best_fixed_mean_scaled_absolute_error",
+    "router_skill_vs_current_best_fixed",
+)
+INVALID_METRICS = [
+    float("nan"), float("inf"), float("-inf"), True, False, "0.7", None,
+    pytest.param(10 ** 400, id="overflowing_integer"),
+]
+
+
+@pytest.mark.parametrize("metric_key", METRIC_KEYS)
+@pytest.mark.parametrize("invalid", INVALID_METRICS)
+def test_projection_rejects_invalid_runtime_metric_values(
+    tmp_path: Path, metric_key: str, invalid: object
+) -> None:
+    root = fixture_root(tmp_path)
+    status = MODULE.read_json(root / MODULE.STATUS_RELATIVE)
+    cycle = MODULE.read_json(root / MODULE.CYCLE_RELATIVE)
+    if metric_key == "best_fixed_mean_scaled_absolute_error":
+        status["fixed_candidate_mean_scaled_absolute_error"]["fixed_a"] = invalid
+    else:
+        status[metric_key] = invalid
+    cycle["status"] = status
+    write_json(root / MODULE.STATUS_RELATIVE, status)
+    write_json(root / MODULE.CYCLE_RELATIVE, cycle)
+
+    with pytest.raises(ValueError, match="must be a finite number"):
+        MODULE.build_projection(root=root)
+
+
+@pytest.mark.parametrize("metric_key", METRIC_KEYS)
+@pytest.mark.parametrize("invalid", INVALID_METRICS)
+def test_public_projection_validation_rejects_invalid_metric_values(
+    tmp_path: Path, metric_key: str, invalid: object
+) -> None:
+    root = fixture_root(tmp_path)
+    projection = MODULE.build_projection(root=root)
+    projection["descriptive_metrics"][metric_key] = invalid
+    protocol = MODULE.read_json(root / MODULE.PROTOCOL_RELATIVE)
+
+    with pytest.raises(ValueError, match="must be a finite number"):
+        MODULE.validate_public_projection(
+            projection,
+            protocol,
+            protocol_sha256=MODULE.sha256_file(root / MODULE.PROTOCOL_RELATIVE),
+        )
 
 
 def test_committed_projection_is_protocol_bound_and_public_safe() -> None:

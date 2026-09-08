@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -25,13 +26,31 @@ PRIVATE_PATTERNS = (
 )
 
 
-def read_json(path: Path) -> dict[str, Any]:
+def read_json_snapshot(path: Path) -> tuple[dict[str, Any], bytes]:
     if not path.is_file():
         raise FileNotFoundError(path)
-    value = json.loads(path.read_text(encoding="utf-8"))
+    contents = path.read_bytes()
+    value = json.loads(contents.decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError(f"expected a JSON object: {path}")
-    return value
+    return value, contents
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return read_json_snapshot(path)[0]
+
+
+def require_unchanged_sources(snapshots: dict[Path, bytes]) -> None:
+    # This is a point-in-time drift check, not an atomic filesystem snapshot.
+    for path, captured in snapshots.items():
+        try:
+            current = path.read_bytes()
+        except OSError as exc:
+            raise ValueError(
+                f"runtime projection source changed during build: {path.name}"
+            ) from exc
+        if current != captured:
+            raise ValueError(f"runtime projection source changed during build: {path.name}")
 
 
 def sha256_file(path: Path) -> str:
@@ -66,8 +85,14 @@ def require_nonnegative_int(payload: dict[str, Any], key: str, source: str) -> i
 def require_number(payload: dict[str, Any], key: str, source: str) -> float:
     value = payload.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{source}.{key} must be numeric")
-    return float(value)
+        raise ValueError(f"{source}.{key} must be a finite number")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{source}.{key} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{source}.{key} must be a finite number")
+    return number
 
 
 def require_string(payload: dict[str, Any], key: str, source: str) -> str:
@@ -159,6 +184,13 @@ def validate_public_projection(
         "source_panel_row_chain_sha256",
     ):
         require_sha256(chains, key, "projection.chain_receipts")
+    descriptive = require_dict(projection, "descriptive_metrics", "projection")
+    for key in (
+        "router_mean_scaled_absolute_error",
+        "best_fixed_mean_scaled_absolute_error",
+        "router_skill_vs_current_best_fixed",
+    ):
+        require_number(descriptive, key, "projection.descriptive_metrics")
     assert_public_safe(projection)
 
 
@@ -166,9 +198,14 @@ def build_projection(*, root: Path = ROOT) -> dict[str, Any]:
     protocol_path = root / PROTOCOL_RELATIVE
     status_path = root / STATUS_RELATIVE
     cycle_path = root / CYCLE_RELATIVE
-    protocol = read_json(protocol_path)
-    status = read_json(status_path)
-    cycle = read_json(cycle_path)
+    protocol, protocol_bytes = read_json_snapshot(protocol_path)
+    status, status_bytes = read_json_snapshot(status_path)
+    cycle, cycle_bytes = read_json_snapshot(cycle_path)
+    snapshots = {
+        protocol_path: protocol_bytes,
+        status_path: status_bytes,
+        cycle_path: cycle_bytes,
+    }
     receipt = require_dict(cycle, "operational_receipt", "latest_cycle")
     cycle_status = require_dict(cycle, "status", "latest_cycle")
     sample_gates = require_dict(status, "sample_gates", "status")
@@ -189,7 +226,7 @@ def build_projection(*, root: Path = ROOT) -> dict[str, Any]:
     if cycle_status != status:
         raise ValueError("latest cycle status does not match the published runtime status")
 
-    protocol_sha256 = sha256_file(protocol_path)
+    protocol_sha256 = hashlib.sha256(protocol_bytes).hexdigest()
     prediction_count = require_nonnegative_int(status, "prediction_count", "status")
     settlement_count = require_nonnegative_int(status, "settlement_count", "status")
     common_settled_hours = require_nonnegative_int(
@@ -261,8 +298,8 @@ def build_projection(*, root: Path = ROOT) -> dict[str, Any]:
             "commit": protocol_commit,
         },
         "runtime_snapshot": {
-            "status_sha256": sha256_file(status_path),
-            "cycle_sha256": sha256_file(cycle_path),
+            "status_sha256": hashlib.sha256(status_bytes).hexdigest(),
+            "cycle_sha256": hashlib.sha256(cycle_bytes).hexdigest(),
             "raw_runtime_in_public_repository": False,
         },
         "sample_state": {
@@ -287,7 +324,11 @@ def build_projection(*, root: Path = ROOT) -> dict[str, Any]:
                 "router_mean_scaled_absolute_error",
                 "status",
             ),
-            "best_fixed_mean_scaled_absolute_error": float(fixed_scores[best_fixed]),
+            "best_fixed_mean_scaled_absolute_error": require_number(
+                fixed_scores,
+                best_fixed,
+                "status.fixed_candidate_mean_scaled_absolute_error",
+            ),
             "router_skill_vs_current_best_fixed": require_number(
                 status,
                 "router_skill_vs_current_best_fixed",
@@ -335,6 +376,7 @@ def build_projection(*, root: Path = ROOT) -> dict[str, Any]:
         protocol,
         protocol_sha256=protocol_sha256,
     )
+    require_unchanged_sources(snapshots)
     return projection
 
 
