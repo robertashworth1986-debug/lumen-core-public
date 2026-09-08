@@ -269,6 +269,106 @@ def build_fixture(tmp_path: Path):
     )
 
 
+def metadata_fixture(tmp_path):
+    module, config, historical, inputs = build_fixture(tmp_path)
+    scan_root = tmp_path / "user_files"
+    (scan_root / "empty_folder").mkdir(parents=True)
+    (scan_root / "evidence.txt").write_text("private content must not be read", encoding="utf-8")
+    config.explicit_files = ()
+    config.metadata_roots = (scan_root,)
+    return module, config, historical, inputs
+
+
+def test_metadata_extension_preserves_historical_provenance(tmp_path, monkeypatch):
+    module, config, historical, inputs = metadata_fixture(tmp_path)
+    before = sqlite3.connect(config.database_path)
+    observations = before.execute("SELECT * FROM observations ORDER BY observation_id").fetchall()
+    before.close()
+    # None of the original manifests or discovered file bodies may be reopened.
+    original_open = Path.open
+    blocked = {*inputs.values(), config.metadata_roots[0] / "evidence.txt"}
+
+    def guarded_open(path, *args, **kwargs):
+        assert path not in blocked
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    receipt = module.build_private_metadata_scan(config)
+    assert receipt["historical_federation"] == historical
+    assert receipt["metadata_scan"]["file_count"] == 1
+    assert receipt["metadata_scan"]["directory_count"] == 2
+    assert receipt["metadata_scan"]["status"] == "COMPLETE"
+    assert receipt["methodology"]["historical_manifest_reimported_this_run"] is False
+    assert receipt["private_index_custody"]["prior_latest_database_preserved"] is True
+    module.assert_public_private_universe_receipt_safe(receipt)
+    current = sqlite3.connect(config.database_path)
+    assert current.execute("SELECT * FROM observations ORDER BY observation_id").fetchall() == observations
+    assert current.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    current.close()
+
+
+def test_metadata_extension_resumes_published_queue_without_recursive_history(tmp_path):
+    module, config, historical, _ = metadata_fixture(tmp_path)
+    config.metadata_max_entries = 1
+    partial = module.build_private_metadata_scan(config)
+    assert partial["metadata_scan"]["status"] == "PARTIAL"
+    config.metadata_max_entries = 0
+    complete = module.build_private_metadata_scan(config)
+    assert complete["metadata_scan"]["scan_id"] == partial["metadata_scan"]["scan_id"]
+    assert complete["metadata_scan"]["invocation_count"] == 2
+    assert complete["metadata_scan"]["status"] == "COMPLETE"
+    assert complete["historical_federation"] == historical
+    assert "historical_federation" not in complete["historical_federation"]
+    assert complete["lineage"]["previous_receipt_sha256"] == partial["receipt_sha256"]
+
+
+def test_metadata_extension_rejects_database_custody_drift(tmp_path):
+    module, config, _, _ = metadata_fixture(tmp_path)
+    with sqlite3.connect(config.database_path) as connection:
+        connection.execute("INSERT INTO metadata(key,value) VALUES ('unauthorized_drift','yes')")
+    with pytest.raises(ValueError, match="database custody"):
+        module.build_private_metadata_scan(config)
+
+
+def test_metadata_extension_reconciles_only_explicitly_verified_older_projection(tmp_path):
+    module, config, historical, _ = metadata_fixture(tmp_path)
+    module.build_private_metadata_scan(config)
+    config.public_receipt.write_text(json.dumps(historical), encoding="utf-8")
+    with pytest.raises(ValueError, match="projections disagree"):
+        module.build_private_metadata_scan(config)
+    config.reconcile_stale_public_receipt = True
+    receipt = module.build_private_metadata_scan(config)
+    assert receipt["lineage"]["public_projection_reconciled"] is True
+    assert receipt["lineage"]["previous_public_projection_sha256"] == historical["receipt_sha256"]
+    archives = list((config.private_output_dir / "history").glob("reconciled_public_projection_*.json"))
+    assert len(archives) == 1
+    assert json.loads(archives[0].read_text()) == historical
+
+
+def test_metadata_extension_failure_preserves_published_generation(tmp_path, monkeypatch):
+    module, config, _, _ = metadata_fixture(tmp_path)
+    paths = (config.database_path, config.private_receipt_path, config.public_receipt, config.dashboard_receipt)
+    hashes = [module.sha256_file(path) for path in paths]
+
+    def fail_publish(*args, **kwargs):
+        raise RuntimeError("test staged failure")
+
+    monkeypatch.setattr(module, "stage_json_artifact", fail_publish)
+    with pytest.raises(RuntimeError, match="staged failure"):
+        module.build_private_metadata_scan(config)
+    assert [module.sha256_file(path) for path in paths] == hashes
+
+
+def test_metadata_extension_excludes_own_output_and_missing_root_is_gap(tmp_path):
+    module, config, _, _ = metadata_fixture(tmp_path)
+    config.metadata_roots = (config.private_output_dir, tmp_path / "missing")
+    receipt = module.build_private_metadata_scan(config)
+    assert receipt["metadata_scan"]["status"] == "COMPLETE_WITH_GAPS"
+    assert receipt["metadata_scan"]["error_count"] == 1
+    assert receipt["metadata_scan"]["excluded_entry_count"] == 1
+    assert receipt["metadata_scan"]["file_count"] == 0
+
+
 def test_private_universe_deduplicates_and_preserves_every_observation(tmp_path):
     module, config, receipt, _ = build_fixture(tmp_path)
 

@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import importlib.util
 import json
+import math
 import ntpath
 import os
 import re
@@ -11,6 +13,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import time
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -18,6 +21,8 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
+# Pin this entry point at import, not after a long-running scan.
+BUILDER_LOADED_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 SPRINT_DIR = ROOT / "grant_submissions" / "funding_sprint_20260709"
 OUT_OPS = ROOT / "out" / "ops"
 DASHBOARD_DATA = ROOT / "dashboard" / "data"
@@ -955,6 +960,12 @@ class PrivateUniverseConfig:
         database_name: str = PRIVATE_UNIVERSE_DB_NAME,
         explicit_files: Iterable[Path] = (),
         minimum_output_free_percent: float = PRIVATE_UNIVERSE_MIN_FREE_PERCENT,
+        metadata_roots: Iterable[Path] = (),
+        metadata_exclusions: Iterable[Path] = (),
+        metadata_max_entries: int = 0,
+        metadata_max_seconds: float = 0,
+        metadata_retry_missing_directories: bool = False,
+        reconcile_stale_public_receipt: bool = False,
     ) -> None:
         self.scientific_manifest = Path(scientific_manifest)
         self.fast_manifest = Path(fast_manifest)
@@ -967,6 +978,12 @@ class PrivateUniverseConfig:
         self.database_name = database_name
         self.explicit_files = tuple(Path(path) for path in explicit_files)
         self.minimum_output_free_percent = float(minimum_output_free_percent)
+        self.metadata_roots = tuple(Path(path) for path in metadata_roots)
+        self.metadata_exclusions = tuple(Path(path) for path in metadata_exclusions)
+        self.metadata_max_entries = metadata_max_entries
+        self.metadata_max_seconds = metadata_max_seconds
+        self.metadata_retry_missing_directories = metadata_retry_missing_directories
+        self.reconcile_stale_public_receipt = reconcile_stale_public_receipt
 
     @property
     def database_path(self) -> Path:
@@ -1327,6 +1344,8 @@ def publish_staged_private_universe_artifacts(
     staged_artifacts: dict[str, Path],
     final_artifacts: dict[str, Path],
     prior_custody: dict[str, Any],
+    *,
+    expected_prior_hashes: dict[str, str] | None = None,
 ) -> None:
     publish_order = (
         "database",
@@ -1335,9 +1354,50 @@ def publish_staged_private_universe_artifacts(
         "dashboard_receipt",
     )
     backups: dict[str, Path | None] = {}
+    backup_hashes: dict[str, str] = {}
+    staged_hashes: dict[str, str] = {}
     transient_backups: list[Path] = []
     installed: list[str] = []
+
+    def verify_prior_finals() -> None:
+        if expected_prior_hashes is None:
+            return
+        _require_quiescent_private_database(final_artifacts["database"])
+        for key in publish_order:
+            path = final_artifacts[key]
+            require_regular_manifest(path)
+            if sha256_file(path) != expected_prior_hashes[key]:
+                raise ValueError("Prior artifact changed before installation; current finals must be preserved.")
+
+    def verify_backup(key: str, path: Path) -> None:
+        if expected_prior_hashes is None:
+            return
+        require_regular_manifest(path)
+        if sha256_file(path) != expected_prior_hashes[key]:
+            # This is a newly created backup, not an existing user artifact.
+            # Do not retain changed bytes under an archive's old digest label.
+            path.unlink(missing_ok=True)
+            raise ValueError("Prior artifact backup does not match the verified generation.")
+
+    def final_identity(path: Path) -> str | None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+        require_regular_manifest(path)
+        return sha256_file(path)
+
     try:
+        for key in publish_order:
+            require_regular_manifest(staged_artifacts[key])
+            staged_hashes[key] = sha256_file(staged_artifacts[key])
+        if expected_prior_hashes is not None:
+            if (set(expected_prior_hashes) != set(publish_order)
+                    or any(not valid_sha256(value) for value in expected_prior_hashes.values())):
+                raise ValueError("Expected prior identities must cover all four publication artifacts.")
+            # The metadata producer pinned these identities before its scan.
+            # Staging JSON is not permission to replace a newer checkpoint.
+            verify_prior_finals()
         for key in publish_order:
             final_path = final_artifacts[key]
             if not final_path.exists():
@@ -1354,31 +1414,99 @@ def publish_staged_private_universe_artifacts(
                 transient_backups.append(backup_path)
             clone_regular_file(final_path, backup_path)
             backups[key] = backup_path
+            verify_backup(key, backup_path)
+            backup_hashes[key] = (
+                expected_prior_hashes[key] if expected_prior_hashes is not None
+                else sha256_file(backup_path)
+            )
 
+        if expected_prior_hashes is not None:
+            # A later clone can race with an earlier backup (including a hard
+            # link), so validate the full set again before checking the finals.
+            for key, backup_path in backups.items():
+                if backup_path is not None:
+                    verify_backup(key, backup_path)
+        # Backups can take time; the staged bytes to install must still match
+        # the identities captured for publication and conditional rollback.
+        for key in publish_order:
+            require_regular_manifest(staged_artifacts[key])
+            if sha256_file(staged_artifacts[key]) != staged_hashes[key]:
+                raise ValueError("Staged artifact changed before installation; refusing publication.")
+        if expected_prior_hashes is not None:
+            # Point-in-time drift rejection immediately before installation;
+            # this does not lock out uncooperative interprocess writers.
+            verify_prior_finals()
         for key in publish_order:
             installed.append(key)
             atomic_replace(staged_artifacts[key], final_artifacts[key])
     except BaseException as publish_error:
         rollback_errors: list[str] = []
+        rollback_conflicts: list[str] = []
+        if not installed and expected_prior_hashes is not None:
+            for key, backup_path in backups.items():
+                if backup_path is None or not backup_path.exists():
+                    continue
+                try:
+                    verify_backup(key, backup_path)
+                except ValueError:
+                    if backup_path.exists():
+                        rollback_errors.append("UnverifiedBackup")
+                except OSError as cleanup_error:
+                    rollback_errors.append(type(cleanup_error).__name__)
         for key in reversed(installed):
             final_path = final_artifacts[key]
             backup_path = backups.get(key)
             try:
+                prior_hash = backup_hashes.get(key)
+                current_hash = final_identity(final_path)
+                if current_hash == prior_hash:
+                    # Includes an originally absent failed-attempt target.
+                    continue
+                if current_hash != staged_hashes[key]:
+                    rollback_conflicts.append(key)
+                    continue
                 if backup_path is None:
-                    final_path.unlink(missing_ok=True)
+                    # Recheck just before deletion; byte identity is not an
+                    # atomic compare-and-swap or an interprocess ownership lock.
+                    if final_identity(final_path) != staged_hashes[key]:
+                        rollback_conflicts.append(key)
+                    else:
+                        final_path.unlink(missing_ok=True)
                 else:
+                    require_regular_manifest(backup_path)
+                    if sha256_file(backup_path) != prior_hash:
+                        raise ValueError("Rollback backup identity changed.")
                     restore_stage = final_path.with_name(
                         f".{final_path.name}.{uuid.uuid4().hex}.restore"
                     )
-                    clone_regular_file(backup_path, restore_stage)
-                    atomic_replace(restore_stage, final_path)
+                    try:
+                        clone_regular_file(backup_path, restore_stage)
+                        require_regular_manifest(restore_stage)
+                        if sha256_file(restore_stage) != prior_hash:
+                            raise ValueError("Rollback copy identity changed.")
+                        if final_identity(final_path) != staged_hashes[key]:
+                            rollback_conflicts.append(key)
+                        else:
+                            atomic_replace(restore_stage, final_path)
+                    finally:
+                        restore_stage.unlink(missing_ok=True)
             except BaseException as rollback_error:
                 rollback_errors.append(type(rollback_error).__name__)
-        detail = (
-            f" Rollback errors: {','.join(sorted(rollback_errors))}."
-            if rollback_errors
-            else " Prior publish set was restored."
-        )
+        if rollback_conflicts or rollback_errors:
+            detail = (
+                " Result: conflicted/incomplete rollback."
+                if installed else
+                " No staged artifacts were installed; current final artifacts were preserved. Backup cleanup was incomplete."
+            )
+            if rollback_conflicts:
+                detail += f" External or unknown final identities preserved: {','.join(sorted(rollback_conflicts))}."
+            if rollback_errors:
+                detail += f" Rollback/cleanup errors: {','.join(sorted(rollback_errors))}."
+        else:
+            detail = (
+                " Prior publish set was restored." if installed else
+                " No staged artifacts were installed; current final artifacts were preserved."
+            )
         raise RuntimeError(
             "Private-universe publish transaction failed; output paths are withheld."
             + detail
@@ -1486,7 +1614,7 @@ def source_id_for(kind: str, source_sha256: str, locator_key: str = "") -> str:
     return f"source_{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
 
 
-def builder_git_identity() -> dict[str, Any]:
+def builder_git_identity(additional_sources: Iterable[Path] = ()) -> dict[str, Any]:
     builder_relative_path = rel(Path(__file__))
     try:
         commit_result = subprocess.run(
@@ -1506,6 +1634,7 @@ def builder_git_identity() -> dict[str, Any]:
                 "--untracked-files=all",
                 "--",
                 builder_relative_path,
+                *(rel(path) for path in additional_sources),
             ],
             check=False,
             capture_output=True,
@@ -2648,6 +2777,15 @@ def build_private_universe(
     layout = validate_private_output_layout(config)
     validate_distinct_publish_targets(config, layout)
     config.private_output_dir = layout["private_output_dir"]
+    if config.database_path.exists():
+        require_regular_manifest(config.database_path)
+        _require_quiescent_private_database(config.database_path)
+        prior = sqlite3.connect(config.database_path.as_uri() + "?mode=ro", uri=True)
+        try:
+            if prior.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata_scan_runs'").fetchone():
+                raise ValueError("Legacy manifest rebuild would discard namespace metadata. Use --metadata-scan; explicit metadata-preserving migration is required for a federation rebuild.")
+        finally:
+            prior.close()
     output_estimate = estimate_private_index_output(config)
     output_volume_preflight = check_private_output_volume(
         config.private_output_dir,
@@ -2863,6 +3001,284 @@ def build_private_universe(
                     pass
 
 
+def _load_metadata_scanner():
+    path = Path(__file__).with_name("lumencore_metadata_scan.py")
+    spec = importlib.util.spec_from_file_location("lumencore_metadata_scan", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Metadata scanner is unavailable.")
+    module = importlib.util.module_from_spec(spec)
+    # Compile the exact bytes we pin, avoiding a stale timestamp-based pyc.
+    source_bytes = path.read_bytes()
+    exec(compile(source_bytes, str(path), "exec"), module.__dict__)
+    module.__loaded_source_sha256__ = hashlib.sha256(source_bytes).hexdigest()
+    return module, path
+
+
+def _require_quiescent_private_database(path: Path) -> None:
+    for suffix in ("-wal", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        try:
+            info = sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        if sidecar.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_size:
+            raise ValueError("Private database has unverified WAL/journal sidecar state; no automatic checkpoint or repair is allowed.")
+
+
+def _verified_prior_private_generation(config: PrivateUniverseConfig) -> tuple[dict, dict]:
+    """Verify custody before extending the existing index, not its historical claims."""
+    for path in (config.database_path, config.private_receipt_path, config.public_receipt):
+        require_regular_manifest(path)
+    _require_quiescent_private_database(config.database_path)
+    private = json.loads(config.private_receipt_path.read_text(encoding="utf-8"))
+    public = json.loads(config.public_receipt.read_text(encoding="utf-8"))
+    for payload, hash_field in ((private, "private_receipt_sha256"), (public, "receipt_sha256")):
+        body = {key: value for key, value in payload.items() if key != hash_field}
+        if not valid_sha256(payload.get(hash_field)) or stable_sha256(body) != payload[hash_field]:
+            raise ValueError("Existing private-universe receipt hash does not verify.")
+    if private.get("public_summary") != public:
+        if not config.reconcile_stale_public_receipt:
+            raise ValueError("Existing private and public receipt projections disagree.")
+        authoritative = private.get("public_summary", {})
+        if (not isinstance(authoritative, dict)
+                or not valid_sha256(authoritative.get("receipt_sha256"))
+                or stable_sha256({k: v for k, v in authoritative.items() if k != "receipt_sha256"}) != authoritative["receipt_sha256"]
+                or datetime.fromisoformat(public["generated_utc"].replace("Z", "+00:00")) >= datetime.fromisoformat(authoritative["generated_utc"].replace("Z", "+00:00"))):
+            raise ValueError("Only a verified strictly older public projection can be reconciled.")
+        public = authoritative
+    custody = public.get("private_index_custody", {})
+    expected = private.get("database_sha256")
+    if (not valid_sha256(expected) or custody.get("database_sha256") != expected
+            or private.get("generation_id") != public.get("generation_id")
+            or private.get("public_receipt_sha256") != public.get("receipt_sha256")
+            or private.get("database_bytes") != config.database_path.stat().st_size
+            or custody.get("database_bytes") != private.get("database_bytes")
+            or sha256_file(config.database_path) != expected):
+        raise ValueError("Existing private-universe database custody does not verify.")
+    historical = public.get("historical_federation", public)
+    if historical.get("schema") != "lumencore_private_universe_receipt_v1":
+        raise ValueError("Metadata extension requires one original v1 federation receipt.")
+    if stable_sha256({k: v for k, v in historical.items() if k != "receipt_sha256"}) != historical.get("receipt_sha256"):
+        raise ValueError("Historical federation receipt hash does not verify.")
+    assert_public_private_universe_receipt_safe(public)
+    return private, public
+
+
+def build_private_metadata_scan(config: PrivateUniverseConfig, progress_callback=None) -> dict[str, Any]:
+    """Extend the same private DB with resumable metadata; never refresh old hashes.
+
+    An invocation publishes its completed or partial queue atomically. Failed
+    invocations leave the previous published checkpoint intact. Run with no
+    limits for uninterrupted enumeration, or repeat the identical root policy
+    after a capped invocation to resume. No discovered file bodies are read.
+    """
+    if not config.metadata_roots:
+        raise ValueError("Metadata scan requires explicit roots or a scope file.")
+    if type(config.metadata_retry_missing_directories) is not bool:
+        raise ValueError("Metadata missing-directory retry control must be a literal boolean.")
+    if (type(config.metadata_max_entries) is not int or config.metadata_max_entries < 0
+            or isinstance(config.metadata_max_seconds, bool)
+            or not isinstance(config.metadata_max_seconds, (int, float))
+            or not math.isfinite(config.metadata_max_seconds) or config.metadata_max_seconds < 0):
+        raise ValueError("Metadata scan caps must be finite and nonnegative; entry cap must be an integer.")
+    if config.explicit_files:
+        raise ValueError("Metadata-only scans cannot also hash explicit files.")
+    layout = validate_private_output_layout(config)
+    validate_distinct_publish_targets(config, layout)
+    config.private_output_dir = layout["private_output_dir"]
+    require_regular_manifest(config.database_path)
+    database_bytes = config.database_path.stat().st_size
+    estimate = {
+        "manifest_input_bytes": 0, "explicit_input_bytes": 0,
+        "estimated_database_bytes": 2 * database_bytes + 2 * 1024**3,
+        "absolute_reserve_bytes": PRIVATE_UNIVERSE_ABSOLUTE_RESERVE_BYTES,
+        "required_free_bytes": 2 * database_bytes + 4 * 1024**3,
+    }
+    preflight = check_private_output_volume(config.private_output_dir, config.minimum_output_free_percent, estimate)
+    preflight.update({
+        "database_estimate_basis": "existing_database_clone_plus_metadata_growth_and_history_reserve",
+        "database_estimate_multiplier": 2,
+        "input_scope": "existing_private_index_plus_filesystem_metadata_only",
+    })
+    builder_sha256 = sha256_file(Path(__file__))
+    if builder_sha256 != BUILDER_LOADED_SHA256:
+        raise ValueError("Builder source changed since import; reload before scanning.")
+    scanner, scanner_path = _load_metadata_scanner()
+    scanner_sha256 = sha256_file(scanner_path)
+    if scanner_sha256 != scanner.__loaded_source_sha256__:
+        raise ValueError("Scanner source changed during loading.")
+    git_identity = builder_git_identity((scanner_path,))
+    generation_id = f"generation_{uuid.uuid4().hex}"
+    temporary_database = config.database_path.with_name(f".{config.database_path.name}.{uuid.uuid4().hex}.tmp")
+    staged_json_paths: list[Path] = []
+    connection = None
+    with PrivateUniverseWriterLock(layout["lock_path"]):
+        try:
+            prior_private, prior_public = _verified_prior_private_generation(config)
+            prior_hashes = {path: sha256_file(path) for path in (
+                config.database_path, config.private_receipt_path,
+                config.public_receipt, config.dashboard_receipt,
+            )}
+            if prior_hashes[config.database_path] != prior_private["database_sha256"]:
+                raise ValueError("Prior database drifted during receipt verification.")
+
+            def verify_prior_unchanged():
+                _require_quiescent_private_database(config.database_path)
+                for path, digest in prior_hashes.items():
+                    require_regular_manifest(path)
+                    if sha256_file(path) != digest:
+                        raise ValueError("Prior private generation changed during scan; preserving the newer files.")
+
+            # Recheck capacity under the writer lock, against the verified base.
+            current_bytes = config.database_path.stat().st_size
+            estimate.update(estimated_database_bytes=2 * current_bytes + 2 * 1024**3,
+                            required_free_bytes=2 * current_bytes + 4 * 1024**3)
+            updated_preflight = check_private_output_volume(config.private_output_dir, config.minimum_output_free_percent, estimate)
+            for key in ("observed_free_percent", "observed_free_bytes", "estimated_database_bytes", "required_free_bytes"):
+                preflight[key] = updated_preflight[key]
+            disk_public = json.loads(config.public_receipt.read_text(encoding="utf-8"))
+            projection_reconciled = disk_public != prior_public
+            if projection_reconciled:
+                history = config.private_output_dir / PRIVATE_UNIVERSE_HISTORY_DIR_NAME
+                archive = history / f"reconciled_public_projection_{uuid.uuid4().hex}.json"
+                clone_regular_file(config.public_receipt, archive)
+            historical = prior_public.get("historical_federation", prior_public)
+            source = sqlite3.connect(config.database_path.as_uri() + "?mode=ro", uri=True)
+            try:
+                connection = sqlite3.connect(temporary_database)
+                source.backup(connection)
+            finally:
+                source.close()
+            verify_prior_unchanged()
+            connection.execute("PRAGMA journal_mode = DELETE")
+            connection.execute("PRAGMA synchronous = FULL")
+            connection.execute("PRAGMA temp_store = MEMORY")
+            connection.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)", ("metadata_extension_generation_id", generation_id))
+            exclusions = [config.private_output_dir, *config.metadata_exclusions]
+            last_space_check = time.monotonic()
+
+            def checked_progress(value):
+                nonlocal last_space_check
+                if time.monotonic() - last_space_check >= 30:
+                    # Preserve the absolute reserve during growth, not only at start.
+                    check_private_output_volume(config.private_output_dir, config.minimum_output_free_percent, {
+                        **estimate, "estimated_database_bytes": 0,
+                        "required_free_bytes": PRIVATE_UNIVERSE_ABSOLUTE_RESERVE_BYTES,
+                    })
+                    last_space_check = time.monotonic()
+                if progress_callback:
+                    progress_callback(value)
+
+            scan = scanner.scan_metadata_roots(
+                connection, list(config.metadata_roots), excluded_roots=exclusions,
+                max_entries=config.metadata_max_entries, max_seconds=config.metadata_max_seconds,
+                retry_missing_directories=config.metadata_retry_missing_directories,
+                progress_callback=checked_progress,
+            )
+            # Unrelated commits may move HEAD during this metadata-only run.
+            # Keep the start-time Git context, but bind execution to exact source
+            # bytes rather than requiring the entire checkout to stay frozen.
+            if (sha256_file(Path(__file__)) != builder_sha256
+                    or sha256_file(scanner_path) != scanner_sha256):
+                raise ValueError("Executed metadata source identity changed during scan; refusing publication.")
+            verify_prior_unchanged()
+            root_rows = [dict(zip(
+                ("path", "status", "entries", "files", "directories", "pending_directories", "errors", "excluded_entries"), row
+            )) for row in connection.execute(
+                "SELECT absolute_path,status,observed_entries,observed_files,observed_directories,pending_directories,error_count,excluded_entries FROM metadata_scan_roots WHERE scan_id=? ORDER BY path_key", (scan["scan_id"],)
+            )]
+            connection.commit()
+            connection.close()
+            connection = None
+            with temporary_database.open("r+b") as handle:
+                handle.flush()
+                os.fsync(handle.fileno())
+            quick_check = run_staged_sqlite_quick_check(temporary_database)
+            database_sha256 = sha256_file(temporary_database)
+            database_bytes = temporary_database.stat().st_size
+            prior_custody = prepare_prior_private_custody(config)
+            verify_prior_unchanged()
+            custody = {
+                "generation_id": generation_id, "database_sha256": database_sha256,
+                "database_bytes": database_bytes,
+                "locator_alias": "private_proof_vault_estate_index_latest",
+                "publish_set_artifact_count": 4, "atomic_per_artifact_replace": True,
+                "rollback_protected_publish_set": True,
+                "staged_database_quick_check_passed": True,
+            }
+            for artifact in ("database", "private_receipt"):
+                for field in ("present", "preserved", "sha256", "bytes"):
+                    custody[f"prior_latest_{artifact}_{field}"] = prior_custody[f"prior_{artifact}_{field}"]
+            public = {
+                "schema": "lumencore_private_universe_receipt_v2",
+                "generation_id": generation_id, "generated_utc": now_utc(),
+                "status": f"PRIVATE_UNIVERSE_METADATA_SCAN_{scan['status']}",
+                "historical_federation": historical,
+                "summary": historical["summary"],
+                "summary_scope": "preserved_historical_manifest_observations_only",
+                "metadata_scan": scan,
+                "methodology": {
+                    "federation_mode": "preserved_historical_federation_with_live_metadata",
+                    "freshness": "historical_content_with_live_namespace_metadata",
+                    "broad_roots_scanned": True,
+                    **{key: False for key in (
+                        "full_live_reconciliation", "file_contents_opened", "content_hashes_computed",
+                        "cloud_hydration_requested", "historical_manifest_reimported_this_run",
+                        "historical_hashes_reverified", "deletions_inferred",
+                    )},
+                    "output_volume_preflight": preflight,
+                },
+                "transformation_identity": {
+                    "parser_schema_version": "lumencore_private_universe_metadata_v1",
+                    "builder_sha256": builder_sha256,
+                    "scanner_sha256": scanner_sha256,
+                    "sqlite_version": sqlite3.sqlite_version, "generation_id": generation_id,
+                    **git_identity, **quick_check,
+                },
+                "private_index_custody": custody,
+                "claim_boundaries": historical["claim_boundaries"],
+                "lineage": {
+                    "previous_generation_id": prior_public["generation_id"],
+                    "previous_receipt_sha256": prior_public["receipt_sha256"],
+                    "historical_federation_generated_utc": historical["generated_utc"],
+                    "previous_database_verified_before_clone": True,
+                    "public_projection_reconciled": projection_reconciled,
+                    "previous_public_projection_sha256": disk_public["receipt_sha256"],
+                },
+            }
+            public["receipt_sha256"] = stable_sha256(public)
+            assert_public_private_universe_receipt_safe(public)
+            private = {
+                "schema": "lumencore_private_universe_private_receipt_v2",
+                "generation_id": generation_id, "generated_utc": public["generated_utc"],
+                "public_receipt_sha256": public["receipt_sha256"],
+                "database_path": str(config.database_path), "database_sha256": database_sha256,
+                "database_bytes": database_bytes,
+                "source_manifests": prior_private.get("source_manifests", []),
+                "root_coverage": prior_private.get("root_coverage", []),
+                "metadata_root_coverage": root_rows,
+                "metadata_exclusions": [str(path) for path in exclusions],
+                "prior_latest_custody": prior_custody, "public_summary": public,
+            }
+            private["private_receipt_sha256"] = stable_sha256(private)
+            final = {"database": config.database_path, "private_receipt": config.private_receipt_path,
+                     "public_receipt": config.public_receipt, "dashboard_receipt": config.dashboard_receipt}
+            staged = {"database": temporary_database}
+            for key, payload in (("private_receipt", private), ("public_receipt", public), ("dashboard_receipt", public)):
+                staged[key] = stage_json_artifact(final[key], payload)
+                staged_json_paths.append(staged[key])
+            publish_staged_private_universe_artifacts(
+                staged, final, prior_custody,
+                expected_prior_hashes={key: prior_hashes[path] for key, path in final.items()},
+            )
+            return public
+        finally:
+            if connection is not None:
+                connection.close()
+            for path in (temporary_database, *staged_json_paths):
+                path.unlink(missing_ok=True)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build the canonical LumenCore estate index."
@@ -2872,6 +3288,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Federate approved historical manifests into the private zero-copy SQLite index.",
     )
+    parser.add_argument("--metadata-scan", action="store_true", help="Extend the existing private index with metadata-only file AND folder coverage; same scope resumes a partial scan.")
+    parser.add_argument("--metadata-root", type=Path, action="append", default=[])
+    parser.add_argument("--metadata-exclude", type=Path, action="append", default=[])
+    parser.add_argument("--metadata-scope-file", type=Path, help="Private JSON with roots and excluded_roots arrays; these paths never enter the public receipt.")
+    parser.add_argument("--metadata-max-entries", type=int, default=None)
+    parser.add_argument("--metadata-max-seconds", type=float, default=None)
+    parser.add_argument("--metadata-retry-missing-directories", action="store_true", help="Explicitly retry eligible failed missing-directory listings in the latest matching scan, retaining original errors in private history; use the same scope.")
+    parser.add_argument("--reconcile-stale-public-receipt", action="store_true", help="Explicitly recover from a verified older public projection using the hash-verified private database receipt, preserving the old projection in private history.")
     parser.add_argument(
         "--scientific-manifest",
         type=Path,
@@ -2918,11 +3342,54 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=PRIVATE_UNIVERSE_MIN_FREE_PERCENT,
         help="Minimum free-space percentage on the private output volume (production default: 10).",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.metadata_scan and (args.private_universe or args.explicit_file):
+        parser.error("Metadata scanning cannot be combined with manifest rebuilding or explicit file hashing.")
+    if not args.metadata_scan and any((args.metadata_root, args.metadata_exclude,
+            args.metadata_scope_file, args.metadata_max_entries is not None, args.metadata_max_seconds is not None,
+            args.metadata_retry_missing_directories,
+            args.reconcile_stale_public_receipt)):
+        parser.error("Metadata options require --metadata-scan; they never trigger the default content inventory.")
+    args.metadata_max_entries = 0 if args.metadata_max_entries is None else args.metadata_max_entries
+    args.metadata_max_seconds = 0 if args.metadata_max_seconds is None else args.metadata_max_seconds
+    if args.metadata_max_entries < 0 or not math.isfinite(args.metadata_max_seconds) or args.metadata_max_seconds < 0:
+        parser.error("Metadata caps must be finite and nonnegative.")
+    return args
 
 
 def main() -> None:
     args = parse_args()
+    if args.metadata_scan:
+        if args.private_universe or args.explicit_file:
+            raise SystemExit("Metadata scanning cannot be combined with manifest rebuilding or explicit file hashing.")
+        scope = {}
+        if args.metadata_scope_file:
+            require_regular_manifest(args.metadata_scope_file)
+            scope = json.loads(args.metadata_scope_file.read_text(encoding="utf-8"))
+            if not isinstance(scope, dict) or any(
+                not isinstance(scope.get(key, []), list) or not all(isinstance(value, str) and value for value in scope.get(key, []))
+                for key in ("roots", "excluded_roots")
+            ):
+                raise SystemExit("Metadata scope must contain arrays of nonempty path strings.")
+        last_progress = [0.0]
+
+        def report_progress(value):
+            if time.monotonic() - last_progress[0] >= 10:
+                print(json.dumps(value), flush=True)
+                last_progress[0] = time.monotonic()
+
+        payload = build_private_metadata_scan(PrivateUniverseConfig(
+            private_output_dir=args.private_output_dir, public_receipt=args.public_receipt,
+            dashboard_receipt=args.dashboard_receipt, database_name=args.database_name,
+            minimum_output_free_percent=args.minimum_output_free_percent,
+            metadata_roots=[*scope.get("roots", []), *args.metadata_root],
+            metadata_exclusions=[*scope.get("excluded_roots", []), *args.metadata_exclude],
+            metadata_max_entries=args.metadata_max_entries, metadata_max_seconds=args.metadata_max_seconds,
+            metadata_retry_missing_directories=args.metadata_retry_missing_directories,
+            reconcile_stale_public_receipt=args.reconcile_stale_public_receipt,
+        ), progress_callback=report_progress)
+        print(json.dumps({"status": payload["status"], "metadata_scan": payload["metadata_scan"], "receipt_sha256": payload["receipt_sha256"]}, indent=2))
+        return
     if args.private_universe:
         payload = build_private_universe(
             PrivateUniverseConfig(

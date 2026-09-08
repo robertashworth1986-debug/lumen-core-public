@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -557,6 +558,8 @@ def derive_local_system_health_history_evidence(audit: dict[str, Any]) -> dict[s
 
 
 def derive_private_universe_evidence(receipt: dict[str, Any]) -> dict[str, Any]:
+    if receipt.get("schema") == "lumencore_private_universe_receipt_v2":
+        return derive_private_universe_metadata_evidence(receipt)
     source = "private_universe_receipt"
     if receipt.get("schema") != "lumencore_private_universe_receipt_v1":
         raise ValueError(f"{source}.schema is unexpected")
@@ -1118,6 +1121,246 @@ def derive_private_universe_evidence(receipt: dict[str, Any]) -> dict[str, Any]:
             "prior_latest_private_receipt_bytes": prior_private_receipt_bytes,
         },
         "receipt_sha256": receipt_sha256,
+    }
+
+
+def derive_private_universe_metadata_evidence(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Validate bounded metadata evidence without rewriting historical provenance."""
+    source = "private_universe_metadata_receipt"
+
+    def exact_keys(value: dict[str, Any], keys: set[str], where: str) -> None:
+        if set(value) != keys:
+            raise ValueError(f"{where} has missing or unexpected fields")
+
+    def fixed(value: dict[str, Any], key: str, expected: str, where: str) -> str:
+        actual = require_nonempty_string(value, key, where)
+        if actual != expected:
+            raise ValueError(f"{where}.{key} is unexpected")
+        return actual
+
+    def flag(value: dict[str, Any], key: str, expected: bool, where: str) -> bool:
+        actual = require_boolean(value, key, where)
+        if actual != expected:
+            raise ValueError(f"{where}.{key} exceeds the metadata custody boundary")
+        return actual
+
+    def identifier(value: dict[str, Any], key: str, prefix: str, where: str) -> str:
+        actual = require_nonempty_string(value, key, where)
+        if not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{32}", actual):
+            raise ValueError(f"{where}.{key} is unexpected")
+        return actual
+
+    def timestamp(value: dict[str, Any], key: str, where: str) -> str:
+        actual = require_nonempty_string(value, key, where)
+        try:
+            parsed = datetime.fromisoformat(actual.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"{where}.{key} must be an ISO timestamp") from None
+        if parsed.tzinfo is None:
+            raise ValueError(f"{where}.{key} must include a timezone")
+        return actual
+
+    def path_free(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                path_free(key)
+                path_free(child)
+        elif isinstance(value, list):
+            for child in value:
+                path_free(child)
+        elif isinstance(value, str) and (
+            re.search(r"[A-Za-z]:[\\/]|\\\\", value)
+            or value.startswith("/")
+            or re.search(r"(?:^|[\\/])(?:Users|home)(?:[\\/]|$)", value, re.I)
+        ):
+            raise ValueError(f"{source} contains a private path")
+
+    exact_keys(receipt, {
+        "schema", "generation_id", "generated_utc", "status", "historical_federation",
+        "summary", "summary_scope", "metadata_scan", "methodology", "transformation_identity",
+        "private_index_custody", "claim_boundaries", "lineage", "receipt_sha256",
+    }, source)
+    fixed(receipt, "schema", "lumencore_private_universe_receipt_v2", source)
+    path_free(receipt)
+    receipt_hash = require_sha256(receipt, "receipt_sha256", source)
+    if stable_json_sha256({k: v for k, v in receipt.items() if k != "receipt_sha256"}) != receipt_hash:
+        raise ValueError(f"{source}.receipt_sha256 does not verify")
+    generation = identifier(receipt, "generation_id", "generation_", source)
+    generated_utc = timestamp(receipt, "generated_utc", source)
+    historical = require_dict(receipt, "historical_federation", source)
+    fixed(historical, "schema", "lumencore_private_universe_receipt_v1", source + ".historical_federation")
+    historical_evidence = derive_private_universe_evidence(historical)
+    fixed(receipt, "summary_scope", "preserved_historical_manifest_observations_only", source)
+    if require_dict(receipt, "summary", source) != historical["summary"]:
+        raise ValueError(f"{source}.summary changes historical observations")
+    boundaries = require_dict(receipt, "claim_boundaries", source)
+    if boundaries != historical["claim_boundaries"]:
+        raise ValueError(f"{source}.claim_boundaries changes historical boundaries")
+    for key in boundaries:
+        flag(boundaries, key, False, source + ".claim_boundaries")
+
+    scan = require_dict(receipt, "metadata_scan", source)
+    scan_source = source + ".metadata_scan"
+    count_fields = (
+        "invocation_count", "root_count", "entry_count", "file_count", "directory_count",
+        "logical_bytes_observed", "placeholder_count", "excluded_entry_count",
+        "reparse_boundary_count", "pending_directory_count", "error_count",
+        "entries_added_this_invocation", "existing_entries_skipped_this_invocation",
+    )
+    false_scan_flags = (
+        "file_contents_opened", "content_hashes_computed", "cloud_hydration_requested",
+        "deletions_inferred", "atomic_filesystem_snapshot", "physical_bytes_deduplicated",
+        "concurrent_path_replacement_race_eliminated",
+    )
+    exact_keys(scan, set(count_fields) | set(false_scan_flags) | {
+        "schema", "scan_id", "status", "enumeration_finished", "coverage_complete_without_exclusions",
+        "resume_progress_stalled",
+    }, scan_source)
+    fixed(scan, "schema", "lumencore_metadata_scan_summary_v1", scan_source)
+    identifier(scan, "scan_id", "", scan_source)
+    counts = {key: require_nonnegative_integer(scan, key, scan_source) for key in count_fields}
+    if counts["root_count"] < 1 or counts["invocation_count"] < 1:
+        raise ValueError(f"{scan_source} requires roots and an invocation")
+    entries = counts["entry_count"]
+    if counts["file_count"] + counts["directory_count"] > entries:
+        raise ValueError(f"{scan_source} file and directory counts exceed entries")
+    for key in ("placeholder_count", "excluded_entry_count", "reparse_boundary_count", "entries_added_this_invocation"):
+        if counts[key] > entries:
+            raise ValueError(f"{scan_source}.{key} exceeds entry_count")
+    if counts["excluded_entry_count"] + counts["reparse_boundary_count"] > entries:
+        raise ValueError(f"{scan_source} disjoint exclusion counts exceed entries")
+    if counts["pending_directory_count"] > entries + counts["root_count"]:
+        raise ValueError(f"{scan_source} pending directories exceed possible queued roots and entries")
+    for key in false_scan_flags:
+        flag(scan, key, False, scan_source)
+    finished = counts["pending_directory_count"] == 0
+    complete = finished and not any(counts[key] for key in ("error_count", "excluded_entry_count", "reparse_boundary_count"))
+    flag(scan, "enumeration_finished", finished, scan_source)
+    flag(scan, "coverage_complete_without_exclusions", complete, scan_source)
+    expected_status = (
+        "PARTIAL" if not finished else "COMPLETE_WITH_GAPS" if counts["error_count"]
+        else "COMPLETE_WITH_EXCLUSIONS" if not complete else "COMPLETE"
+    )
+    fixed(scan, "status", expected_status, scan_source)
+    flag(scan, "resume_progress_stalled", counts["invocation_count"] > 1 and not finished and counts["entries_added_this_invocation"] == 0, scan_source)
+    status = fixed(receipt, "status", "PRIVATE_UNIVERSE_METADATA_SCAN_" + expected_status, source)
+
+    methodology = require_dict(receipt, "methodology", source)
+    method_source = source + ".methodology"
+    false_method_flags = (
+        "full_live_reconciliation", "file_contents_opened", "content_hashes_computed",
+        "cloud_hydration_requested", "historical_manifest_reimported_this_run",
+        "historical_hashes_reverified", "deletions_inferred",
+    )
+    exact_keys(methodology, set(false_method_flags) | {"federation_mode", "freshness", "broad_roots_scanned", "output_volume_preflight"}, method_source)
+    mode = fixed(methodology, "federation_mode", "preserved_historical_federation_with_live_metadata", method_source)
+    freshness = fixed(methodology, "freshness", "historical_content_with_live_namespace_metadata", method_source)
+    flag(methodology, "broad_roots_scanned", True, method_source)
+    for key in false_method_flags:
+        flag(methodology, key, False, method_source)
+    preflight = require_dict(methodology, "output_volume_preflight", method_source)
+    volume_source = method_source + ".output_volume_preflight"
+    exact_keys(preflight, {
+        "gate_passed", "minimum_free_percent", "observed_free_percent", "observed_free_bytes",
+        "estimated_database_bytes", "absolute_reserve_bytes", "required_free_bytes",
+        "database_estimate_multiplier", "database_estimate_basis", "nearest_existing_ancestor_checked_before_output_creation",
+        "output_volume_only", "input_volume_gate_required", "input_scope",
+    }, volume_source)
+    for key in ("gate_passed", "nearest_existing_ancestor_checked_before_output_creation", "output_volume_only"):
+        flag(preflight, key, True, volume_source)
+    flag(preflight, "input_volume_gate_required", False, volume_source)
+    minimum = require_number(preflight, "minimum_free_percent", volume_source)
+    observed = require_number(preflight, "observed_free_percent", volume_source)
+    if not 0 <= minimum <= observed <= 100:
+        raise ValueError(f"{volume_source} free-space percentages do not pass")
+    volume_counts = {key: require_nonnegative_integer(preflight, key, volume_source) for key in (
+        "observed_free_bytes", "estimated_database_bytes", "absolute_reserve_bytes", "required_free_bytes",
+    )}
+    if not volume_counts["estimated_database_bytes"] or not volume_counts["absolute_reserve_bytes"]:
+        raise ValueError(f"{volume_source} requires positive estimate and reserve")
+    if volume_counts["required_free_bytes"] != volume_counts["estimated_database_bytes"] + volume_counts["absolute_reserve_bytes"] or volume_counts["observed_free_bytes"] < volume_counts["required_free_bytes"]:
+        raise ValueError(f"{volume_source} absolute reserve does not reconcile")
+    if require_number(preflight, "database_estimate_multiplier", volume_source) != 2:
+        raise ValueError(f"{volume_source} database multiplier is unexpected")
+    fixed(preflight, "database_estimate_basis", "existing_database_clone_plus_metadata_growth_and_history_reserve", volume_source)
+    fixed(preflight, "input_scope", "existing_private_index_plus_filesystem_metadata_only", volume_source)
+
+    transformation = require_dict(receipt, "transformation_identity", source)
+    transform_source = source + ".transformation_identity"
+    exact_keys(transformation, {
+        "parser_schema_version", "builder_sha256", "scanner_sha256", "sqlite_version", "generation_id",
+        "builder_git_commit", "builder_git_state", "builder_git_dirty", "builder_source_is_committed_snapshot",
+        "sqlite_quick_check", "staged_database_quick_check_passed",
+    }, transform_source)
+    fixed(transformation, "parser_schema_version", "lumencore_private_universe_metadata_v1", transform_source)
+    for key in ("builder_sha256", "scanner_sha256"):
+        require_sha256(transformation, key, transform_source)
+    require_nonempty_string(transformation, "sqlite_version", transform_source)
+    fixed(transformation, "generation_id", generation, transform_source)
+    fixed(transformation, "sqlite_quick_check", "ok", transform_source)
+    flag(transformation, "staged_database_quick_check_passed", True, transform_source)
+    git_commit = require_nonempty_string(transformation, "builder_git_commit", transform_source)
+    if git_commit != "unavailable" and not re.fullmatch(r"[0-9a-f]{40}", git_commit):
+        raise ValueError(f"{transform_source} invalid Git commit")
+    git_state = require_nonempty_string(transformation, "builder_git_state", transform_source)
+    dirty = require_boolean(transformation, "builder_git_dirty", transform_source)
+    if git_state not in {"tracked_clean", "tracked_modified_dirty", "untracked_dirty", "unavailable_dirty_marker"} or (git_state == "tracked_clean") == dirty:
+        raise ValueError(f"{transform_source} inconsistent Git state")
+    flag(transformation, "builder_source_is_committed_snapshot", git_commit != "unavailable" and not dirty, transform_source)
+
+    custody = require_dict(receipt, "private_index_custody", source)
+    custody_source = source + ".private_index_custody"
+    exact_keys(custody, {
+        "generation_id", "database_sha256", "database_bytes", "locator_alias", "publish_set_artifact_count",
+        "atomic_per_artifact_replace", "rollback_protected_publish_set", "staged_database_quick_check_passed",
+        "prior_latest_database_present", "prior_latest_database_preserved", "prior_latest_database_sha256", "prior_latest_database_bytes",
+        "prior_latest_private_receipt_present", "prior_latest_private_receipt_preserved", "prior_latest_private_receipt_sha256", "prior_latest_private_receipt_bytes",
+    }, custody_source)
+    fixed(custody, "generation_id", generation, custody_source)
+    fixed(custody, "locator_alias", "private_proof_vault_estate_index_latest", custody_source)
+    require_sha256(custody, "database_sha256", custody_source)
+    if require_nonnegative_integer(custody, "database_bytes", custody_source) < 1 or require_nonnegative_integer(custody, "publish_set_artifact_count", custody_source) != 4:
+        raise ValueError(f"{custody_source} database or publication count is invalid")
+    for key in ("atomic_per_artifact_replace", "rollback_protected_publish_set", "staged_database_quick_check_passed"):
+        flag(custody, key, True, custody_source)
+    # Metadata extension always starts from an existing verified private generation.
+    for prefix in ("prior_latest_database", "prior_latest_private_receipt"):
+        flag(custody, prefix + "_present", True, custody_source)
+        flag(custody, prefix + "_preserved", True, custody_source)
+        require_sha256(custody, prefix + "_sha256", custody_source)
+        if require_nonnegative_integer(custody, prefix + "_bytes", custody_source) < 1:
+            raise ValueError(f"{custody_source}.{prefix}_bytes must be positive")
+
+    lineage = require_dict(receipt, "lineage", source)
+    lineage_source = source + ".lineage"
+    exact_keys(lineage, {
+        "previous_generation_id", "previous_receipt_sha256", "historical_federation_generated_utc",
+        "previous_database_verified_before_clone", "public_projection_reconciled", "previous_public_projection_sha256",
+    }, lineage_source)
+    previous_generation = identifier(lineage, "previous_generation_id", "generation_", lineage_source)
+    if previous_generation == generation or historical["generation_id"] == generation:
+        raise ValueError(f"{lineage_source} reuses the current generation")
+    previous_hash = require_sha256(lineage, "previous_receipt_sha256", lineage_source)
+    if previous_generation == historical["generation_id"] and previous_hash != historical["receipt_sha256"]:
+        raise ValueError(f"{lineage_source} historical predecessor hash disagrees")
+    if timestamp(lineage, "historical_federation_generated_utc", lineage_source) != historical["generated_utc"]:
+        raise ValueError(f"{lineage_source} changes historical generation time")
+    flag(lineage, "previous_database_verified_before_clone", True, lineage_source)
+    projection_reconciled = require_boolean(lineage, "public_projection_reconciled", lineage_source)
+    projection_hash = require_sha256(lineage, "previous_public_projection_sha256", lineage_source)
+    if projection_reconciled != (projection_hash != previous_hash):
+        raise ValueError(f"{lineage_source} public projection reconciliation disagrees with hashes")
+
+    return {
+        "status": status, "generation_id": generation, "generated_utc": generated_utc,
+        "federation_mode": mode, "freshness": freshness, "fresh_full_scan_completed": False,
+        "summary_scope": receipt["summary_scope"], "historical_federation": historical_evidence,
+        "metadata_scan": dict(scan), "output_volume_preflight": dict(preflight),
+        "transformation_identity": dict(transformation), "private_index_custody": dict(custody),
+        "lineage": dict(lineage), "broad_roots_scanned": True,
+        **{key: False for key in false_method_flags},
+        "coverage_is_current_live_truth": False, "lane_counts_are_content_validated": False,
+        "receipt_sha256": receipt_hash,
     }
 
 
@@ -1989,7 +2232,11 @@ def build_context() -> dict[str, Any]:
             2,
             {
                 "proof_id": "private_universe_zero_copy_custody",
-                "title": "Private-universe zero-copy candidate custody federation",
+                "title": (
+                    "Private-universe historical custody and bounded metadata scan"
+                    if "metadata_scan" in private_universe
+                    else "Private-universe zero-copy candidate custody federation"
+                ),
                 "evidence_class": "internal_custody_evidence",
                 "attained_maturity_level": 1,
                 "status": private_universe["status"],
@@ -2000,6 +2247,14 @@ def build_context() -> dict[str, Any]:
                     ]["sha256"],
                 },
                 "claim_boundary": (
+                    "Historical manifest provenance remains unchanged and explicitly historical. "
+                    "The separate metadata scan records namespace observations over time, not an "
+                    "atomic or complete filesystem snapshot. Discovered file contents were not read "
+                    "or rehashed; logical bytes are not deduplicated physical storage. Missing, "
+                    "excluded and pending entries remain limitations. This proves no content "
+                    "ownership, build, field or performance validation, technical readiness, "
+                    "valuation, or independent evaluation."
+                    if "metadata_scan" in private_universe else
                     "This zero-copy federation of existing manifests is internal custody and "
                     "discovery metadata. Candidate lane counts are filename, extension, and manifest-"
                     "metadata heuristics only, not content-validated classifications. It is not a "
@@ -2011,6 +2266,13 @@ def build_context() -> dict[str, Any]:
         )
 
     universe_supported_statement = (
+        "The optional private-universe receipt preserves original historical manifest provenance "
+        "and adds bounded metadata-only namespace observations. It represents no fresh full universe scan "
+        "or atomic snapshot; pending work, errors and exclusions remain explicit. No "
+        "discovered file content was read, rehashed, extracted, or requested for cloud hydration. "
+        "Historical counts and hashes are not promoted to current content evidence, and the "
+        "receipt names no independent evaluator."
+        if private_universe is not None and "metadata_scan" in private_universe else
         "The optional private-universe receipt federates existing manifests and represents no fresh "
         "full universe scan, manifest-referenced file byte read, broad-root scan, archive extraction, "
         "or live reconciliation; only individually authorized explicit files may be read for SHA-256, "
