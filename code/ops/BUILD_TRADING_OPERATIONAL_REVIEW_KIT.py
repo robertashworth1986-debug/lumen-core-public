@@ -258,11 +258,69 @@ def input_verifier_script() -> str:
     return Path(__file__).with_name("VERIFY_TRADING_REVIEW_INPUTS.py").read_text(encoding="utf-8")
 
 
+def block_input_build(status: str, reason: str) -> None:
+    atomic_json(RECEIPT_FILE, {
+        "schema": "trading_operational_review_kit_receipt_v1",
+        "generated_utc": iso_utc(now_utc()), "status": status,
+        "kit_built": False, "reviewable_for_production": False,
+        "independently_reviewed": False, "execution_authorized": False,
+        "failed_checks": [reason],
+        "claim_boundary": "Input capture or snapshot consistency failed. Prior successful receipt is superseded; no reviewer-ready ZIP or execution authority is established.",
+    })
+
+
+def verify_snapshot_consistency(
+    snapshot: Path, captures: dict[str, tuple[dict[str, Any], str]],
+    active_history_relative: Path, genesis: str, terminal: str,
+) -> dict[str, Any]:
+    failure = None
+    try:
+        for path in (POLICY_FILE, SLO_FILE, RECOVERY_FILE):
+            relative = path.relative_to(ROOT).as_posix()
+            copied = INPUT_CONTRACT.safe_path(snapshot, relative)
+            if sha256_file(copied) != captures[relative][1]:
+                failure = "decision_snapshot_changed"
+                break
+        if failure is None:
+            for path in (POLICY_FILE, RUNTIME_FILE):
+                relative = path.relative_to(ROOT).as_posix()
+                INPUT_CONTRACT.safe_path(ROOT, relative)
+                if sha256_file(path) != captures[relative][1]:
+                    failure = "configuration_changed_during_capture"
+                    break
+        history_ok, observed_terminal, rows, _ = INPUT_CONTRACT.verify_history(
+            INPUT_CONTRACT.safe_path(snapshot, active_history_relative.as_posix()), genesis,
+        )
+        expected_rows = (captures[SLO_FILE.relative_to(ROOT).as_posix()][0].get("metrics") or {}).get("sample_count")
+        if failure is None and (not history_ok or observed_terminal != terminal or type(expected_rows) is not int or rows != expected_rows):
+            failure = "history_snapshot_unbound"
+    except (ValueError, OSError, TypeError, KeyError):
+        failure = "snapshot_input_unreadable_or_invalid"
+    if failure:
+        block_input_build("BLOCKED_INPUT_SNAPSHOT_INCONSISTENT", failure)
+        raise ValueError("snapshot consistency failed: " + failure)
+    return {
+        "passed": True, "history_chain_verified": True, "history_rows": rows,
+        "history_terminal_sha256": observed_terminal,
+        "captured_input_sha256": {path: captured[1] for path, captured in captures.items()},
+        "runtime_capture_is_public_projection_only": True,
+        "claim_boundary": "Consistency of this supplied snapshot, not current provider authenticity, uninterrupted operation or an adversarial atomic snapshot guarantee.",
+    }
+
+
 def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]:
-    policy = load_object(POLICY_FILE)
-    slo = load_object(SLO_FILE)
-    recovery = load_object(RECOVERY_FILE)
-    runtime = load_object(RUNTIME_FILE)
+    captures = {}
+    try:
+        for path in (POLICY_FILE, SLO_FILE, RECOVERY_FILE, RUNTIME_FILE):
+            relative = path.relative_to(ROOT).as_posix()
+            captures[relative] = INPUT_CONTRACT.load_object_with_sha256(INPUT_CONTRACT.safe_path(ROOT, relative))
+    except (ValueError, OSError, TypeError, RecursionError):
+        block_input_build("BLOCKED_INPUT_CAPTURE_INVALID", "decision_input_unreadable_or_invalid")
+        raise ValueError("input capture failed") from None
+    policy = captures[POLICY_FILE.relative_to(ROOT).as_posix()][0]
+    slo = captures[SLO_FILE.relative_to(ROOT).as_posix()][0]
+    recovery = captures[RECOVERY_FILE.relative_to(ROOT).as_posix()][0]
+    runtime, runtime_sha256 = captures[RUNTIME_FILE.relative_to(ROOT).as_posix()]
     history_sealed = slo.get("history_sealed") is True
     production_gate = slo.get("production_history_gate_pass") is True
     terminal = str((slo.get("history") or {}).get("terminal_sha256") or "")
@@ -315,6 +373,10 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         required.append((safe_relative(str(value)), False))
     for value in policy.get("required_receipts") or []:
         required.append((safe_relative(str(value)), True))
+    for path, is_receipt in ((POLICY_FILE, False), (SLO_FILE, True), (RECOVERY_FILE, True), (PROSPECTIVE_ALPHA_FILE, True)):
+        relative = path.relative_to(ROOT)
+        if relative not in {item for item, _ in required}:
+            required.append((relative, is_receipt))
     if active_history_relative not in {path for path, _ in required}:
         required.append((active_history_relative, True))
     for relative, _ in required:
@@ -337,6 +399,9 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
 
     if verify_protocol_sources(snapshot, policy) != protocol_sources:
         raise ValueError("protocol source bindings changed during snapshot")
+    consistency = verify_snapshot_consistency(
+        snapshot, captures, active_history_relative, genesis_previous_terminal, terminal,
+    )
     approved_sources = {path.as_posix() for path, is_receipt in required if not is_receipt}
     reconciliation_hashes = {
         path: sha256_file(snapshot / path)
@@ -426,12 +491,13 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "prospective_economic_gate": prospective_context,
         "provider_reconciliation_review": reconciliation_context,
         "verified_protocol_source_hashes": protocol_sources,
+        "input_snapshot_consistency": consistency,
         "runtime_authority": {
             "mode": runtime.get("mode"),
             "paper_enabled": runtime.get("paper_enabled"),
             "allow_live_orders": runtime.get("allow_live_orders"),
             "kill_switch": runtime.get("kill_switch"),
-            "runtime_file_sha256": sha256_file(RUNTIME_FILE),
+            "runtime_file_sha256": runtime_sha256,
         },
         "execution_authorized": False,
         "claim_boundary": policy.get("claim_boundary"),
@@ -527,11 +593,13 @@ def build_kit(*, kit_id: str, allow_preliminary: bool = False) -> dict[str, Any]
         "prospective_economic_gate": prospective_context,
         "recovery_window": recovery_context,
         "provider_reconciliation_review": reconciliation_context,
+        "input_snapshot_consistency": consistency,
         "source_hashes": {
-            path.relative_to(ROOT).as_posix(): sha256_file(path)
+            path.relative_to(ROOT).as_posix(): sha256_file(snapshot / path.relative_to(ROOT))
             for path in SOURCE_FILES
-            if path.is_file()
+            if (snapshot / path.relative_to(ROOT)).is_file()
         },
+        "source_hash_scope": "copied_snapshot_only",
         "execution_authorized": False,
         "claim_boundary": policy.get("claim_boundary"),
     }

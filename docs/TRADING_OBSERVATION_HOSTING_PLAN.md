@@ -18,6 +18,10 @@ The existing Windows monitor processes remain the active owners. Do not restart 
 - The relocation regression runs copied source and dependency files from temporary folders, with fake account/position/asset data, blocked network calls, and no credentials. It covers absent, empty and explicit root settings, paths containing spaces, closure candidates, open orders, over-cap positions and a synthetic entry candidate. Its outputs are fixtures, not provider evidence.
 - Windows Kernel-Power observations from the September 8 availability audit show standby and hibernation during the latest gap. That supports investigating host availability, not attributing every prior incident to sleep.
 
+## Snapshot Consistency
+
+Reviewer packaging now checks that the decision-driving policy, SLO and recovery bytes match their copied snapshots, and that policy/runtime configuration did not change during capture. It verifies the copied active history chain, terminal and sample count before creating a ZIP. A consistency failure replaces the latest success receipt with a blocked result; partial staging remains for diagnosis and is not a completed kit. Source hashes describe copied files, while runtime output remains a limited public projection bound to the captured raw-file hash. This does not make separately generated SLO/recovery receipts current or coherent automatically, and it does not repair a failed epoch.
+
 ## Not Yet Verified
 
 - Authenticated remote host inventory, host capacity, runtime version, clock synchronization and service ownership. Deployment environment variables were not configured in the current session. No SSH account, key or host identity was guessed.

@@ -462,6 +462,128 @@ def test_prospective_context_and_attestation_use_copied_receipt(tmp_path, monkey
     assert result["prospective_economic_gate"]["status"] == "BLOCKED_PROTOCOL_NOT_FROZEN"
 
 
+@pytest.mark.parametrize("changed_input", ["slo", "recovery", "runtime", "policy", "history"])
+def test_changed_decision_input_cannot_leave_a_ready_review_receipt(tmp_path, monkeypatch, changed_input):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    original = builder.sanitized_receipt
+    paths = {
+        "slo": builder.SLO_FILE, "recovery": builder.RECOVERY_FILE,
+        "runtime": builder.RUNTIME_FILE, "policy": builder.POLICY_FILE,
+        "history": builder.ROOT / "out/ops/trading_production_slo_history.jsonl",
+    }
+    changed = False
+
+    def changing_receipt(relative, source):
+        nonlocal changed
+        if not changed:
+            changed = True
+            victim = paths[changed_input]
+            if changed_input == "history":
+                victim.write_text(victim.read_text(encoding="utf-8") + '{"invalid": true}\n', encoding="utf-8")
+            else:
+                payload = builder.load_object(victim)
+                payload["changed_during_capture"] = True
+                if changed_input == "slo": payload["production_history_gate_pass"] = False
+                if changed_input == "runtime": payload["allow_live_orders"] = True
+                write_json(victim, payload)
+        return original(relative, source)
+
+    write_json(builder.RECEIPT_FILE, {
+        "status": "READY_FOR_INDEPENDENT_REVIEW", "kit_built": True,
+        "reviewable_for_production": True, "kit_zip": "previous.zip",
+    })
+    monkeypatch.setattr(builder, "sanitized_receipt", changing_receipt)
+    with pytest.raises(ValueError, match="snapshot consistency"):
+        builder.build_kit(kit_id="decision_race", allow_preliminary=True)
+    result = builder.load_object(builder.RECEIPT_FILE)
+    assert result["status"] == "BLOCKED_INPUT_SNAPSHOT_INCONSISTENT"
+    assert result["kit_built"] is False
+    assert result["reviewable_for_production"] is False
+    assert result["execution_authorized"] is False
+    assert "kit_zip" not in result
+    assert not (builder.OUTPUT_ROOT / "decision_race.zip").exists()
+
+
+def test_review_source_hashes_describe_copied_bytes_not_later_live_source(tmp_path, monkeypatch):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    source = builder.SOURCE_FILES[0]
+    expected = builder.sha256_file(source)
+    original = builder.shutil.copy2
+
+    def changing_live_source(src, target):
+        result = original(src, target)
+        if src == source:
+            src.write_text("NEWER_SOURCE = True\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(builder.shutil, "copy2", changing_live_source)
+    result = builder.build_kit(kit_id="source_snapshot")
+    relative = source.relative_to(builder.ROOT).as_posix()
+    assert result["source_hashes"][relative] == expected
+    assert builder.sha256_file(Path(result["kit_dir"]) / "snapshot" / relative) == expected
+    assert builder.sha256_file(source) != expected
+
+
+@pytest.mark.parametrize("failure", ["missing_policy", "invalid_slo", "ambiguous_runtime"])
+def test_failed_initial_capture_clears_previous_success(tmp_path, monkeypatch, failure):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    write_json(builder.RECEIPT_FILE, {"status": "READY_FOR_INDEPENDENT_REVIEW", "kit_zip": "previous.zip"})
+    if failure == "missing_policy": builder.POLICY_FILE.unlink()
+    elif failure == "invalid_slo": builder.SLO_FILE.write_text("{invalid", encoding="utf-8")
+    else: builder.RUNTIME_FILE.write_text('{"mode":"live","mode":"paper"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="input capture failed"):
+        builder.build_kit(kit_id="bad_capture", allow_preliminary=True)
+    result = builder.load_object(builder.RECEIPT_FILE)
+    assert result["status"] == "BLOCKED_INPUT_CAPTURE_INVALID"
+    assert result["kit_built"] is False
+    assert result["reviewable_for_production"] is False
+    assert "kit_zip" not in result
+    assert not (builder.OUTPUT_ROOT / "bad_capture").exists()
+
+
+def test_captured_runtime_projection_hash_is_bound_without_exposing_extra_fields(tmp_path, monkeypatch):
+    builder, _, _, _ = configure(tmp_path, monkeypatch)
+    runtime = builder.load_object(builder.RUNTIME_FILE)
+    runtime["private_fixture_field"] = "PRIVATE_RUNTIME_BODY_NOT_FOR_EXPORT"
+    write_json(builder.RUNTIME_FILE, runtime)
+    expected = builder.sha256_file(builder.RUNTIME_FILE)
+    result = builder.build_kit(kit_id="runtime_capture")
+    context = builder.load_object(Path(result["kit_dir"]) / "review_context.json")
+    assert context["runtime_authority"]["runtime_file_sha256"] == expected
+    assert context["input_snapshot_consistency"]["passed"] is True
+    assert context["input_snapshot_consistency"]["history_chain_verified"] is True
+    assert context["input_snapshot_consistency"]["history_rows"] == 1
+    assert "PRIVATE_RUNTIME_BODY_NOT_FOR_EXPORT" not in json.dumps(context)
+    import zipfile
+    with zipfile.ZipFile(result["kit_zip"]) as archive:
+        assert all(b"PRIVATE_RUNTIME_BODY_NOT_FOR_EXPORT" not in archive.read(name) for name in archive.namelist())
+
+
+@pytest.mark.parametrize("failure", ["duplicate_history_member", "wrong_row_count", "wrong_terminal"])
+def test_review_build_verifies_actual_history_not_only_slo_flags(tmp_path, monkeypatch, failure):
+    builder, verifier, _, _ = configure(tmp_path, monkeypatch)
+    history = builder.ROOT / "out/ops/trading_production_slo_history.jsonl"
+    if failure == "duplicate_history_member":
+        text = history.read_text(encoding="utf-8")
+        history.write_text(text.replace('"healthy": true', '"healthy": false, "healthy": true'), encoding="utf-8")
+        assert verifier.verify_history(history)[0] is False
+    else:
+        slo = builder.load_object(builder.SLO_FILE)
+        if failure == "wrong_row_count": slo["metrics"]["sample_count"] = 2
+        else:
+            slo["history"]["terminal_sha256"] = "f" * 64
+            recovery = builder.load_object(builder.RECOVERY_FILE)
+            recovery["history_terminal_sha256"] = "f" * 64
+            write_json(builder.RECOVERY_FILE, recovery)
+        write_json(builder.SLO_FILE, slo)
+    with pytest.raises(ValueError, match="snapshot consistency"):
+        builder.build_kit(kit_id="invalid_history", allow_preliminary=True)
+    result = builder.load_object(builder.RECEIPT_FILE)
+    assert result["status"] == "BLOCKED_INPUT_SNAPSHOT_INCONSISTENT"
+    assert result["failed_checks"] == ["history_snapshot_unbound"]
+    assert not (builder.OUTPUT_ROOT / "invalid_history.zip").exists()
+
+
 def test_standalone_rejects_empty_manifest(tmp_path, monkeypatch):
     import subprocess
     import sys

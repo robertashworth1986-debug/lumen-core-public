@@ -23,10 +23,48 @@ def unique_members(pairs):
 
 
 def load_object(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_members)
+    return load_object_with_sha256(path)[0]
+
+
+def load_object_with_sha256(path: Path) -> tuple[dict[str, Any], str]:
+    raw = path.read_bytes()
+    payload = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_members)
     if not isinstance(payload, dict):
         raise ValueError("expected JSON object")
-    return payload
+    return payload, hashlib.sha256(raw).hexdigest()
+
+
+def verify_history(
+    path: Path, genesis_previous_sha256: str = ZERO_HASH,
+) -> tuple[bool, str, int, list[str]]:
+    previous = str(genesis_previous_sha256 or "").strip().lower()
+    row_count = 0
+    errors: list[str] = []
+    if len(previous) != 64 or any(character not in "0123456789abcdef" for character in previous):
+        return False, ZERO_HASH, 0, ["genesis_previous_terminal_invalid"]
+    if not path.is_file():
+        return False, previous, 0, ["history_missing"]
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line, object_pairs_hook=unique_members)
+                core = {key: value for key, value in row.items() if key not in {"sample_sha256", "terminal_sha256"}}
+                if str(row.get("previous_terminal_sha256") or "") != previous:
+                    raise ValueError("previous terminal mismatch")
+                encoded = json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                sample_hash = hashlib.sha256(encoded).hexdigest()
+                if sample_hash != row.get("sample_sha256"):
+                    raise ValueError("sample hash mismatch")
+                terminal = hashlib.sha256(f"{previous}|{sample_hash}".encode("ascii")).hexdigest()
+                if terminal != row.get("terminal_sha256"):
+                    raise ValueError("terminal hash mismatch")
+                previous = terminal
+                row_count += 1
+            except (ValueError, TypeError, AttributeError):
+                errors.append(f"line_{line_number}:invalid_history_sample")
+    return not errors and row_count > 0, previous, row_count, errors
 
 
 def safe_path(root: Path, value: Any) -> Path:

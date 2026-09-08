@@ -90,32 +90,7 @@ def verify_history(
     path: Path,
     genesis_previous_sha256: str = ZERO_HASH,
 ) -> tuple[bool, str, int, list[str]]:
-    previous = str(genesis_previous_sha256 or "").strip().lower()
-    row_count = 0
-    errors: list[str] = []
-    if len(previous) != 64 or any(character not in "0123456789abcdef" for character in previous):
-        return False, ZERO_HASH, 0, ["genesis_previous_terminal_invalid"]
-    if not path.is_file():
-        return False, previous, 0, ["history_missing"]
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-            core = {key: value for key, value in row.items() if key not in {"sample_sha256", "terminal_sha256"}}
-            if str(row.get("previous_terminal_sha256") or "") != previous:
-                raise ValueError("previous terminal mismatch")
-            sample_hash = sha256_value(core)
-            if sample_hash != row.get("sample_sha256"):
-                raise ValueError("sample hash mismatch")
-            terminal = hashlib.sha256(f"{previous}|{sample_hash}".encode("ascii")).hexdigest()
-            if terminal != row.get("terminal_sha256"):
-                raise ValueError("terminal hash mismatch")
-            previous = terminal
-            row_count += 1
-        except Exception as exc:
-            errors.append(f"line_{line_number}:{exc}")
-    return not errors and row_count > 0, previous, row_count, errors
+    return INPUT_CONTRACT.verify_history(path, genesis_previous_sha256)
 
 
 def verify_current_required_sources(

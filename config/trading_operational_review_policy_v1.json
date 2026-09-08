@@ -59,6 +59,7 @@
     "code/ops/BUILD_TRADING_OPERATIONAL_REVIEW_KIT.py",
     "code/ops/VERIFY_TRADING_OPERATIONAL_REVIEW_RETURN.py",
     "code/ops/VERIFY_TRADING_REVIEW_INPUTS.py",
+    "tests/test_trading_operational_review_kit.py",
     "config/trading_production_slo_policy_v1.json",
     "config/trading_production_slo_epoch_v1.json",
     "config/trading_control_plane_monitor_policy_v1.json",
