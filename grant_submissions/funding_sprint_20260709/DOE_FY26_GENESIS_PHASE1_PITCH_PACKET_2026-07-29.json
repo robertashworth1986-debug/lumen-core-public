@@ -1,6 +1,6 @@
 {
   "schema": "lumencore.doe_genesis_phase1_pitch_packet.v1",
-  "generated_utc": "2026-09-08T02:54:20.824157Z",
+  "generated_utc": "2026-09-08T03:29:40.950465Z",
   "status": "CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN",
   "opportunity": "DOE FY26 Phase I - Genesis Mission",
   "topic": "Achieving AI-Driven Autonomous Laboratories",
@@ -9,13 +9,13 @@
   "fit_basis": "The current stack supports evidence contracts, provenance, replay, adversarial testing, and fail-closed promotion. It does not yet establish laboratory integration or autonomous-lab performance.",
   "official_state": {
     "source_url": "https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/",
-    "source_checked_utc": "2026-09-08T02:54:16.792607+00:00",
-    "watcher_receipt_sha256": "93E3CDCF3E6524F86314D96E77A025FCB4DB3960ADF82E5F433C3CADFBCA6580",
-    "source_html_sha256": "28f4e2e79c7e6815b97e960fa0ea2a9cfb008fe01562060417162948fd85070b",
+    "source_checked_utc": "2026-09-08T03:29:38.681247+00:00",
+    "watcher_receipt_sha256": "559A47D9DA8FA840739192764F5E610C39FAE851D7E2FD51AE29D5FD4704DABB",
+    "source_html_sha256": "a27b7b625a85c6dc10a05549d7bdaf52b8e2e98431b9341a7fab1ae74e739fe9",
     "active_solicitation": true,
     "deadline_literal": "September 10, 2026 at 2 PM ET",
     "deadline_iso": "2026-09-10T14:00:00-04:00",
-    "days_to_deadline_at_generation": 2.629,
+    "days_to_deadline_at_generation": 2.604,
     "application_portal_state": "LINKED",
     "application_portal_url": "https://sbirsttr-amp.ati.org/",
     "full_application_invitation_required": true,
@@ -33,6 +33,7 @@
     "bytes": 194781,
     "sha256": "06CABDB6F8CAA8BDD80AB5BDE1FFD916DD76DA18CB6DCDF7BDE48AB112196AE4",
     "requirements_verified": true,
+    "team_response_may_describe_partner_plans": true,
     "word_limits": {
       "summary_topic_mission_alignment": 100,
       "technical_promise": 200,
@@ -92,11 +93,45 @@
     {
       "section_id": "team_qualifications",
       "word_limit": 200,
-      "word_count": 184,
+      "word_count": 173,
       "within_limit": true,
-      "draft": "LumenCore's demonstrated starting point is local evidence-governance software: hashed source custody, frozen protocols, named-baseline evaluation, reproducible receipts, retained negative results, and human approval gates. The current repository supports software-pattern and source-conditioned replay claims only; it does not establish autonomous-laboratory experience, independent validation, or field deployment. A credible Phase I team needs four named functions: [PI/software assurance lead], [laboratory automation and controls lead], [scientific-domain experimentalist], and [commercialization/customer-discovery lead]. Before submission, replace every bracket with an authorized person, role, relevant project evidence, availability, and employment status. No partnership should be implied without consent. The plan should add an authorized simulator or equipment-vendor collaborator. A laboratory partner would strengthen the pitch but is not claimed here. SBIR workshare and PI-employment requirements must be checked against the final team, or the project should be structured truthfully as STTR with required research-institution participation. Follow-on funding is contingent: Phase II only after technical gates and DOE approval, followed by paid evaluations, strategic platform partnerships, and non-SBIR revenue. Insert only verified cash, runway, prior awards, commitments, and matching resources; otherwise state that no committed follow-on capital is presently claimed."
+      "draft": "LumenCore is a founder-led software R&D effort. Robert Ashworth is the proposed software-assurance and customer-discovery lead, subject to final PI and employment confirmation. The starting assets are AI-assisted evidence-governance software: hashed source custody, frozen protocols, named-baseline evaluation, reproducible receipts, retained negative results, and human approval gates. These demonstrate local software patterns, not laboratory experience or independent validation. Existing local compute supports software simulation; no physical laboratory or instrument access is claimed. Before a full application, the plan is to seek laboratory-controls and materials-science expertise to review the workflow, hazard model, adapters, and held-out protocol under written scopes. No collaborator or partnership is committed. The proposed SBIR work plan would retain at least two-thirds of Phase I research effort within the small business, subject to final staffing and eligibility review. Award funds would support adapter development, comparative simulation, independent protocol review, and customer discovery. Follow-on financing would be sought through milestone-qualified Phase II support, paid evaluations, and platform licenses; none is assured. No customer, revenue, committed follow-on capital, or physical deployment is claimed."
     }
   ],
+  "founder_review_draft": {
+    "status": "PROPOSED_PLAN_FOUNDER_FACTS_UNCONFIRMED",
+    "proposed_pi_and_software_lead": "Robert Ashworth",
+    "pi_appointment_confirmed": false,
+    "pi_employment_confirmed": false,
+    "partner_commitment_claimed": false,
+    "funding_commitment_claimed": false,
+    "ai_use_disclosure_status": "DRAFT_FOUNDER_REVIEW_REQUIRED",
+    "ai_use_disclosure_confirmed": false,
+    "ai_use_disclosure_draft": "OpenAI ChatGPT/Codex was used for research assistance, source summarization, experiment and protocol design, pitch drafting and revision, and generation, review, and testing of supporting code and evidence artifacts. AI-generated suggestions and artifacts are not independent validation. The applicant remains responsible for the accuracy of the final submission, source verification, eligibility statements, and all technical and commercial claims.",
+    "confirmation_questions": [
+      "What exact legal small-business name will be the prime applicant? It cannot change between pitch and full application.",
+      "Will Robert Ashworth serve as PI, and can the proposed PI meet the SBIR primary-employment requirement at award and throughout the project?",
+      "Can the applicant meet U.S. for-profit, ownership/control, size including affiliates, domestic R&D, and Phase I workshare requirements?",
+      "Are any laboratory-controls or materials-science collaborators actually authorized and available? Otherwise retain the proposed recruitment plan and no-commitment wording.",
+      "Is the stated scope of ChatGPT/Codex assistance complete, and have the final facts, citations and four pitch responses been reviewed?",
+      "Is AMP access available, and how many Genesis pitches has this exact company already submitted? Confirm through the portal before any new submission."
+    ],
+    "stage_boundaries": [
+      {
+        "stage": "PITCH",
+        "rule": "The official guide permits partner plans. Letters of commitment are not required at pitch stage; a four-person staffed team is not a stated requirement.",
+        "source_url": "https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/",
+        "source_locator": "How to Apply; FAQ on project team, partners and subcontractors; official pitch guide Team Qualifications"
+      },
+      {
+        "stage": "AWARD_AND_PROJECT",
+        "rule": "SBIR PI primary employment is required at award and throughout the project. Core small-business eligibility must be met at award; Phase I requires at least two-thirds of research effort by the small business. Partnering with a research institution is optional for SBIR, not STTR.",
+        "source_url": "https://sbir-sttr.connectwerx.org/eligibility-criteria/",
+        "source_locator": "Core eligibility; SBIR Specific Requirements; STTR Specific Requirements"
+      }
+    ],
+    "boundary": "A proposed role, recruitment plan or drafted AI disclosure does not confirm eligibility, consent, employment, registration, funding, human review or authority to submit. Current portal questions and certifications still control; do not answer unknown facts affirmatively."
+  },
   "proposed_phase_i_protocol": {
     "phase_i_scope": "SIMULATION_AND_FAULT_INJECTION_NO_LAB_DEPLOYMENT_CLAIM",
     "experiment_design": {
@@ -441,7 +476,7 @@
     {
       "gate": "principal_investigator",
       "state": "FOUNDER_CONFIRMATION_REQUIRED",
-      "required_fact": "named PI, relevant qualifications, and primary-employment commitment at the small business if awarded"
+      "required_fact": "Robert Ashworth is proposed, not confirmed, as PI; verify qualifications and primary employment at the small business at award and throughout the project"
     },
     {
       "gate": "registrations",
@@ -477,5 +512,5 @@
   "autonomous_upload_allowed": false,
   "claim_boundary": "This packet is a source-bound R&D pitch draft. It does not establish DOE eligibility, invitation, laboratory integration, autonomous-lab performance, adoption, savings, field validation, award, or authority to sign in, certify, upload, or submit.",
   "safest_next_action": "Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.",
-  "control_sha256": "18E6F87E8938B670FC16C24DE9E5ECA1AF99E0A7980D74CC7396871FCF60099F"
+  "control_sha256": "8415C449E2CB82A047069E125C51626CB02445F36FAB25ABA6CFDD0C50F16062"
 }

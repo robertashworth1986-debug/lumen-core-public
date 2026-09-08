@@ -1,6 +1,6 @@
 # DOE FY26 Genesis Mission Phase I Pitch Packet
 
-Generated UTC: `2026-09-08T02:54:20.824157Z`
+Generated UTC: `2026-09-08T03:29:40.950465Z`
 Decision: **CONDITIONAL_FIT_NOT_YET_SUBMISSION_READY**
 Status: `CONDITIONAL_TOPIC_FIT_R_AND_D_PROTOCOL_AND_FOUNDER_GATES_OPEN`
 
@@ -50,9 +50,9 @@ Target users are autonomous-lab developers, DOE user facilities, and industrial 
 
 ### Team Qualifications
 
-Word count: `184 / 200`
+Word count: `173 / 200`
 
-LumenCore's demonstrated starting point is local evidence-governance software: hashed source custody, frozen protocols, named-baseline evaluation, reproducible receipts, retained negative results, and human approval gates. The current repository supports software-pattern and source-conditioned replay claims only; it does not establish autonomous-laboratory experience, independent validation, or field deployment. A credible Phase I team needs four named functions: [PI/software assurance lead], [laboratory automation and controls lead], [scientific-domain experimentalist], and [commercialization/customer-discovery lead]. Before submission, replace every bracket with an authorized person, role, relevant project evidence, availability, and employment status. No partnership should be implied without consent. The plan should add an authorized simulator or equipment-vendor collaborator. A laboratory partner would strengthen the pitch but is not claimed here. SBIR workshare and PI-employment requirements must be checked against the final team, or the project should be structured truthfully as STTR with required research-institution participation. Follow-on funding is contingent: Phase II only after technical gates and DOE approval, followed by paid evaluations, strategic platform partnerships, and non-SBIR revenue. Insert only verified cash, runway, prior awards, commitments, and matching resources; otherwise state that no committed follow-on capital is presently claimed.
+LumenCore is a founder-led software R&D effort. Robert Ashworth is the proposed software-assurance and customer-discovery lead, subject to final PI and employment confirmation. The starting assets are AI-assisted evidence-governance software: hashed source custody, frozen protocols, named-baseline evaluation, reproducible receipts, retained negative results, and human approval gates. These demonstrate local software patterns, not laboratory experience or independent validation. Existing local compute supports software simulation; no physical laboratory or instrument access is claimed. Before a full application, the plan is to seek laboratory-controls and materials-science expertise to review the workflow, hazard model, adapters, and held-out protocol under written scopes. No collaborator or partnership is committed. The proposed SBIR work plan would retain at least two-thirds of Phase I research effort within the small business, subject to final staffing and eligibility review. Award funds would support adapter development, comparative simulation, independent protocol review, and customer discovery. Follow-on financing would be sought through milestone-qualified Phase II support, paid evaluations, and platform licenses; none is assured. No customer, revenue, committed follow-on capital, or physical deployment is claimed.
 
 ## Proposed Phase I Test
 
@@ -252,12 +252,40 @@ This is separate from the unexecuted Phase I protocol. No physical equipment, in
 
 - **small_business_eligibility** - `FOUNDER_CONFIRMATION_REQUIRED`: U.S. for-profit small business, no more than 500 employees, and qualifying 51% ownership and control
 - **domestic_research** - `FOUNDER_CONFIRMATION_REQUIRED`: all proposed research and development performed in the U.S.
-- **principal_investigator** - `FOUNDER_CONFIRMATION_REQUIRED`: named PI, relevant qualifications, and primary-employment commitment at the small business if awarded
+- **principal_investigator** - `FOUNDER_CONFIRMATION_REQUIRED`: Robert Ashworth is proposed, not confirmed, as PI; verify qualifications and primary employment at the small business at award and throughout the project
 - **registrations** - `DIRECT_PORTAL_EVIDENCE_REQUIRED`: active SAM/UEI, SBA Company Registry, and DOE SBIR/STTR Application Hub registration
 - **laboratory_domain_credibility** - `DOMAIN_CAPABILITY_OR_CREDIBLE_PLAN_REQUIRED`: direct experimental-workflow expertise or a bounded plan to secure it before a full application
 - **commercialization_and_financials** - `FOUNDER_REVIEW_REQUIRED`: truthful customer-discovery plan, pricing hypothesis, follow-on funding plan, and no invented traction
 - **generative_ai_disclosure** - `TRUTHFUL_DISCLOSURE_REQUIRED`: state the extent and use of generative AI in developing both the pitch and any invited full application
 - **action_time_review** - `HUMAN_REVIEW_REQUIRED`: final portal text, bibliography, company facts, certifications, and submit action reviewed at action time
+
+## Founder Review
+
+Status: `PROPOSED_PLAN_FOUNDER_FACTS_UNCONFIRMED`
+
+The proposed team wording is a draft, not a confirmed PI appointment or employment commitment.
+
+### Facts To Confirm
+
+- What exact legal small-business name will be the prime applicant? It cannot change between pitch and full application.
+- Will Robert Ashworth serve as PI, and can the proposed PI meet the SBIR primary-employment requirement at award and throughout the project?
+- Can the applicant meet U.S. for-profit, ownership/control, size including affiliates, domestic R&D, and Phase I workshare requirements?
+- Are any laboratory-controls or materials-science collaborators actually authorized and available? Otherwise retain the proposed recruitment plan and no-commitment wording.
+- Is the stated scope of ChatGPT/Codex assistance complete, and have the final facts, citations and four pitch responses been reviewed?
+- Is AMP access available, and how many Genesis pitches has this exact company already submitted? Confirm through the portal before any new submission.
+
+### Draft AI-Use Disclosure
+
+OpenAI ChatGPT/Codex was used for research assistance, source summarization, experiment and protocol design, pitch drafting and revision, and generation, review, and testing of supporting code and evidence artifacts. AI-generated suggestions and artifacts are not independent validation. The applicant remains responsible for the accuracy of the final submission, source verification, eligibility statements, and all technical and commercial claims.
+
+Founder review is pending. This draft does not assert that human verification has already occurred.
+
+### Pitch Versus Award Requirements
+
+- **PITCH**: The official guide permits partner plans. Letters of commitment are not required at pitch stage; a four-person staffed team is not a stated requirement. [Official source](https://sbir-sttr.connectwerx.org/portfolio-items/fy26genesismission/).
+- **AWARD_AND_PROJECT**: SBIR PI primary employment is required at award and throughout the project. Core small-business eligibility must be met at award; Phase I requires at least two-thirds of research effort by the small business. Partnering with a research institution is optional for SBIR, not STTR. [Official source](https://sbir-sttr.connectwerx.org/eligibility-criteria/).
+
+A proposed role, recruitment plan or drafted AI disclosure does not confirm eligibility, consent, employment, registration, funding, human review or authority to submit. Current portal questions and certifications still control; do not answer unknown facts affirmatively.
 
 ## Candidate References
 
@@ -276,4 +304,4 @@ This packet is a source-bound R&D pitch draft. It does not establish DOE eligibi
 
 Resolve the company, PI, registration, laboratory-domain, and commercialization facts; then red-team the bounded pitch and obtain exact action-time approval before any portal submission.
 
-Control SHA-256: `18E6F87E8938B670FC16C24DE9E5ECA1AF99E0A7980D74CC7396871FCF60099F`
+Control SHA-256: `8415C449E2CB82A047069E125C51626CB02445F36FAB25ABA6CFDD0C50F16062`

@@ -223,29 +223,26 @@ PITCH_DRAFTS = {
         "resistance to middleware in safety-relevant paths."
     ),
     "team_qualifications": (
-        "LumenCore's demonstrated starting point is local evidence-governance "
-        "software: hashed source custody, frozen protocols, named-baseline "
-        "evaluation, reproducible receipts, retained negative results, and "
-        "human approval gates. The current repository supports software-pattern "
-        "and source-conditioned replay claims only; it does not establish "
-        "autonomous-laboratory experience, independent validation, or field "
-        "deployment. A credible Phase I team needs four named functions: "
-        "[PI/software assurance lead], [laboratory automation and controls "
-        "lead], [scientific-domain experimentalist], and "
-        "[commercialization/customer-discovery lead]. Before submission, "
-        "replace every bracket with an authorized person, role, relevant "
-        "project evidence, availability, and employment status. No partnership "
-        "should be implied without consent. The plan should add an authorized "
-        "simulator or equipment-vendor collaborator. A laboratory partner would "
-        "strengthen the pitch but is not claimed here. SBIR workshare and "
-        "PI-employment requirements must be checked against the final team, or "
-        "the project should be structured truthfully as STTR with required "
-        "research-institution participation. Follow-on funding is contingent: "
-        "Phase II only after technical gates and DOE approval, followed by paid "
-        "evaluations, strategic platform partnerships, and non-SBIR revenue. "
-        "Insert only verified cash, runway, prior awards, commitments, and "
-        "matching resources; otherwise state that no committed follow-on "
-        "capital is presently claimed."
+        "LumenCore is a founder-led software R&D effort. Robert Ashworth is the "
+        "proposed software-assurance and customer-discovery lead, subject to "
+        "final PI and employment confirmation. The starting assets are "
+        "AI-assisted evidence-governance software: hashed source custody, "
+        "frozen protocols, named-baseline evaluation, reproducible receipts, "
+        "retained negative results, and human approval gates. These demonstrate "
+        "local software patterns, not laboratory experience or independent "
+        "validation. Existing local compute supports software simulation; no "
+        "physical laboratory or instrument access is claimed. Before a full "
+        "application, the plan is to seek laboratory-controls and materials-science "
+        "expertise to review the workflow, hazard model, adapters, and held-out "
+        "protocol under written scopes. No collaborator or partnership is "
+        "committed. The proposed SBIR work plan would retain at least two-thirds "
+        "of Phase I research effort within the small business, subject to final "
+        "staffing and eligibility review. Award funds would support adapter "
+        "development, comparative simulation, independent protocol review, and "
+        "customer discovery. Follow-on financing would be sought through "
+        "milestone-qualified Phase II support, paid evaluations, and platform "
+        "licenses; none is assured. No customer, revenue, committed follow-on "
+        "capital, or physical deployment is claimed."
     ),
 }
 
@@ -330,6 +327,7 @@ def validate_pitch_guide() -> dict[str, Any]:
         "Commercialization Potential",
         "Team Qualifications",
         "200 words or less",
+        "or plans to secure partners",
     )
     missing = [item for item in required_text if item.lower() not in text.lower()]
     if missing:
@@ -339,6 +337,7 @@ def validate_pitch_guide() -> dict[str, Any]:
         "bytes": GUIDE_PATH.stat().st_size,
         "sha256": digest,
         "requirements_verified": True,
+        "team_response_may_describe_partner_plans": True,
         "word_limits": WORD_LIMITS,
     }
 
@@ -478,6 +477,56 @@ def build_pitch_sections(smoke: dict[str, Any] | None = None) -> list[dict[str, 
             }
         )
     return sections
+
+
+def founder_review_draft() -> dict[str, Any]:
+    return {
+        "status": "PROPOSED_PLAN_FOUNDER_FACTS_UNCONFIRMED",
+        "proposed_pi_and_software_lead": "Robert Ashworth",
+        "pi_appointment_confirmed": False,
+        "pi_employment_confirmed": False,
+        "partner_commitment_claimed": False,
+        "funding_commitment_claimed": False,
+        "ai_use_disclosure_status": "DRAFT_FOUNDER_REVIEW_REQUIRED",
+        "ai_use_disclosure_confirmed": False,
+        "ai_use_disclosure_draft": (
+            "OpenAI ChatGPT/Codex was used for research assistance, source "
+            "summarization, experiment and protocol design, pitch drafting and "
+            "revision, and generation, review, and testing of supporting code "
+            "and evidence artifacts. AI-generated suggestions and artifacts "
+            "are not independent validation. The applicant remains responsible "
+            "for the accuracy of the final submission, source verification, "
+            "eligibility statements, and all technical and commercial claims."
+        ),
+        "confirmation_questions": [
+            "What exact legal small-business name will be the prime applicant? It cannot change between pitch and full application.",
+            "Will Robert Ashworth serve as PI, and can the proposed PI meet the SBIR primary-employment requirement at award and throughout the project?",
+            "Can the applicant meet U.S. for-profit, ownership/control, size including affiliates, domestic R&D, and Phase I workshare requirements?",
+            "Are any laboratory-controls or materials-science collaborators actually authorized and available? Otherwise retain the proposed recruitment plan and no-commitment wording.",
+            "Is the stated scope of ChatGPT/Codex assistance complete, and have the final facts, citations and four pitch responses been reviewed?",
+            "Is AMP access available, and how many Genesis pitches has this exact company already submitted? Confirm through the portal before any new submission.",
+        ],
+        "stage_boundaries": [
+            {
+                "stage": "PITCH",
+                "rule": "The official guide permits partner plans. Letters of commitment are not required at pitch stage; a four-person staffed team is not a stated requirement.",
+                "source_url": OFFICIAL_SOURCES["opportunity"],
+                "source_locator": "How to Apply; FAQ on project team, partners and subcontractors; official pitch guide Team Qualifications",
+            },
+            {
+                "stage": "AWARD_AND_PROJECT",
+                "rule": "SBIR PI primary employment is required at award and throughout the project. Core small-business eligibility must be met at award; Phase I requires at least two-thirds of research effort by the small business. Partnering with a research institution is optional for SBIR, not STTR.",
+                "source_url": OFFICIAL_SOURCES["eligibility"],
+                "source_locator": "Core eligibility; SBIR Specific Requirements; STTR Specific Requirements",
+            },
+        ],
+        "boundary": (
+            "A proposed role, recruitment plan or drafted AI disclosure does not "
+            "confirm eligibility, consent, employment, registration, funding, "
+            "human review or authority to submit. Current portal questions and "
+            "certifications still control; do not answer unknown facts affirmatively."
+        ),
+    }
 
 
 def topic_qa_snapshot(as_of: datetime) -> dict[str, Any]:
@@ -633,8 +682,9 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "gate": "principal_investigator",
             "state": "FOUNDER_CONFIRMATION_REQUIRED",
             "required_fact": (
-                "named PI, relevant qualifications, and primary-employment "
-                "commitment at the small business if awarded"
+                "Robert Ashworth is proposed, not confirmed, as PI; verify "
+                "qualifications and primary employment at the small business "
+                "at award and throughout the project"
             ),
         },
         {
@@ -866,6 +916,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         "official_pitch_guide": guide,
         "topic_qa_review": topic_qa_snapshot(as_of),
         "pitch_sections": pitch_sections,
+        "founder_review_draft": founder_review_draft(),
         "proposed_phase_i_protocol": proposed_protocol,
         "submission_constraints": submission_constraints,
         "red_team": red_team,
@@ -897,6 +948,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "official_pitch_guide": payload["official_pitch_guide"],
             "topic_qa_review": payload["topic_qa_review"],
             "pitch_sections": payload["pitch_sections"],
+            "founder_review_draft": payload["founder_review_draft"],
             "proposed_phase_i_protocol": payload["proposed_phase_i_protocol"],
             "current_evidence_snapshot": payload["current_evidence_snapshot"],
             "development_integration_smoke": payload["development_integration_smoke"],
@@ -1076,7 +1128,21 @@ def render_markdown(payload: dict[str, Any]) -> str:
             f"{gate['required_fact']}"
         )
 
-    lines.extend(["", "## Candidate References", ""])
+    founder = payload["founder_review_draft"]
+    lines.extend([
+        "", "## Founder Review", "",
+        f"Status: `{founder['status']}`", "",
+        "The proposed team wording is a draft, not a confirmed PI appointment or employment commitment.",
+        "", "### Facts To Confirm", "",
+    ])
+    for question in founder["confirmation_questions"]:
+        lines.append(f"- {question}")
+    lines.extend(["", "### Draft AI-Use Disclosure", "", founder["ai_use_disclosure_draft"], ""])
+    lines.append("Founder review is pending. This draft does not assert that human verification has already occurred.")
+    lines.extend(["", "### Pitch Versus Award Requirements", ""])
+    for item in founder["stage_boundaries"]:
+        lines.append(f"- **{item['stage']}**: {item['rule']} [Official source]({item['source_url']}).")
+    lines.extend(["", founder["boundary"], "", "## Candidate References", ""])
     for reference in payload["reference_candidates"]:
         lines.append(
             f"- [{reference['name']}]({reference['url']}) - "

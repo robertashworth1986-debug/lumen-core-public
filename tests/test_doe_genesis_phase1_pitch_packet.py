@@ -51,6 +51,59 @@ def test_verified_development_evidence_adds_only_bounded_pitch_claim():
     assert "eight-case" not in str(module.build_pitch_sections({"status": "INVALID_OR_STALE_DO_NOT_CLAIM"}))
 
 
+def test_team_response_is_a_bounded_proposed_plan_not_internal_instructions():
+    module = load_module()
+    team = next(s for s in module.build_pitch_sections() if s["section_id"] == "team_qualifications")
+    assert team["word_count"] <= 200
+    assert "Robert Ashworth" in team["draft"]
+    assert "subject to final PI and employment confirmation" in team["draft"]
+    assert "No collaborator or partnership is committed" in team["draft"]
+    assert "two-thirds" in team["draft"]
+    assert "no physical laboratory or instrument access is claimed" in team["draft"]
+    for instruction in ("[PI", "replace every bracket", "four named functions", "Insert only verified"):
+        assert instruction not in team["draft"]
+    assert module.validate_pitch_guide()["team_response_may_describe_partner_plans"] is True
+
+
+def test_founder_plan_and_ai_disclosure_do_not_resolve_confirmation_gates():
+    module = load_module()
+    payload = module.build_packet(as_of_utc=AS_OF_UTC)
+    founder = payload["founder_review_draft"]
+    for key in ("pi_appointment_confirmed", "pi_employment_confirmed", "partner_commitment_claimed",
+                "funding_commitment_claimed", "ai_use_disclosure_confirmed"):
+        assert founder[key] is False
+    disclosure = founder["ai_use_disclosure_draft"]
+    for use in ("OpenAI ChatGPT/Codex", "experiment and protocol design", "testing of supporting code"):
+        assert use in disclosure
+    assert "not independent validation" in disclosure
+    assert len(founder["confirmation_questions"]) == 6
+    assert payload["submission_ready"] is False
+    assert payload["send_now"] is False
+    assert payload["external_action_count"] == 0
+    gate_states = {g["gate"]: g["state"] for g in payload["open_gates"]}
+    assert gate_states["principal_investigator"] == "FOUNDER_CONFIRMATION_REQUIRED"
+    assert gate_states["generative_ai_disclosure"] == "TRUTHFUL_DISCLOSURE_REQUIRED"
+
+
+def test_founder_disclosure_and_questions_are_rendered_and_control_bound(monkeypatch):
+    module = load_module()
+    before = module.build_packet(as_of_utc=AS_OF_UTC)
+    changed = module.founder_review_draft()
+    changed["ai_use_disclosure_draft"] += " Additional reviewed use."
+    monkeypatch.setattr(module, "founder_review_draft", lambda: changed)
+    after = module.build_packet(as_of_utc=AS_OF_UTC)
+    assert before["control_sha256"] != after["control_sha256"]
+    rendered = module.render_markdown(after)
+    assert changed["ai_use_disclosure_draft"] in rendered
+    assert "Founder review is pending" in rendered
+    for question in changed["confirmation_questions"]:
+        assert question in rendered
+    for boundary in changed["stage_boundaries"]:
+        assert boundary["rule"] in rendered
+        assert boundary["source_url"] in rendered
+    assert after["portal_submit_allowed_without_human"] is False
+
+
 def test_smoke_missing_corrupt_and_future_cannot_be_claimed(tmp_path):
     module = load_module()
     module.SMOKE_RECEIPT_PATH = tmp_path / "receipt.json"
