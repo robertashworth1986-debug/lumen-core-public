@@ -24,6 +24,58 @@ def load_collector():
     return module
 
 
+def epoch_gate_outlook(summary: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+    # These extrema/counts cannot decrease when valid rows are only appended.
+    monotonic_limits = (
+        ("maximum_gap", "maximum_gap_seconds", "maximum_gap_seconds"),
+        ("zero_unsafe_claims", "unsafe_claim_observation_count", "maximum_unsafe_claim_observations"),
+        ("zero_execution_authority", "execution_authorized_observation_count", "maximum_execution_authorized_observations"),
+    )
+    gates = {}
+    for policy_key, prefix in (
+        ("paper_operations_history_gate", "paper"),
+        ("production_slo_history_gate", "production"),
+    ):
+        thresholds = policy.get(policy_key) or {}
+        failed = [row["id"] for row in summary[f"{prefix}_history_checks"] if row["passed"] is not True]
+        breaches = [{
+            "check_id": check_id,
+            "metric": metric,
+            "observed": summary["metrics"][metric],
+            "policy_field": threshold,
+            "maximum_allowed": thresholds.get(threshold) or 0,
+        } for check_id, metric, threshold in monotonic_limits if check_id in failed]
+        gates[policy_key] = {
+            "history_gate_pass": summary[f"{prefix}_history_gate_pass"],
+            "failed_check_ids": failed,
+            "append_only_limit_breaches": breaches,
+        }
+    blocked = any(gate["append_only_limit_breaches"] for gate in gates.values())
+    return {
+        "status": (
+            "IRREVERSIBLE_FAILURE_IN_CURRENT_EPOCH"
+            if blocked else "NO_APPEND_ONLY_LIMIT_BREACH_IDENTIFIED"
+        ),
+        "gates": gates,
+        "additional_healthy_samples_cannot_clear_all_history_gates": blocked,
+        "epoch_transition_authorized": False,
+        "production_readiness_assessed": False,
+        "safest_next_action": (
+            "Preserve this failed epoch and continue observation-only diagnostics. Document and remedy "
+            "the causes, then obtain explicit governed approval for any prospective epoch transition; "
+            "do not reset history, relax limits, or treat a healthy trailing streak as a pass."
+            if blocked else
+            "Continue observation-only collection and inspect every remaining gate. Absence of these "
+            "monotonic limit breaches is not a forecast of passing or production approval."
+        ),
+        "claim_boundary": (
+            "Limited to maximum gaps and cumulative unsafe-claim/execution-authority observations "
+            "under unchanged policy and append-only history. Other failures may remain; neither this "
+            "diagnostic nor a new epoch overrides failed evidence or authorizes live trading."
+        ),
+    }
+
+
 def assemble_readout(
     collector: Any,
     policy: dict[str, Any],
@@ -59,8 +111,10 @@ def assemble_readout(
         "authoritative_epoch_metrics": full_summary["metrics"],
         "authoritative_paper_history_gate_pass": full_summary["paper_history_gate_pass"],
         "authoritative_production_history_gate_pass": full_summary["production_history_gate_pass"],
+        "authoritative_epoch_outlook": epoch_gate_outlook(full_summary, policy),
         "recovery_window": full_summary["recovery_window"],
         "source_hashes": {
+            collector.relative(Path(__file__)): collector.sha256_file(Path(__file__)),
             collector.relative(COLLECTOR_PATH): collector.sha256_file(COLLECTOR_PATH),
             collector.relative(collector.POLICY_FILE): collector.sha256_file(collector.POLICY_FILE),
             collector.relative(collector.EPOCH_FILE): collector.sha256_file(collector.EPOCH_FILE),

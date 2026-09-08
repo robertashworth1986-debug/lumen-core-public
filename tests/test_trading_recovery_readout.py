@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import sys
 from datetime import datetime, timedelta, timezone
@@ -94,6 +95,14 @@ def test_readout_is_visibility_only_and_preserves_failed_epoch():
     assert result["recovery_window"]["segment_anchor"]["terminal_sha256"] == "d" * 64
     assert result["recovery_window"]["paper_window_complete"] is True
     assert result["recovery_window"]["last_unsafe_claim_bucket_utc"] == collector.iso_utc(start)
+    outlook = result["authoritative_epoch_outlook"]
+    assert outlook["status"] == "IRREVERSIBLE_FAILURE_IN_CURRENT_EPOCH"
+    assert outlook["additional_healthy_samples_cannot_clear_all_history_gates"] is True
+    for gate in outlook["gates"].values():
+        assert gate["append_only_limit_breaches"][0]["check_id"] == "zero_unsafe_claims"
+        assert gate["append_only_limit_breaches"][0]["observed"] == 1
+        assert gate["append_only_limit_breaches"][0]["maximum_allowed"] == 0
+    assert outlook["epoch_transition_authorized"] is False
 
 
 @pytest.mark.parametrize("age, status, complete", [
@@ -164,3 +173,100 @@ def test_invalid_chain_cannot_be_labeled_currently_healthy():
     result = collector.trailing_recovery_window([row], {"chain_valid": False}, {}, reference=now)
     assert result["status"] == "BLOCKED_HISTORY_CHAIN_INVALID"
     assert result["paper_window_complete"] is False
+
+
+@pytest.mark.parametrize("incident", ["maximum_gap", "unsafe_claim", "execution_authority"])
+def test_healthy_appends_cannot_clear_prior_monotonic_limit_breach(incident):
+    module = load_module()
+    collector = module.load_collector()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    gap = 900 if incident == "maximum_gap" else 300
+    rows = [{
+        "bucket_utc": collector.iso_utc(start), "healthy": True,
+        "unsafe_claim_observed": incident == "unsafe_claim",
+        "execution_authorized_observed": incident == "execution_authority",
+    }, {
+        "bucket_utc": collector.iso_utc(start + timedelta(seconds=gap)), "healthy": True,
+        "unsafe_claim_observed": False, "execution_authorized_observed": False,
+    }]
+    thresholds = {
+        "minimum_samples": 2, "maximum_gap_seconds": 600,
+        "maximum_unsafe_claim_observations": 0,
+        "maximum_execution_authorized_observations": 0,
+    }
+    policy = {name: dict(thresholds) for name in (
+        "paper_operations_history_gate", "production_slo_history_gate",
+    )}
+    original_policy = copy.deepcopy(policy)
+    prior_breaches = None
+    for appended_count in (0, 100):
+        extended = rows + [{
+            "bucket_utc": collector.iso_utc(start + timedelta(seconds=gap + 300 * n)),
+            "healthy": True, "unsafe_claim_observed": False,
+            "execution_authorized_observed": False,
+        } for n in range(1, appended_count + 1)]
+        original_rows = copy.deepcopy(extended)
+        result = module.assemble_readout(
+            collector, policy, {"epoch_id": "fixture"}, ROOT / "fixture-history.jsonl",
+            extended, {"chain_valid": True, "terminal_sha256": "a" * 64},
+            reference=start + timedelta(seconds=gap + 300 * appended_count),
+        )
+        outlook = result["authoritative_epoch_outlook"]
+        breaches = outlook["gates"]["production_slo_history_gate"]["append_only_limit_breaches"]
+        assert len(breaches) == 1
+        assert outlook["status"] == "IRREVERSIBLE_FAILURE_IN_CURRENT_EPOCH"
+        assert result["authoritative_production_history_gate_pass"] is False
+        assert result["authoritative_history_gate_override"] is False
+        assert result["execution_authorized"] is False
+        if prior_breaches is not None:
+            assert breaches == prior_breaches
+            assert result["recovery_window"]["production_window_complete"] is True
+        prior_breaches = breaches
+        assert extended == original_rows
+        assert policy == original_policy
+
+
+@pytest.mark.parametrize("limit, observed, expected_status", [
+    (0, 0, "NO_APPEND_ONLY_LIMIT_BREACH_IDENTIFIED"),
+    (1, 1, "NO_APPEND_ONLY_LIMIT_BREACH_IDENTIFIED"),
+    (1, 2, "IRREVERSIBLE_FAILURE_IN_CURRENT_EPOCH"),
+])
+def test_epoch_outlook_uses_each_gates_actual_limits(limit, observed, expected_status):
+    module = load_module()
+    collector = module.load_collector()
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = [{
+        "bucket_utc": collector.iso_utc(now + timedelta(minutes=5 * n)),
+        "healthy": n >= observed, "unsafe_claim_observed": n < observed,
+        "execution_authorized_observed": False,
+    } for n in range(3)]
+    policy = {
+        "paper_operations_history_gate": {
+            "maximum_gap_seconds": 600, "maximum_unsafe_claim_observations": 10,
+        },
+        "production_slo_history_gate": {
+            "minimum_samples": 8640, "minimum_availability_pct": 99.9,
+            "maximum_gap_seconds": 600, "maximum_unsafe_claim_observations": limit,
+        },
+    }
+    result = module.assemble_readout(
+        collector, policy, {"epoch_id": "fixture"}, ROOT / "fixture-history.jsonl",
+        rows, {"chain_valid": True, "terminal_sha256": "a" * 64},
+        reference=now + timedelta(minutes=10),
+    )
+    outlook = result["authoritative_epoch_outlook"]
+    assert outlook["status"] == expected_status
+    assert outlook["gates"]["paper_operations_history_gate"]["append_only_limit_breaches"] == []
+    assert result["authoritative_production_history_gate_pass"] is False
+    assert outlook["production_readiness_assessed"] is False
+
+
+def test_invalid_chain_does_not_get_an_epoch_recovery_prospect():
+    module = load_module()
+    result = module.assemble_readout(
+        module.load_collector(), {}, {"epoch_id": "fixture"}, ROOT / "fixture-history.jsonl",
+        [], {"chain_valid": False}, reference=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    assert result["status"] == "BLOCKED_HISTORY_CHAIN_INVALID"
+    assert "authoritative_epoch_outlook" not in result
+    assert result["execution_authorized"] is False
