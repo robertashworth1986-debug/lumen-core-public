@@ -275,3 +275,94 @@ def test_verifier_blocks_unsafe_periodic_assurance_receipt(monkeypatch, tmp_path
     periodic = next(row for row in result["tasks"] if row["id"] == "daily_assurance")
     assert periodic["matching_process_count"] == 0
     assert "daily_assurance_not_isolated" in periodic["receipt_blockers"]
+
+
+def test_verifier_rejects_future_assurance_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    path = root / "out" / "daily_assurance.json"
+    daily = json.loads(path.read_text(encoding="utf-8"))
+    daily["generated_utc"] = (reference + timedelta(seconds=1)).isoformat()
+    write_json(path, daily)
+
+    result = module.verify(
+        reference,
+        task_query=lambda names: healthy_task_rows(module, root, specs),
+        process_query=lambda: healthy_process_rows(root, specs),
+    )
+
+    periodic = next(row for row in result["tasks"] if row["id"] == "daily_assurance")
+    assert periodic["receipt_age_seconds"] == -1.0
+    assert periodic["receipt_checks"]["current"] is False
+    assert result["gate_pass"] is False
+    assert result["execution_authorized"] is False
+
+
+def test_verifier_rejects_timezone_naive_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    path = root / "out" / "paper.json"
+    paper = json.loads(path.read_text(encoding="utf-8"))
+    paper["generated_utc"] = reference.replace(tzinfo=None).isoformat()
+    write_json(path, paper)
+
+    result = module.verify(
+        reference,
+        task_query=lambda names: healthy_task_rows(module, root, specs),
+        process_query=lambda: healthy_process_rows(root, specs),
+    )
+
+    assert result["tasks"][0]["receipt_age_seconds"] is None
+    assert result["tasks"][0]["receipt_checks"]["current"] is False
+    assert result["gate_pass"] is False
+
+
+def test_verifier_preserves_equivalent_timezone_instant(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    path = root / "out" / "daily_assurance.json"
+    daily = json.loads(path.read_text(encoding="utf-8"))
+    daily["generated_utc"] = "2026-08-19T19:00:00-05:00"
+    write_json(path, daily)
+
+    result = module.verify(
+        reference,
+        task_query=lambda names: healthy_task_rows(module, root, specs),
+        process_query=lambda: healthy_process_rows(root, specs),
+    )
+
+    assert result["gate_pass"] is True
+    periodic = next(row for row in result["tasks"] if row["id"] == "daily_assurance")
+    assert periodic["receipt_age_seconds"] == 0.0
+
+
+def test_live_receipt_refresh_during_task_query_uses_read_time(monkeypatch, tmp_path):
+    module = load_module()
+    started = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, started)
+    clock = [started]
+    monkeypatch.setattr(module, "now_utc", lambda: clock[0])
+
+    def slow_query(names):
+        clock[0] += timedelta(seconds=5)
+        path = root / "out" / "claim.json"
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        receipt["checked_utc"] = clock[0].isoformat()
+        write_json(path, receipt)
+        clock[0] += timedelta(seconds=1)
+        return healthy_task_rows(module, root, specs)
+
+    result = module.verify(
+        task_query=slow_query,
+        process_query=lambda: healthy_process_rows(root, specs),
+    )
+
+    assert result["gate_pass"] is True
+    claim = next(row for row in result["tasks"] if row["id"] == "claim_safety")
+    assert claim["receipt_age_seconds"] == 1.0
+    assert claim["receipt_checked_utc"] == module.iso_utc(clock[0])
+    assert result["generated_utc"] == module.iso_utc(clock[0])
+    assert result["started_utc"] == module.iso_utc(started)

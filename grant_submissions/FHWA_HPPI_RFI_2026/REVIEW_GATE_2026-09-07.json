@@ -1,0 +1,62 @@
+{
+  "schema": "lumencore.opportunity_review_gate.v1",
+  "prepared_local_date": "2026-09-07",
+  "timezone": "America/Chicago",
+  "notice_id": "HPPI_RFI_2026",
+  "title": "FHWA Transportation Data Collection, Data Method Development, Data Processing, and Information Extraction",
+  "status": "INTERNAL_DRAFT_ATTACHMENTS_NOT_REVIEWED",
+  "notice_status": "Active",
+  "notice_type": "Sources Sought",
+  "notice_published_at": "2026-09-04T12:42:00-04:00",
+  "response_deadline": "2026-09-15T14:00:00-04:00",
+  "response_deadline_utc": "2026-09-15T18:00:00Z",
+  "response_deadline_central": "2026-09-15T13:00:00-05:00",
+  "official_source_url": "https://sam.gov/workspace/contract/opp/d77fbf5cf0524849a6b1d888b51f5dec/view",
+  "source_verified_via": "Official SAM.gov current-record browser UI",
+  "source_checked_utc": "2026-09-08T02:29:34Z",
+  "contact": {"name": "Carolyn Lethert", "email": "carolyn.lethert@dot.gov"},
+  "naics": "541611",
+  "psc": "R499",
+  "set_aside": "No set aside used",
+  "eligibility_verified": false,
+  "response_channel_confirmed_from_attachments": false,
+  "pays_for_rfi_response": false,
+  "estimated_award_value": null,
+  "fit": "Bounded source custody, data quality, reproducible evaluation and reviewer evidence work package; highway domain and full delivery capability unverified",
+  "submission_ready": false,
+  "send_now": false,
+  "external_action_taken": false,
+  "submission_receipt": null,
+  "attachments": [
+    {"filename": "HPPI_RFI 9.3.26.pdf", "access": "Public", "updated_date": "2026-09-04", "reviewed": false, "failure": "Edge ERR_BLOCKED_BY_CLIENT on public download", "sha256": null},
+    {"filename": "HPPI RFI QA_9.4.26.Final.pdf", "access": "Public", "updated_date": "2026-09-04", "reviewed": false, "sha256": null},
+    {"filename": "HPPI_Draft Statement of Work _August 2026.pdf", "access": "Public", "updated_date": "2026-08-24", "reviewed": false, "sha256": null},
+    {"filename": "HPPI_RFI 8.24.26 Final.pdf", "access": "Public", "updated_date": "2026-08-24", "reviewed": false, "role": "prior_version", "sha256": null}
+  ],
+  "duplicate_check": {
+    "checked_local_date": "2026-09-07",
+    "gmail_query": "in:sent {to:carolyn.lethert@dot.gov \"HPPI_RFI_2026\"}",
+    "matches": 0,
+    "all_external_channels_checked": false,
+    "recheck_required_before_send": true,
+    "closed_july_fhwa_tsmo_route_reopened": false
+  },
+  "blockers": [
+    "current_rfi_qa_and_sow_not_read",
+    "exact_response_items_page_limit_format_and_channel_unverified",
+    "entity_and_sam_status_not_reverified",
+    "named_team_authorization_availability_and_past_performance_unverified",
+    "highway_domain_delivery_capability_unverified",
+    "final_response_and_action_time_approval_required"
+  ],
+  "draft_path": "grant_submissions/FHWA_HPPI_RFI_2026/REVIEW_PACKET_2026-09-07.md",
+  "evidence_files": [
+    {"path": "docs/REVIEWER_START_HERE.md", "bytes": 6929, "sha256": "0f5814d13877882def3517392cae5f50b115d04432509ce8718837eac4c5df38"},
+    {"path": "docs/FAA_SDR_SOURCE_AUDIT_2026-07-13.md", "bytes": 3132, "sha256": "e95c3b435cc14096103f5df5a6a7140ddb310f832467bb92fc1b0f130e94731b"},
+    {"path": "docs/FAA_SDR_10K_BENCHMARK_2026-07-13.md", "bytes": 2481, "sha256": "60027e6af3ae23a8772758bab975e2b9d598f378bd4d15ad2dfb3efcef5cbb7b"},
+    {"path": "docs/TIME_SERIES_SOURCE_NATIVE_PROSPECTIVE_CUSTODY_V3_2026-08-02.md", "bytes": 8909, "sha256": "0c1bcc7dc569299051ae2160622f29af1fd22235b30f5a05405aa4a004536222"},
+    {"path": "docs/HYBRID_AGENT_OPERATING_MODEL_2026-07-13.md", "bytes": 3540, "sha256": "a99d7afbcbcc8eec204e89cf16d8a3615ce7c426cdd77a4f8eedc3c62f125e08"}
+  ],
+  "verification_scope": "Official notice UI and existing local evidence documents; no raw-data or benchmark rerun",
+  "safest_next_action": "Obtain the official public PDFs, map the draft to every requested item, and verify entity/team facts before finalizing a response"
+}

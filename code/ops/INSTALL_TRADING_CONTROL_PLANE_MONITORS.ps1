@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [switch]$Apply,
-    [switch]$StartNow
+    [switch]$StartNow,
+    [ValidateNotNullOrEmpty()]
+    [string[]]$TaskName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +14,18 @@ $ReceiptPath = Join-Path $RepoRoot 'out\ops\trading_control_plane_task_install_l
 $Policy = Get-Content -LiteralPath $PolicyPath -Raw | ConvertFrom-Json
 $PythonPath = (Get-Command python.exe -ErrorAction Stop).Source
 $PrincipalId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+
+$SelectedSpecs = @($Policy.tasks)
+if ($PSBoundParameters.ContainsKey('TaskName')) {
+    $UnknownTasks = @($TaskName | Where-Object { $_ -notin @($Policy.tasks.task_name) })
+    if ($UnknownTasks.Count -gt 0) {
+        throw 'Every -TaskName must exactly name a task in the monitor policy.'
+    }
+    $SelectedSpecs = @($Policy.tasks | Where-Object { $_.task_name -in $TaskName })
+}
+if ($SelectedSpecs.Count -eq 0) {
+    throw 'No monitor tasks selected.'
+}
 
 function Format-TaskArgument([string]$Value) {
     return '"' + $Value.Replace('"', '\"') + '"'
@@ -26,7 +40,7 @@ function Get-RelativeSourceHash([string]$RelativePath) {
 }
 
 $TaskPlans = @()
-foreach ($Spec in $Policy.tasks) {
+foreach ($Spec in $SelectedSpecs) {
     $ScriptPath = Join-Path $RepoRoot ([string]$Spec.script).Replace('/', '\')
     if (-not (Test-Path -LiteralPath $ScriptPath)) {
         throw "Monitor script is missing: $ScriptPath"
@@ -64,6 +78,8 @@ $Result = [ordered]@{
     status = if ($Apply) { 'APPLY_REQUESTED' } else { 'DRY_RUN' }
     mutation_performed = $false
     started_now = $false
+    scope = if ($PSBoundParameters.ContainsKey('TaskName')) { 'SELECTED_TASKS' } else { 'ALL_POLICY_TASKS' }
+    selected_task_names = @($SelectedSpecs.task_name)
     principal = [ordered]@{
         user_id = $PrincipalId
         logon_type = [string]$Policy.principal.logon_type

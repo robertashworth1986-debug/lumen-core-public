@@ -37,8 +37,8 @@ def parse_utc(value: Any) -> datetime | None:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
     return parsed.astimezone(timezone.utc)
 
 
@@ -195,6 +195,8 @@ def verify(
     process_query: Callable[[], list[dict[str, Any]]] = query_python_processes,
 ) -> dict[str, Any]:
     observed = reference or now_utc()
+    if observed.tzinfo is None or observed.utcoffset() is None:
+        raise ValueError("Monitor reference must be timezone-aware")
     policy = load_object(POLICY_FILE)
     specs = list(policy.get("tasks") or [])
     task_names = [str(spec.get("task_name") or "") for spec in specs]
@@ -258,12 +260,14 @@ def verify(
         ]
         receipt_path = ROOT / str(spec.get("receipt") or "")
         receipt = load_object(receipt_path)
+        # A producer can refresh while Windows task/process queries are running.
+        receipt_checked_at = reference or now_utc()
         stamp = parse_utc(receipt.get(str(spec.get("receipt_timestamp_field") or "")))
-        age = max((observed - stamp).total_seconds(), 0.0) if stamp else None
+        age = (receipt_checked_at - stamp).total_seconds() if stamp else None
         receipt_safe, receipt_blockers = receipt_safety(task_id, receipt)
         receipt_checks = {
             "present": receipt_path.exists(),
-            "current": age is not None and age <= float(spec.get("receipt_max_age_seconds") or 0),
+            "current": age is not None and 0 <= age <= float(spec.get("receipt_max_age_seconds") or 0),
             "safe": receipt_safe,
         }
         process_count_valid = (
@@ -281,6 +285,7 @@ def verify(
                 "process_count_valid": process_count_valid,
                 "process_ids": [int(row.get("process_id") or 0) for row in matching_processes],
                 "receipt_path": relative(receipt_path),
+                "receipt_checked_utc": iso_utc(receipt_checked_at),
                 "receipt_age_seconds": round(age, 3) if age is not None else None,
                 "receipt_checks": receipt_checks,
                 "receipt_blockers": receipt_blockers,
@@ -290,7 +295,8 @@ def verify(
     gate_pass = bool(rows) and all(row["passed"] for row in rows)
     result = {
         "schema": "trading_control_plane_monitor_verification_v1",
-        "generated_utc": iso_utc(observed),
+        "started_utc": iso_utc(observed),
+        "generated_utc": iso_utc(reference or now_utc()),
         "status": "PASS" if gate_pass else "BLOCKED",
         "gate_pass": gate_pass,
         "tasks": rows,
