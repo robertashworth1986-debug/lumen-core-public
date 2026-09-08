@@ -1,97 +1,145 @@
 # LumenCore Platform, Proof, and Commercialization Map
 
-Updated: June 12, 2026
+Reviewed: September 8, 2026
 
-## What Was Built
+## Portfolio, Not One Product
 
-LumenCore is currently four related products sharing an evidence layer:
+LumenCore is an evidence-building platform with several application families.
+The first commercial scope should be narrow; the platform story should retain
+the breadth. One buyer-owned baseline and one independent evaluation are a
+first validation milestone, not a reason to discard other engines.
 
-1. **Market intelligence and guarded execution** ranks symbols, timing windows,
-   and risk signals, then records paper and historical execution evidence.
-2. **Forecast and evidence lab** benchmarks model families across 673 datasets
-   and trains routers and stackers to choose among them.
-3. **Grant factory** qualifies opportunities, creates application packages,
-   checks blockers, and preserves submission artifacts.
-4. **LumaScout** ranks artist discovery signals and produces auditable
-   shortlists.
+| Family | Implemented or documented scope | Candidate buyer | Next evidence gate |
+| --- | --- | --- | --- |
+| ProofLock / evidence router | Source receipts, named baselines, replay, negative results, claim boundaries and review packages | AI platform and software-evaluation teams | Authorized data, accepted comparator and metric, independent replay and paid acceptance scope |
+| Grant Factory + opportunity engine | Discovery, normalization, qualification triage, package assembly, conformance checks and human-controlled external actions | Grant consultants, research offices and small government contractors | Current official sources, measured qualification precision and review time, data controls and buyer acceptance |
+| Energy forecasting / evaluation | Source-native time series, frozen internal comparisons, prospective collection and separate control research | Utilities, energy consultants and research teams | Complete preregistered sample, buyer-owned baseline and held-out data, attributable domain review |
+| LumaTrader / market research | Paper execution, accounting/reconciliation, risk gates, monitoring, replay and prospective-validation tooling | Quant research and trading-infrastructure teams | Source-complete accounting, sustained reliability, frozen forward after-cost evidence and independent review |
+| LumaScout A&R | Artist ingestion, normalization, scoring, reports, pipeline and dashboard API in `LamaScout` | Labels, managers and A&R research teams | Repair current evidence coverage; obtain permitted observations, resolve artist identities and preregister a forward shortlist against a popularity baseline |
+| HyperCore resilience | Offline replay, baselines, nulls/ablations and synthetic preflight | Compute, power and cooling operations teams | Authorized telemetry and incident labels, frozen chronology, falsification and independent reproduction |
+| XR, geometry and scientific research | Registered XR lane and separate modeled or synthetic studies | Domain-specific research partners | One operational hypothesis, appropriate comparator, permitted data and physical/domain-specific independent evaluation |
 
-Frozen deltas, manifests, hashes, ledgers, and proof packs are the shared
-evidence infrastructure. They make a result reproducible and reviewable. They
-do not create economic value by themselves.
+These are candidate customers and validation routes, not buyer interest,
+adoption, revenue, scientific novelty or deployment claims. Geothermal and
+other new research belong under their specific energy/scientific evidence
+family; no measured field benefit is implied by their inclusion in a deck.
 
-## Active Production Graph
+## What The Evidence Establishes
 
-The public VPS runs the gateway/API, dashboard refresh, LumaScout API, paper
-ticker, and symbol-awareness services. The large `live_executor.py` and
-`execution_orchestrator.py` are separate engines and are not the public VPS
-paper loop. Their presence and line count do not mean they are combined or
-authorized.
+The authoritative reviewer entry points are `docs/REVIEWER_START_HERE.md`,
+`README.md`, and `out/ops/quant_hub_reviewer_context_latest.json`. The September
+8 reviewer snapshot supports repository-wide Level 3 source-conditioned
+evidence, not a claim that every component individually reaches that level.
 
-The authoritative runtime gate currently reports:
+- Level 3: hashed sources, reproducible replay, named baselines, wins and non-wins.
+- Level 4: post-freeze prospective observations, complete settlements and the
+  predeclared sample and acceptance gates.
+- Level 5: a named independent evaluator, agreed held-out or field protocol,
+  accepted metric and dated result receipt.
 
-- mode: `paper`
-- execution authorized: `false`
-- allow live orders: `false`
-- paper enabled: `true`
+This is the repository's evidence rubric, not a government Technology
+Readiness Level certification or a production, security or valuation grade.
+A clean outside replay can establish independent reproducibility of a bounded
+result. It does not automatically establish Level 5, prospective predictive
+performance, field utility or validation of unrelated engines.
 
-## Evidence Status
+Hashes and manifests support identity and custody. Reproduction additionally
+requires the pinned inputs, environment, protocol and successful replay.
+Neither file counts, test counts nor custody hashes establish commercial value.
+Preserve failed promotion gates, leakage findings, exclusions and adverse results.
 
-### Supported
+## Specific Current Limits
 
-- Reproducible 673-dataset benchmark artifacts exist.
-- The measured benchmark supports adaptive routing and stacking as useful model
-  selection methods.
-- Harmonic methods win on a subset of series, not universally.
-- Public APIs, paper execution, grant package generation, and evidence chains
-  are operational.
+- **LumaScout:** `out/lumascout_summary.json` is dated May 25, 2026. It reports
+  zero champions, watchlist entries and top prospects. Its configured current
+  status contract requires a receipt within 168 hours; this historical file
+  cannot support an active-source or current-shortlist claim. The September 8
+  product-contract check passed 2/3 required LumaScout artifacts. Do not simply
+  retimestamp it, infer artist success or offer it as a finished product.
+- **Opportunity operations:** the September 8 canonical-context repair passed
+  6/6 required structural/context contracts. This does not verify the deadlines,
+  eligibility or inbox claims in its source document. Official checks remain
+  action-specific. It does not guarantee funding or replace human submission.
+- **Trading:** local paper-observation, accounting and review controls are being
+  tested and strengthened. The current operational history remains failed under
+  its unchanged gates, and the forward after-cost protocol is not frozen. A
+  preliminary reviewer kit is available; profitable trading and production
+  acceptance are not established. Updated source on disk is not proof that an
+  older long-running process has loaded it.
+- **Energy and other research:** modeled, synthetic, historical replay and
+  prospective evidence must remain separate. Internal baseline improvements
+  do not establish buyer savings or field performance. Use each dated source's
+  full gate, not an isolated favorable number.
 
-### Not Yet Supported
+The product registry is `config/product_lane_priority_v1.json`; its source
+builder is `code/ops/BUILD_PRODUCT_LANE_PRIORITY_ENGINE.py`. Its strategy scores
+are heuristics, not demand estimates, award probabilities or valuations. All
+seven buyer-acceptance gates remained false in the September 8 point check at
+08:02:54Z (`out/ops/product_context_contract_validation_20260908.json`).
 
-- Profitable live or institutional trading performance.
-- Universal harmonic superiority.
-- Physical FlowForm, hardware phase-locking, thermal, impedance, or battery
-  performance claims.
-- Realized multibillion-dollar savings.
-- A fixed government or commercial price for each frozen delta.
+The private estate index has metadata for approximately 2.4 million files
+across eight declared roots, with gaps and exclusions. That is useful context
+coverage, not a complete read or audit of every file, remote service or archive.
 
-The exploratory V6 harmonic-versus-backprop script contains holdout leakage.
-Use `docs/HARMONIC_VALIDATION_PROTOCOL.md` for the required V7 evidence gate.
+## Commercial Sequence
 
-## Patent Boundary
+1. Present one platform and the evidence-ranked portfolio. Lead with the one
+   workflow most relevant to the specific buyer; put adjacent applications in
+   the expansion section or appendix.
+2. Sell a bounded evaluation or supervised workflow service that can be
+   delivered honestly now. Agree on authorized data, incumbent baseline,
+   metric, sample/window, failure rules, deliverables, schedule, price and
+   acceptance before work. Payment for engineering work does not require a
+   promise that the candidate will outperform the baseline.
+3. Preserve the result, including a non-win. Obtain the buyer's attributable
+   review and a paid acceptance receipt. A sent proposal is not a signed scope,
+   an award, a job offer or cleared payment.
+4. Use repeated buyer evidence to decide which lane merits recurring service
+   or licensing. Do not assume that subscriptions or portfolio breadth alone
+   prove market demand.
+5. Keep trading as a separate capital-risk lane. Research/tooling review is
+   distinct from selling a profitable trading system. No live order or capital
+   movement is authorized by this map or an operational review.
 
-Local records contain a USPTO application receipt and multiple draft invention
-families. A filing receipt is evidence that an application was submitted; it is
-not an issued patent, a validity opinion, or proof that every later software
-feature is covered.
+An investor route is not immediate income. [Heavybit's official FAQ](https://www.heavybit.com/faq),
+checked September 8, describes early-stage AI, developer-tool, open-source and
+enterprise-infrastructure investing with year-round applications. ProofLock's
+evaluation infrastructure is a plausible thesis fit; this is our inference,
+not Heavybit interest or an investment offer. No valuation is asserted.
 
-The hardware geometry, identity architecture, and software evidence/trading
-systems must be mapped as separate invention families. Software benchmark
-results do not prove curved-PCB, thermal, impedance, battery, or physical
-phase-locking claims. Current application status and deadlines must be checked
-in USPTO Patent Center and reviewed with a registered patent practitioner.
+## Government Readiness And Near-Term Actions
 
-## Commercial Path
+Existing evidence may support a bounded research proposal or services pilot.
+There is no repository-wide designation that makes every system government-ready.
+Each solicitation needs its own fit, eligibility, staffing/capacity, price,
+schedule, data/security obligations, rights, registrations and acceptance check.
+A research program may fund proposed development; that does not remove its
+specific eligibility and review requirements.
 
-The shortest credible revenue path is:
+Resolve current actions through the unique `business_action_context` entry in
+`config/luma_master_context_registry_v1.json`. At this review it points to
+`out/opportunity_control_plane/EMAIL_AND_DEADLINE_CHECK_2026-09-07.md`, including
+dated September 8 updates. Respect each section's observation time and verify
+official instructions before action. Do not regenerate an old deadline board
+or renew a registration merely to change a website URL.
 
-1. Submit one narrow NSF Project Pitch around a measurable, technically risky
-   evidence-routing or decision-integrity innovation.
-2. Sell a scoped pilot with a named baseline, acceptance metric, data boundary,
-   implementation cost, and reproducible result package.
-3. Convert successful pilots into evidence-platform licensing or managed
-   validation services.
-4. Treat trading as a separate capital-risk product. Start live only after
-   positive forward evidence after fees and slippage, reconciliation, risk
-   limits, and a tiny canary allocation.
+Three September 8 nonbinding sends are documented separately in the private
+`out/outreach_action_drafts/SEND_RECEIPTS_2026-09-08.json`: the EC workshop map,
+GovFetchr scope check and NOAA access inquiry. Do not duplicate them or treat
+them as applications, quotes, buyer acceptance or payment.
 
-The current paper record is negative and is therefore a live-capital blocker,
-not a reason to bypass paper validation.
+## Authority And Publication
 
-## Immediate Priorities
+Current VPS services and public deployment were not verified by this map
+review; the previous June deployment paragraph is not current authority.
+Check the actual target, release, service owner and runtime receipts before
+claiming deployment. Tests of local controls do not establish uninterrupted
+operation, compliance or provider authenticity.
 
-1. Finish the actionable NSF Project Pitch.
-2. Verify or renew SAM.gov, Grants.gov linkage, and AOR authority.
-3. Remove stale grant opportunities and use official deadlines.
-4. Run leakage-free V7 validation with surrogate and bootstrap tests.
-5. Produce one customer-facing frozen delta tied to a real baseline and paid
-   pilot acceptance criterion.
+External messages, applications, quotes, certifications, publication, account
+changes, spending, legal filings and live execution retain HumanUnlock gates.
+General enthusiasm, a strategy score or an old approval cannot fill missing
+facts. No private data, credentials or patent-sensitive material belongs in a
+public portfolio map. Patent scope and filing decisions require official
+records and qualified counsel; software results do not establish physical
+hardware claims.
