@@ -25,6 +25,7 @@ SOURCE_FILES = (
     SECURITY_REVIEW_SCRIPT,
     INCIDENT_DRILL_SCRIPT,
 )
+MAX_RECEIPT_BYTES = 1024 * 1024
 
 
 def now_utc() -> datetime:
@@ -48,13 +49,34 @@ def parse_utc(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def load_object(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"expected JSON object: {path}")
+def reject_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise ValueError("duplicate receipt member")
+        payload[key] = value
     return payload
+
+
+def reject_nonfinite(value: str) -> None:
+    raise ValueError("nonfinite receipt number")
+
+
+def receipt_bytes(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_RECEIPT_BYTES + 1)
+    if len(raw) > MAX_RECEIPT_BYTES:
+        raise ValueError("receipt exceeds size limit")
+    return raw
+
+
+def load_receipt(path: Path) -> tuple[dict[str, Any], str]:
+    raw = receipt_bytes(path)
+    payload = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=reject_duplicate_members,
+                         parse_constant=reject_nonfinite)
+    if not isinstance(payload, dict):
+        raise ValueError("expected receipt object")
+    return payload, hashlib.sha256(raw).hexdigest()
 
 
 def sha256_file(path: Path) -> str:
@@ -92,9 +114,20 @@ def run_command(command: list[str]) -> int:
     return int(completed.returncode)
 
 
-def receipt_from_current_run(receipt: dict[str, Any], started: datetime) -> bool:
+def receipt_from_current_run(receipt: dict[str, Any], started: datetime,
+                             finished: datetime) -> bool:
     generated = parse_utc(receipt.get("generated_utc"))
-    return generated is not None and generated >= started
+    return generated is not None and started <= generated <= finished
+
+
+def source_snapshot() -> dict[str, str | None]:
+    hashes: dict[str, str | None] = {}
+    for path in SOURCE_FILES:
+        try:
+            hashes[relative(path)] = sha256_file(path)
+        except OSError:
+            hashes[relative(path)] = None
+    return hashes
 
 
 def refresh_assurance(
@@ -103,6 +136,7 @@ def refresh_assurance(
     command_runner: Callable[[list[str]], int] = run_command,
 ) -> dict[str, Any]:
     started = reference or now_utc()
+    sources_before = source_snapshot()
     commands = [
         (
             "workspace_secret_value_audit",
@@ -124,19 +158,39 @@ def refresh_assurance(
     receipts: dict[str, dict[str, Any]] = {}
     for step_id, command, receipt_path in commands:
         try:
+            previous_hash = hashlib.sha256(receipt_bytes(receipt_path)).hexdigest()
+        except (OSError, ValueError):
+            previous_hash = None
+        step_started = now_utc()
+        try:
             return_code = command_runner(command)
             error = ""
         except Exception as exc:
             return_code = -1
             error = type(exc).__name__
-        receipt = load_object(receipt_path)
+        step_finished = now_utc()
+        try:
+            receipt, receipt_hash = load_receipt(receipt_path)
+            receipt_error = ""
+        except (OSError, ValueError, RecursionError) as exc:
+            receipt, receipt_hash = {}, None
+            receipt_error = type(exc).__name__
         receipts[step_id] = receipt
         steps.append(
             {
                 "id": step_id,
                 "return_code": return_code,
                 "receipt": relative(receipt_path),
-                "receipt_generated_in_current_run": receipt_from_current_run(receipt, started),
+                "started_utc": iso_utc(step_started),
+                "finished_utc": iso_utc(step_finished),
+                "receipt_generated_in_current_run": (
+                    step_started >= started
+                    and receipt_from_current_run(receipt, step_started, step_finished)
+                ),
+                "receipt_sha256": receipt_hash,
+                "previous_receipt_sha256": previous_hash,
+                "receipt_changed": receipt_hash is not None and receipt_hash != previous_hash,
+                "receipt_error_type": receipt_error,
                 "error_type": error,
             }
         )
@@ -144,6 +198,7 @@ def refresh_assurance(
     secret = receipts["workspace_secret_value_audit"]
     security = receipts["trading_security_review"]
     incident = receipts["paper_incident_drill"]
+    sources_after = source_snapshot()
     checks = [
         {
             "id": "all_steps_completed",
@@ -154,22 +209,40 @@ def refresh_assurance(
             "passed": all(step["receipt_generated_in_current_run"] for step in steps),
         },
         {
+            "id": "all_receipts_readable",
+            "passed": all(not step["receipt_error_type"] for step in steps),
+        },
+        {
+            "id": "all_receipts_changed",
+            "passed": all(step["receipt_changed"] for step in steps),
+        },
+        {
+            "id": "critical_sources_present_and_unchanged",
+            "passed": bool(sources_before) and all(sources_before.values())
+                      and sources_before == sources_after,
+        },
+        {
             "id": "secret_audit_clean_without_value_disclosure",
             "passed": (
                 secret.get("schema") == "lumencore.workspace_secret_value_audit.v1"
                 and secret.get("mode") == "check"
-                and int(secret.get("finding_count") or 0) == 0
+                and type(secret.get("finding_count")) is int
+                and secret["finding_count"] == 0
                 and secret.get("values_omitted") is True
             ),
         },
         {
             "id": "security_review_passed_without_execution_authority",
-            "passed": security.get("gate_pass") is True and security.get("execution_authorized") is False,
+            "passed": (security.get("schema") == "trading_security_review_v1"
+                       and security.get("review_scope") == "PAPER_CONTROL_PLANE_ONLY"
+                       and security.get("gate_pass") is True
+                       and security.get("execution_authorized") is False),
         },
         {
             "id": "isolated_incident_drill_passed_without_orders",
             "passed": (
-                incident.get("gate_pass") is True
+                incident.get("schema") == "trading_paper_incident_drill_v1"
+                and incident.get("gate_pass") is True
                 and incident.get("canonical_runtime_unchanged") is True
                 and incident.get("external_calls_made") is False
                 and incident.get("orders_submitted") is False
@@ -186,11 +259,8 @@ def refresh_assurance(
         "steps": steps,
         "checks": checks,
         "blockers": blockers,
-        "source_hashes": {
-            relative(path): sha256_file(path)
-            for path in SOURCE_FILES
-            if path.is_file()
-        },
+        "source_hashes": sources_before,
+        "source_hashes_after": sources_after,
         "external_calls_made": False,
         "orders_submitted": False,
         "execution_authorized": False,
