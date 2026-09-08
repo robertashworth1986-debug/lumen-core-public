@@ -4,6 +4,7 @@ import argparse
 import atexit
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ EXECUTOR_FILE = ROOT / "code" / "execution" / "alpaca_paper_executor.py"
 STATUS_FILE = ROOT / "out" / "execution" / "alpaca_paper_status.json"
 HEARTBEAT_FILE = ROOT / "out" / "execution" / "paper_observation_runtime_heartbeat.json"
 LOCK_FILE = ROOT / "out" / "execution" / "paper_observation_runtime.lock"
+MAX_INPUT_BYTES = 1024 * 1024
 FAILURE_CODES = frozenset({"dns_resolution_error", "connection_error", "proxy_error", "tls_error",
                            "request_timeout", "http_error", "request_error", "internal_error"})
 
@@ -37,11 +39,57 @@ def parse_utc(value: Any) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+
+
+class InputCaptureError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate_json_member")
+        value[key] = item
+    return value
+
+
+def _reject_constant(value):
+    raise ValueError("nonfinite_json_number")
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite_json_number")
+    return number
+
+
+def read_input_snapshot(path: Path) -> tuple[dict[str, Any], str]:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_INPUT_BYTES + 1)
+    except FileNotFoundError:
+        raise InputCaptureError("missing") from None
+    except OSError:
+        raise InputCaptureError("unreadable") from None
+    if len(raw) > MAX_INPUT_BYTES:
+        raise InputCaptureError("oversized")
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object,
+                             parse_constant=_reject_constant, parse_float=_finite_float)
+        if not isinstance(payload, dict):
+            raise ValueError("object_required")
+    except (ValueError, RecursionError):
+        raise InputCaptureError("invalid_json") from None
+    return payload, hashlib.sha256(raw).hexdigest()
 
 
 def load_object(path: Path) -> dict[str, Any]:
@@ -132,14 +180,18 @@ def build_heartbeat(
     started_utc: datetime,
     finished_utc: datetime,
     status_path: Path,
+    status_sha256: str | None = None,
+    input_blockers: list[str] | None = None,
+    runtime_sha256: str | None = None,
+    runtime_rechecked_sha256: str | None = None,
 ) -> dict[str, Any]:
     authority_blockers = validate_runtime_authority(runtime)
     status_blockers = validate_observation_status(status)
-    blockers = [*authority_blockers, *status_blockers]
+    blockers = [*authority_blockers, *status_blockers, *(input_blockers or [])]
     if return_code != 0:
         blockers.append(f"child_return_code_{return_code}")
-    if not status_path.exists():
-        blockers.append("status_file_missing")
+    if status_sha256 is None:
+        blockers.append("status_snapshot_unavailable")
     status_generated = parse_utc(status.get("generated_utc"))
     if status_generated is None or status_generated < started_utc - timedelta(seconds=2):
         blockers.append("status_not_generated_in_current_cycle")
@@ -150,6 +202,7 @@ def build_heartbeat(
     if safe_failure_code is None and (failure_code or status.get("error") or status.get("error_type")):
         safe_failure_code = "unspecified_failure"
     passed = not blockers
+    runtime_mode = str(runtime.get("mode") or runtime.get("runtime_mode") or "").lower()
     return {
         "generated_utc": iso_utc(finished_utc),
         "schema": "paper_observation_runtime_heartbeat_v1",
@@ -159,16 +212,21 @@ def build_heartbeat(
         "cycle_duration_sec": round(max((finished_utc - started_utc).total_seconds(), 0.0), 3),
         "child_return_code": int(return_code),
         "canonical_authority": {
-            "mode": str(runtime.get("mode") or runtime.get("runtime_mode") or "").lower(),
+            "mode": runtime_mode if runtime_mode in {"paper", "live"} else "invalid",
             "paper_enabled": truthy(runtime.get("paper_enabled")),
             "allow_live_orders": truthy(runtime.get("allow_live_orders")),
             "kill_switch": truthy(runtime.get("kill_switch")),
         },
+        "runtime_capture": {
+            "started_sha256": runtime_sha256,
+            "rechecked_sha256": runtime_rechecked_sha256,
+            "unchanged": runtime_sha256 is not None and runtime_sha256 == runtime_rechecked_sha256,
+        },
         "source_status": {
             "path": str(status_path),
-            "sha256": sha256_file(status_path) if status_path.exists() else None,
-            "generated_utc": status.get("generated_utc"),
-            "mode": status.get("mode"),
+            "sha256": status_sha256,
+            "generated_utc": iso_utc(status_generated) if status_generated is not None else None,
+            "mode": "ALPACA_PAPER" if status.get("mode") == "ALPACA_PAPER" else None,
             "failure_code": safe_failure_code,
         },
         "blockers": blockers,
@@ -180,9 +238,14 @@ def build_heartbeat(
 
 def run_cycle(timeout_sec: float = 180.0) -> dict[str, Any]:
     started = now_utc()
-    runtime = load_object(RUNTIME_FILE)
+    input_blockers: list[str] = []
+    runtime, runtime_sha256 = {}, None
+    try:
+        runtime, runtime_sha256 = read_input_snapshot(RUNTIME_FILE)
+    except InputCaptureError as exc:
+        input_blockers.append(f"runtime_input_{exc.code}")
     authority_blockers = validate_runtime_authority(runtime)
-    if authority_blockers:
+    if input_blockers or authority_blockers:
         heartbeat = build_heartbeat(
             runtime=runtime,
             status={},
@@ -190,6 +253,8 @@ def run_cycle(timeout_sec: float = 180.0) -> dict[str, Any]:
             started_utc=started,
             finished_utc=now_utc(),
             status_path=STATUS_FILE,
+            input_blockers=input_blockers,
+            runtime_sha256=runtime_sha256,
         )
         write_json(HEARTBEAT_FILE, heartbeat)
         return heartbeat
@@ -211,10 +276,19 @@ def run_cycle(timeout_sec: float = 180.0) -> dict[str, Any]:
         return_code = 124
     except Exception:
         return_code = 125
+    status, status_sha256 = {}, None
     try:
-        status = load_object(STATUS_FILE)
-    except Exception:
-        status = {}
+        status, status_sha256 = read_input_snapshot(STATUS_FILE)
+    except InputCaptureError as exc:
+        input_blockers.append(f"status_input_{exc.code}")
+    # Recheck after the child; a mixed-authority cycle is not a healthy observation.
+    runtime_rechecked_sha256 = None
+    try:
+        _, runtime_rechecked_sha256 = read_input_snapshot(RUNTIME_FILE)
+        if runtime_rechecked_sha256 != runtime_sha256:
+            input_blockers.append("runtime_recheck_changed")
+    except InputCaptureError as exc:
+        input_blockers.append(f"runtime_recheck_{exc.code}")
     heartbeat = build_heartbeat(
         runtime=runtime,
         status=status,
@@ -222,6 +296,10 @@ def run_cycle(timeout_sec: float = 180.0) -> dict[str, Any]:
         started_utc=started,
         finished_utc=now_utc(),
         status_path=STATUS_FILE,
+        status_sha256=status_sha256,
+        input_blockers=input_blockers,
+        runtime_sha256=runtime_sha256,
+        runtime_rechecked_sha256=runtime_rechecked_sha256,
     )
     write_json(HEARTBEAT_FILE, heartbeat)
     return heartbeat

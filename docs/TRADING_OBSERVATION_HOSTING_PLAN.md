@@ -22,7 +22,15 @@ The existing Windows monitor processes remain the active owners. Do not restart 
 
 Reviewer packaging now checks that the decision-driving policy, SLO and recovery bytes match their copied snapshots, and that policy/runtime configuration did not change during capture. It verifies the copied active history chain, terminal and sample count before creating a ZIP. A consistency failure replaces the latest success receipt with a blocked result; partial staging remains for diagnosis and is not a completed kit. Source hashes describe copied files, while runtime output remains a limited public projection bound to the captured raw-file hash. This does not make separately generated SLO/recovery receipts current or coherent automatically, and it does not repair a failed epoch.
 
-## Not Yet Verified
+## Observation Input Recovery
+
+The observation supervisor captures runtime and child-status JSON with a 1 MiB read limit. Invalid encoding, duplicate members, nonfinite numbers, deep/malformed JSON, missing files and read failures produce fixed failure codes and a fresh BLOCKED heartbeat when the output remains writable. Invalid runtime input never starts the child. The normal loop can retry on its existing cadence after the input is repaired; this is not an automatic configuration repair or service restart.
+
+After a child finishes, runtime configuration is read again and its exact bytes must match the initial capture. A change or failed recheck blocks that cycle. The status hash is computed from the same bytes that were parsed, not a later reread. These sequential captures do not eliminate adversarial path replacement, prove an atomic filesystem snapshot, or establish that the file remains unchanged afterward. The existing process-lock mechanism is not changed by this repair.
+
+The isolated regression uses a copied supervisor, a synthetic no-orders child, temporary paths and an environment without provider credentials. It proves local failure/recovery mechanics, not live provider behavior or Linux deployment. Existing active supervisors must not be described as running updated in-memory code until an approved controlled restart is verified. Unwritable heartbeat storage remains a fatal operational issue; no successful publication is claimed when the write fails.
+
+## Remaining Hosting Checks
 
 - Authenticated remote host inventory, host capacity, runtime version, clock synchronization and service ownership. Deployment environment variables were not configured in the current session. No SSH account, key or host identity was guessed.
 - Linux execution of this dependency set. The only listed local WSL environment was stopped; it was not started. Passing Windows relocation tests do not establish Linux operation.
