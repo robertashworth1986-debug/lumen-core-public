@@ -41,9 +41,9 @@ def case(count=3):
     return window, opening, closing, pages
 
 
-def run(data):
+def run(data, **kwargs):
     window, opening, closing, pages = data
-    return ledger.reconcile_ledger_records(raw(window), raw(opening), raw(closing), [raw(p) for p in pages])
+    return ledger.reconcile_ledger_records(raw(window), raw(opening), raw(closing), [raw(p) for p in pages], **kwargs)
 
 
 def no_authority(result):
@@ -202,6 +202,125 @@ def test_full_pages_replay_every_movement_and_do_not_promote(count):
     assert len(result["input_hashes"]) == 3 + len(data[3])
     assert "PRIVATE" not in json.dumps(result)
     assert "ZUSD" not in json.dumps(result)
+    no_authority(result)
+
+
+def private_assets(result):
+    assert result["consistent"] and result["native_asset_rollforward_verified"]
+    assert result["includes_private_financial_data"] is True
+    report = result["native_asset_rollforward"]
+    assert report["economic_classification_verified"] is False
+    assert report["cross_asset_valuation_performed"] is False
+    return {row["asset"]: row for row in report["assets"]}
+
+
+@pytest.mark.parametrize("count", [0, 1, 50, 51, 1000])
+def test_opt_in_rollforward_accounts_for_all_pages_and_unchanged_assets(count):
+    result = run(case(count), include_private_rollforward=True)
+    assets = private_assets(result)
+    assert assets["ZUSD"]["opening_balance"] == "100"
+    assert assets["ZUSD"]["closing_balance"] == str(100 + 2 * count)
+    assert assets["ZUSD"]["credited_amount"] == str(3 * count)
+    assert assets["ZUSD"]["debited_amount"] == "0"
+    assert assets["ZUSD"]["fee"] == str(count)
+    assert assets["ZUSD"]["net_change"] == str(2 * count)
+    assert assets["ZUSD"]["event_buckets"]["deposit"]["row_count"] == count
+    assert assets["XXBT"]["row_count"] == 0
+    assert assets["XXBT"]["net_change"] == "0"
+    assert all(row["balance_residual"] == "0" for row in assets.values())
+    assert "PRIVATE" not in json.dumps(result)
+    no_authority(result)
+
+
+def test_rollforward_separates_reversed_funding_fees_and_unknown_events():
+    data = case(0)
+    entries = {}
+    balance = ledger.Decimal("100")
+    movements = [("deposit", "200", "0"), ("deposit", "-200", "0"),
+                 ("trade", "20", "0.1"), ("withdrawal", "-5", "1"),
+                 ("PRIVATE-UNKNOWN-TYPE", "3", "0.2")]
+    for index, (kind, amount, fee) in enumerate(movements):
+        balance += ledger.Decimal(amount) - ledger.Decimal(fee)
+        entries[str(index)] = {"refid": "PRIVATE-REFERENCE", "time": 1100 + index,
+            "type": kind, "asset": "ZUSD", "aclass": "currency", "amount": amount,
+            "fee": fee, "balance": str(balance)}
+    data[2]["balances"]["ZUSD"] = str(balance)
+    data[3][0]["result"] = {"count": len(entries), "ledger": entries}
+    result = run(data, include_private_rollforward=True)
+    asset = private_assets(result)["ZUSD"]
+    assert asset["closing_balance"] == "116.7"
+    assert asset["credited_amount"] == "223"
+    assert asset["debited_amount"] == "-205"
+    assert asset["fee"] == "1.3"
+    assert asset["net_change"] == "16.7"
+    assert asset["event_buckets"]["deposit"] == {
+        "row_count": 2, "credited_amount": "200", "debited_amount": "-200", "fee": "0", "net_change": "0"}
+    assert asset["event_buckets"]["trade"]["net_change"] == "19.9"
+    assert asset["event_buckets"]["other"]["net_change"] == "2.8"
+    assert "PRIVATE" not in json.dumps(result)
+    assert result["trade_ledger_link_consistent"] is False
+    no_authority(result)
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("fee_asset", ["XXBT", "ZUSD", "KFEE"])
+def test_rollforward_keeps_native_fees_separate_from_trade_fee_estimate(side, fee_asset):
+    data, trades, pairs = trade_case(side, fee_asset)
+    data[1]["balances"]["XXBT.F"] = data[2]["balances"]["XXBT.F"] = "0.5"
+    result = run(data, trades_raw=raw(trades), pairs_raw=raw(pairs), include_private_rollforward=True)
+    assets = private_assets(result)
+    assert assets[fee_asset]["fee"] == "0.01"  # Not the fill's quote estimate of 0.2.
+    assert all(row["fee"] == "0" for name, row in assets.items() if name != fee_asset)
+    assert assets["XXBT.F"]["closing_balance"] == "0.5"
+    assert assets["XXBT.F"]["net_change"] == "0"
+    assert assets["ZUSD"]["event_buckets"]["trade"]["debited_amount"] == ("-20" if side == "buy" else "0")
+    no_authority(result)
+
+
+def test_rollforward_is_exact_under_low_global_precision_and_has_no_scientific_notation():
+    data = case(1)
+    row = next(iter(data[3][0]["result"]["ledger"].values()))
+    row.update(amount="0.000000000000000009", fee="0.000000000000000001",
+               balance="100.000000000000000008")
+    data[2]["balances"]["ZUSD"] = row["balance"]
+    previous = getcontext().prec
+    try:
+        getcontext().prec = 2
+        assets = private_assets(run(data, include_private_rollforward=True))
+        assert assets["ZUSD"]["net_change"] == "0.000000000000000008"
+        assert assets["ZUSD"]["closing_balance"] == "100.000000000000000008"
+    finally:
+        getcontext().prec = previous
+
+
+@pytest.mark.parametrize("bad", [1, 0, "true", None, [], {}])
+def test_private_rollforward_requires_literal_boolean(tmp_path, bad):
+    assert run(case(), include_private_rollforward=bad)["reasons"] == ["private_rollforward_option_invalid"]
+    folder = tmp_path / "private"
+    write_bundle(folder, case())
+    for result in (ledger.reconcile_bundle(folder, include_private_rollforward=bad),
+                   ledger.reconcile_order_ledger_bundles(folder, [folder], include_private_rollforward=bad)):
+        assert result["reasons"] == ["private_rollforward_option_invalid"]
+        assert not result["includes_private_financial_data"]
+        assert "native_asset_rollforward" not in result
+
+
+def test_failed_trade_link_does_not_return_private_rollforward():
+    data, trades, pairs = trade_case()
+    trades["result"]["PRIVATE-FILL"]["cost"] = "19"
+    result = run(data, trades_raw=raw(trades), pairs_raw=raw(pairs), include_private_rollforward=True)
+    assert not result["consistent"] and not result["includes_private_financial_data"]
+    assert "native_asset_rollforward" not in result
+    no_authority(result)
+
+
+def test_private_rollforward_bounds_expansion_for_large_zero_activity_snapshots(monkeypatch):
+    monkeypatch.setattr(ledger, "MAX_ROLLFORWARD_ASSETS", 1)
+    assert run(case(0))["consistent"]
+    result = run(case(0), include_private_rollforward=True)
+    assert result["reasons"] == ["private_rollforward_asset_limit"]
+    assert not result["consistent"] and not result["includes_private_financial_data"]
+    assert "native_asset_rollforward" not in result
     no_authority(result)
 
 
@@ -400,6 +519,103 @@ def composed_no_authority(result):
         assert result[key] is False
     assert result["network_calls_performed"] == 0
     assert "PRIVATE" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("include_private", [False, True])
+@pytest.mark.parametrize("mode", ["ledger", "trade", "composed"])
+def test_actual_cli_private_rollforward_is_explicit_readonly_and_bound(tmp_path, include_private, mode):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    before = {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    command = [sys.executable, str(Path(ledger.__file__)), "--bundle", str(ledger_dir)]
+    if mode == "trade":
+        command.append("--with-trades")
+    elif mode == "composed":
+        command.extend(["--order-bundle", str(order_dir)])
+    if include_private:
+        command.append("--include-private-rollforward")
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    if include_private:
+        assets = private_assets(result)
+        assert assets["ZUSD"]["closing_balance"] == "79.99"
+        assert assets["ZUSD"]["event_buckets"]["trade"]["net_change"] == "-20.01"
+    else:
+        assert "native_asset_rollforward" not in result
+        assert not result["includes_private_financial_data"]
+        assert not result["native_asset_rollforward_verified"]
+        assert "ZUSD" not in proc.stdout and "79.99" not in proc.stdout
+    assert before == {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert "PRIVATE" not in proc.stdout
+    composed_no_authority(result) if mode == "composed" else no_authority(result)
+
+
+@pytest.mark.parametrize("mode", ["ledger", "composed"])
+def test_private_rollforward_discarded_on_final_source_drift(tmp_path, monkeypatch, mode):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    original = ledger._bundle_file
+    reads = 0
+    def changed(path, maximum):
+        nonlocal reads
+        value = original(path, maximum)
+        if path.name == "closing.json":
+            reads += 1
+            if reads == (2 if mode == "ledger" else 4):
+                return value + b" "
+        return value
+    monkeypatch.setattr(ledger, "_bundle_file", changed)
+    result = (ledger.reconcile_bundle(ledger_dir, include_private_rollforward=True) if mode == "ledger"
+              else ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir], include_private_rollforward=True))
+    assert not result["consistent"]
+    assert result["reasons"] == ["bundle_changed_during_review" if mode == "ledger" else "composed_source_changed"]
+    assert not result["native_asset_rollforward_verified"] and not result["includes_private_financial_data"]
+    assert "native_asset_rollforward" not in result and "ZUSD" not in json.dumps(result)
+
+
+def test_private_rollforward_is_not_returned_when_composed_order_fails(tmp_path):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    (order_dir / "query_orders.json").write_bytes(b"{}")
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir], include_private_rollforward=True)
+    assert not result["consistent"] and not result["includes_private_financial_data"]
+    assert "native_asset_rollforward" not in result
+    composed_no_authority(result)
+
+
+def test_composed_internal_summary_failure_cannot_leave_success_flags(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    original = ledger.reconcile_bundle
+    def missing_summary(*args, **kwargs):
+        result = original(*args, **kwargs)
+        result.pop("native_asset_rollforward")
+        return result
+    monkeypatch.setattr(ledger, "reconcile_bundle", missing_summary)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir], include_private_rollforward=True)
+    assert result["reasons"] == ["composed_evidence_unavailable_or_invalid"]
+    assert not result["consistent"] and not result["order_journal_link_verified"]
+    assert not result["includes_private_financial_data"]
+    composed_no_authority(result)
+
+
+def test_private_rollforward_has_capture_and_fill_custody_in_strict_composed_mode(tmp_path, monkeypatch):
+    ledger_dir, order_dir = composed_case(tmp_path)
+    capture_existing_order(order_dir, monkeypatch)
+    result = ledger.reconcile_order_ledger_bundles(ledger_dir, [order_dir],
+        require_order_capture_custody=True, include_private_rollforward=True)
+    assert private_assets(result)["XXBT"]["net_change"] == "0.1"
+    assert result["order_capture_custody_verified"] is True
+    composed_no_authority(result)
+
+
+@pytest.mark.parametrize("error", [ledger.LedgerError("native_rollforward_mismatch"), ValueError("PRIVATE")])
+def test_failed_rollforward_does_not_retain_earlier_success_flags(monkeypatch, error):
+    def fail(*args):
+        raise error
+    monkeypatch.setattr(ledger, "native_asset_rollforward", fail)
+    result = run(case(), include_private_rollforward=True)
+    assert not result["consistent"] and not result["balance_chain_consistent"]
+    assert not result["includes_private_financial_data"]
+    assert "native_asset_rollforward" not in result and "PRIVATE" not in json.dumps(result)
+    no_authority(result)
 
 
 def capture_existing_order(order_dir, monkeypatch):

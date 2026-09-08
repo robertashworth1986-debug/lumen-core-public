@@ -376,6 +376,43 @@ unfilled orders through fake HTTP capture followed by the actual offline CLI,
 raw-file mutation, partial capture, mixed exports, and byte-budget enforcement.
 No real-account capture is performed by these tests or by the offline CLI.
 
+## Private Native-Asset Movement Breakdown
+
+The offline ledger command also accepts `--include-private-rollforward`, alone or
+with `--with-trades`, `--order-bundle` and strict order-capture custody. Default
+output remains redacted: it contains neither asset balances nor movement amounts.
+The opt-in prints sensitive financial data to standard output; use only in a
+trusted private review session, not public logs, dashboards or reviewer mirrors.
+It does not write a report automatically or read an account.
+
+For each exact asset, including unchanged and suffixed assets, the private report
+shows opening/closing balances, gross credited amounts, signed gross debited
+amounts, native fees, net balance change and a zero required balance residual.
+It separates rows labeled `trade`, `deposit`, `withdrawal` and `other` by the
+supplied event type. Every row and fee contributes once. A credit and reversal
+are shown separately even when their net is zero. Unknown events retain their
+amounts under `other`, without echoing untrusted event names or transaction IDs.
+Decimal arithmetic is isolated from caller precision and output uses exact
+decimal strings, not rounded binary floats or scientific notation.
+Private breakdowns are bounded to 10,000 assets, including zero-activity assets;
+larger snapshots fail this opt-in rather than silently truncating the report.
+
+The labels are not verified economic classifications. A deposit can include
+internal transfers or credits, and `other` may contain purchases, rewards,
+adjustments or transfers needing review. A positive `trade` balance change is
+not profit: inventory cost basis and valuation are not established. Fees remain
+in their actual native ledger units; no cross-asset total or conversion from the
+fill's quote-currency fee estimate is made. These interpretations follow the
+official ledger references below, rechecked September 4, 2026 UTC.
+
+`native_asset_rollforward_verified=true` means only that this movement breakdown
+balances within the already-validated supplied window. `includes_private_financial_data`
+marks opt-in output. Neither appears true on failure; no private breakdown is
+returned when a trade/order join, capture-custody check or final source-byte check
+fails. Complete accounting, source authenticity, external capital attribution,
+realized PnL, independent validation and execution authority remain unverified or
+false. This feature is tested with synthetic exports, not real account captures.
+
 ## Official References
 
 Checked September 3, 2026:

@@ -15,6 +15,7 @@ except ImportError:
 
 
 MAX_ROWS = 10_000
+MAX_ROLLFORWARD_ASSETS = 10_000
 PAGE_SIZE = 50
 MAX_BYTES = 4_000_000
 MAX_EXPORT_BYTES = 32_000_000
@@ -95,7 +96,62 @@ def empty_result():
             "journal_clear_authorized": False, "execution_authorized": False,
             "trade_ledger_link_consistent": False, "order_journal_link_verified": False,
             "fee_quote_valuation_verified": False,
+            "native_asset_rollforward_verified": False, "includes_private_financial_data": False,
             "realized_pnl_calculated": False, "network_calls_performed": 0}
+
+
+def native_asset_rollforward(rows, opening, closing):
+    """Summarize validated movements privately, without cost basis, FX or PnL.
+
+    Buckets reflect only the supplied event type. In particular, deposits are not
+    assumed to be external capital, and every other event needs economic review.
+    """
+    require(len(opening) <= MAX_ROLLFORWARD_ASSETS, "private_rollforward_asset_limit")
+    assets = {}
+    with localcontext() as context:
+        context.prec = 80
+        for asset in sorted(opening):
+            assets[asset] = {name: {"row_count": 0, "credited_amount": Decimal(0),
+                                  "debited_amount": Decimal(0), "fee": Decimal(0)}
+                             for name in ("trade", "deposit", "withdrawal", "other")}
+        for row in rows.values():
+            category = row["type"] if row["type"] in ("trade", "deposit", "withdrawal") else "other"
+            bucket = assets[row["asset"]][category]
+            amount = number(row["amount"])
+            bucket["row_count"] += 1
+            bucket["credited_amount" if amount > 0 else "debited_amount"] += amount
+            bucket["fee"] += number(row["fee"])
+
+        def decimal_text(value):
+            if value == 0:
+                return "0"
+            text = format(value, "f")
+            return text.rstrip("0").rstrip(".") if "." in text else text
+
+        summary = []
+        for asset, buckets in assets.items():
+            credit = debit = fees = Decimal(0)
+            count = 0
+            for bucket in buckets.values():
+                credit += bucket["credited_amount"]
+                debit += bucket["debited_amount"]
+                fees += bucket["fee"]
+                count += bucket["row_count"]
+                bucket["net_change"] = bucket["credited_amount"] + bucket["debited_amount"] - bucket["fee"]
+            net = credit + debit - fees
+            residual = closing[asset] - (opening[asset] + net)
+            require(residual == 0, "native_rollforward_mismatch")
+            summary.append({"asset": asset, "row_count": count,
+                **{key: decimal_text(value) for key, value in {
+                    "opening_balance": opening[asset], "closing_balance": closing[asset],
+                    "credited_amount": credit, "debited_amount": debit, "fee": fees,
+                    "net_change": net, "balance_residual": residual}.items()},
+                "event_buckets": {name: {key: value if key == "row_count" else decimal_text(value)
+                    for key, value in bucket.items()} for name, bucket in buckets.items()}})
+        require(sum(asset["row_count"] for asset in summary) == len(rows), "native_rollforward_coverage_mismatch")
+        return {"schema": "kraken_native_asset_rollforward_v1", "assets": summary,
+                "classification_basis": "supplied_event_type_only",
+                "economic_classification_verified": False, "cross_asset_valuation_performed": False}
 
 
 def reconcile_trade_links(rows, trades_raw, pairs_raw, start, end):
@@ -164,7 +220,7 @@ def reconcile_trade_links(rows, trades_raw, pairs_raw, start, end):
 
 
 def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws, *,
-                             trades_raw=None, pairs_raw=None):
+                             trades_raw=None, pairs_raw=None, include_private_rollforward=False):
     """Check supplied pagination and every balance step, never claim a complete account.
 
     Query scope and boundary snapshots are operator-supplied evidence, not signatures.
@@ -172,6 +228,7 @@ def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws, *,
     """
     result = empty_result()
     try:
+        require(type(include_private_rollforward) is bool, "private_rollforward_option_invalid")
         window = decode(window_raw)
         require(window.get("schema") == SCHEMA, "window_schema_invalid")
         scope = window.get("wallet_scope")
@@ -273,18 +330,23 @@ def reconcile_ledger_records(window_raw, opening_raw, closing_raw, page_raws, *,
                       ledger_count=len(rows), asset_count=len(opening), input_hashes=hashes,
                       # Do not leak untrusted type strings through a public-safe summary.
                       event_type_count=len(types), start_unix=start, end_unix=end)
+        if include_private_rollforward:
+            summary = native_asset_rollforward(rows, opening, closing)
+            result.update(native_asset_rollforward=summary, native_asset_rollforward_verified=True,
+                          includes_private_financial_data=True)
     except LedgerError as exc:
-        result["reasons"] = [str(exc)]
+        result = {**empty_result(), "reasons": [str(exc)]}
     except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError, UnicodeError, RecursionError):
-        result["reasons"] = ["ledger_input_invalid"]
+        result = {**empty_result(), "reasons": ["ledger_input_invalid"]}
     return result
 
 
-def reconcile_bundle(bundle_dir, *, with_trades=False):
+def reconcile_bundle(bundle_dir, *, with_trades=False, include_private_rollforward=False):
     """Read only named files in a quiescent private export and reject changing inputs."""
     result = empty_result()
     try:
         root = Path(bundle_dir).absolute()
+        require(type(include_private_rollforward) is bool, "private_rollforward_option_invalid")
         inputs = {name: _bundle_file(root / name, MAX_BYTES)
                   for name in ("ledger_window.json", "opening.json", "closing.json")}
         pages = decode(inputs["ledger_window.json"]).get("pages")
@@ -301,7 +363,8 @@ def reconcile_bundle(bundle_dir, *, with_trades=False):
         result = reconcile_ledger_records(inputs["ledger_window.json"], inputs["opening.json"],
                                           inputs["closing.json"], [inputs[name] for name in names],
                                           trades_raw=inputs.get("query_trades.json"),
-                                          pairs_raw=inputs.get("asset_pairs.json"))
+                                          pairs_raw=inputs.get("asset_pairs.json"),
+                                          include_private_rollforward=include_private_rollforward)
         require(all(_bundle_file(root / name, MAX_BYTES) == raw for name, raw in inputs.items()),
                 "bundle_changed_during_review")
         return result
@@ -328,7 +391,8 @@ def _capture_artifacts(root):
         path.name for path in root.glob("query_trades_batch_*.json"))
 
 
-def reconcile_order_ledger_bundles(ledger_dir, order_dirs, *, require_order_capture_custody=False):
+def reconcile_order_ledger_bundles(ledger_dir, order_dirs, *, require_order_capture_custody=False,
+                                  include_private_rollforward=False):
     """Compose existing offline reviewers; no capture, clearing or account authority.
 
     Every referenced order must be covered. A quiescent trusted export is required;
@@ -339,13 +403,16 @@ def reconcile_order_ledger_bundles(ledger_dir, order_dirs, *, require_order_capt
               "authenticated_account_scope_verified": False,
               "order_capture_custody_verified": False, "capture_verified_order_count": 0,
               "ledger_capture_custody_verified": False}
+    failed_result = result.copy()
     try:
         require(type(require_order_capture_custody) is bool, "capture_custody_requirement_invalid")
+        require(type(include_private_rollforward) is bool, "private_rollforward_option_invalid")
         require(type(order_dirs) is list and 1 <= len(order_dirs) <= MAX_ORDER_BUNDLES,
                 "order_bundle_count_invalid")
         order_dirs = list(order_dirs)
         ledger_root = Path(ledger_dir).absolute()
-        ledger_review = reconcile_bundle(ledger_root, with_trades=True)
+        ledger_review = reconcile_bundle(ledger_root, with_trades=True,
+                                         include_private_rollforward=include_private_rollforward)
         require(ledger_review["consistent"] is True, "ledger_review_failed")
         bound_sources = []
         total_bytes = 0
@@ -439,10 +506,13 @@ def reconcile_order_ledger_bundles(ledger_dir, order_dirs, *, require_order_capt
                       start_unix=ledger_review["start_unix"], end_unix=ledger_review["end_unix"],
                       input_hashes={"ledger": ledger_review["input_hashes"], "orders": order_hashes},
                       order_capture_input_hashes=capture_hashes)
+        if include_private_rollforward:
+            result.update(native_asset_rollforward=ledger_review["native_asset_rollforward"],
+                          native_asset_rollforward_verified=True, includes_private_financial_data=True)
     except LedgerError as exc:
-        result["reasons"] = [str(exc)]
+        result = {**failed_result, "reasons": [str(exc)]}
     except (OSError, ValueError, TypeError, KeyError, InvalidOperation, OverflowError, UnicodeError, RecursionError):
-        result["reasons"] = ["composed_evidence_unavailable_or_invalid"]
+        result = {**failed_result, "reasons": ["composed_evidence_unavailable_or_invalid"]}
     return result
 
 
@@ -455,12 +525,16 @@ def main(argv=None):
                         help="Compose with an acknowledged order export; repeat for all window orders.")
     parser.add_argument("--require-order-capture-custody", action="store_true",
                         help="Reject order exports without verified original capture evidence.")
+    parser.add_argument("--include-private-rollforward", action="store_true",
+                        help="Print private asset balances, movement buckets and fees; never publish this output.")
     args = parser.parse_args(argv)
     if args.require_order_capture_custody and not args.order_bundle:
         parser.error("--require-order-capture-custody requires --order-bundle")
     result = (reconcile_order_ledger_bundles(args.bundle, args.order_bundle,
-                require_order_capture_custody=args.require_order_capture_custody) if args.order_bundle
-              else reconcile_bundle(args.bundle, with_trades=args.with_trades))
+                require_order_capture_custody=args.require_order_capture_custody,
+                include_private_rollforward=args.include_private_rollforward) if args.order_bundle
+              else reconcile_bundle(args.bundle, with_trades=args.with_trades,
+                                    include_private_rollforward=args.include_private_rollforward))
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0 if result["consistent"] else 1
 
