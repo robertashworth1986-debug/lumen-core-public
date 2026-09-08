@@ -6,6 +6,7 @@ No adapter, network access, order placement or accounting reset is implemented h
 
 import hashlib
 import json
+import stat
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 SCHEMA = "provider_daily_loss_window_v1"
 BASIS = "cumulative_realized_pnl_net_all_fees_usd"
 MAX_AGE_SECONDS = 60
+MAX_FILE_BYTES = 4_000_000
 COMPLETENESS_FIELDS = ("fills", "fees", "fx", "opening_cost_basis", "late_corrections")
 
 
@@ -127,13 +129,29 @@ def evaluate_daily_loss_window(payload, *, account_scope, now=None):
     return result
 
 
+def _read_bound_file(path):
+    # Match the private order-export reader: no links/junctions or unbounded reads.
+    for component in (path, *path.parents):
+        info = component.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("redirected_source")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
+        raise ValueError("source_not_regular_or_too_large")
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_FILE_BYTES + 1)
+    if len(raw) > MAX_FILE_BYTES:
+        raise ValueError("source_grew_beyond_limit")
+    return raw
+
+
 def read_daily_loss_window(path, *, account_scope, now=None):
-    path = Path(path)
     try:
-        raw = path.read_bytes()
+        path = Path(path).absolute()
+        raw = _read_bound_file(path)
         payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
                              parse_constant=_reject_constant)
-    except (OSError, ValueError, UnicodeError, RecursionError):
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
         return {"valid": False, "reasons": ["daily_loss_window_unavailable_or_invalid"],
                 "day_pnl_usd": None, "execution_authorized": False}
     result = evaluate_daily_loss_window(payload, account_scope=account_scope, now=now)
@@ -142,6 +160,7 @@ def read_daily_loss_window(path, *, account_scope, now=None):
         return result
     # Bind amounts and completeness to the exact normalized adapter source bytes.
     source_root = path.parent / "provider_accounting"
+    bound_files = {path: raw}
     try:
         for label in ("opening", "current"):
             snapshot = payload[label]
@@ -150,11 +169,11 @@ def read_daily_loss_window(path, *, account_scope, now=None):
                     or not name or "/" in name or "\\" in name or ":" in name):
                 raise ValueError("invalid_source_name")
             source_path = source_root / name
-            if source_path.is_symlink() or source_root.is_symlink():
-                raise ValueError("redirected_source")
             if source_path.resolve().parent != source_root.resolve():
                 raise ValueError("source_outside_root")
-            source_bytes = source_path.read_bytes()
+            source_bytes = _read_bound_file(source_path)
+            if source_path in bound_files and bound_files[source_path] != source_bytes:
+                raise ValueError("shared_source_changed_during_review")
             if hashlib.sha256(source_bytes).hexdigest() != snapshot["source_sha256"]:
                 raise ValueError("source_hash_mismatch")
             source = json.loads(source_bytes.decode("utf-8"), object_pairs_hook=_unique_object,
@@ -167,6 +186,16 @@ def read_daily_loss_window(path, *, account_scope, now=None):
                 for key in ("coverage_start_utc", "coverage_end_utc", "completeness", "unresolved_event_count"):
                     if json.dumps(source.get(key), sort_keys=True) != json.dumps(payload.get(key), sort_keys=True):
                         raise ValueError("source_coverage_mismatch")
+            bound_files[source_path] = source_bytes
+        # Return a decision only for one stable, quiescent three-file snapshot.
+        if any(_read_bound_file(source_path) != original
+               for source_path, original in bound_files.items()):
+            raise ValueError("source_changed_during_review")
+        # A slow read or UTC-day rollover must not retain an earlier freshness pass.
+        result = evaluate_daily_loss_window(payload, account_scope=account_scope, now=now)
+        result["window_sha256"] = hashlib.sha256(raw).hexdigest()
     except (OSError, ValueError, UnicodeError, RecursionError, AttributeError):
-        result.update(valid=False, day_pnl_usd=None, reasons=["daily_loss_source_binding_failed"])
+        result = {"valid": False, "day_pnl_usd": None, "execution_authorized": False,
+                  "basis": BASIS, "window_sha256": hashlib.sha256(raw).hexdigest(),
+                  "reasons": ["daily_loss_source_binding_failed"]}
     return result

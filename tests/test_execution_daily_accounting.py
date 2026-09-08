@@ -78,6 +78,30 @@ def test_invalid_state_still_fails_closed(tmp_path):
     ) == (False, ["invalid_risk_state"])
 
 
+def test_source_change_blocks_risk_and_heat_recycle(tmp_path, monkeypatch):
+    path = tmp_path / "window.json"
+    write_bound_window(path, window(current="1005"))
+    original_open = Path.open
+    changed = False
+
+    def change_before_current(file, *args, **kwargs):
+        nonlocal changed
+        if file.name == "current.json" and not changed:
+            changed = True
+            (tmp_path / "provider_accounting/opening.json").write_text("{}", encoding="utf-8")
+        return original_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", change_before_current)
+    allowed, reasons = risk.RiskKernel().allow_with_daily_accounting(
+        healthy_state(day_pnl_usd=1000000, portfolio_heat=0.1),
+        window_path=path, account_scope="fixture-account", now=NOW,
+    )
+    assert allowed is False
+    assert any(item.startswith("daily_loss_evidence_required:") for item in reasons)
+    executor, _ = run_executor_risk_rejection(reasons)
+    executor._heat_recycle_attempt.assert_not_called()
+
+
 @pytest.mark.parametrize("pnl,limit,hit", [
     (Fraction(-1, 2), 20.0, False), (Decimal("-0.5"), Fraction(1, 2), True),
     (Fraction(-1, 2), Decimal("0.5"), True), (Decimal("-0.1"), 0.1, True),

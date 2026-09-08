@@ -38,6 +38,36 @@ The output binds all five input byte sequences with SHA-256 hashes. It retains `
 - Daily realized PnL, tax accounting, profit, independent validation or permission to resume trading.
 - Automatic recovery. Even consistent records leave the pending-order barrier in place, with `journal_clear_authorized=false` and `execution_authorized=false`.
 
+## Daily-Loss Risk Input Custody
+
+The separate `code/execution/daily_loss_window.py` reader consumes the normalized
+`provider_daily_loss_window_v1` adapter contract for the UTC-day risk decision.
+It does not convert the offline FIFO diagnostic into provider accounting. The
+required basis remains `cumulative_realized_pnl_net_all_fees_usd`, with complete
+fills, fees, FX, opening cost basis and late-correction coverage.
+
+The window JSON and both named normalized source JSON files are each limited to
+4,000,000 bytes. Non-regular files, symlinks, Windows reparse points/junctions and
+redirected ancestor paths are rejected. Reads are capped even if a file grows
+after its initial size check. All three byte sequences are reread after scope,
+amount and coverage validation; a changed, missing or newly redirected file
+discards the numeric result. If both snapshots name one source, its captured
+bytes must agree; a later read cannot replace the earlier bytes in the check.
+For wall-clock calls, freshness and the UTC-day
+boundary are checked again after the source reads. Explicit `now` remains a
+caller-supplied evaluation clock for deterministic replay, not proof of real time.
+
+A failed custody check returns unknown daily PnL, never zero or a caller's cached
+lifetime amount. The risk kernel then includes an accounting-evidence rejection,
+which prevents the executor from treating the failure as heat-only and attempting
+asset recycling. No approval, daily threshold or live-order restriction is relaxed.
+
+These are bounded checks on trusted, quiescent adapter exports. Sequential reads
+cannot provide an atomic snapshot against a hostile writer or prevent changes
+after the final check. Matching hashes and an `origin=provider_accounting` label
+do not authenticate the provider, account, completeness assertions or adapter.
+Approved real capture, economic completeness and independent review remain open.
+
 ## Explicit Read-Only Capture API
 
 `code/execution/kraken_order_evidence_capture.py` implements the next capture component without importing the live engine or broadening its transport permissions. Nothing captures on import or through its CLI. A trusted operator integration must explicitly construct `KrakenOrderEvidenceTransport` with credentials, an action-time `approval_check` and a single-use `approval_consume` hook, then call `capture_order_bundle` on a newly prepared private export. Missing consumption hooks deny dispatch even when both checks return true. No environment/key-file discovery is implemented. The receipt-store adapter described below is implemented and tested but has NOT been connected to the deployed HumanUnlock controller; always-true hooks are acceptable only in synthetic tests, never as substitutes for real approval.

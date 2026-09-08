@@ -36,6 +36,11 @@ SOURCE_FILES = (
 ZERO_HASH = "0" * 64
 RECONCILIATION_SOURCES = (
     "code/execution/__init__.py",
+    "code/execution/daily_loss_window.py",
+    "code/execution/risk_kernel.py",
+    "tests/test_daily_loss_window.py",
+    "tests/test_execution_daily_accounting.py",
+    "tests/test_risk_kernel.py",
     "code/governance/__init__.py",
     "code/governance/external_action_gate.py",
     "code/governance/kraken_capture_approval.py",
