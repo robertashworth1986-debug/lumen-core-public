@@ -94,6 +94,44 @@ Native ledger fees already participate in every balance step. The linkage check 
 
 `trade_ledger_link_consistent=true` means only that the supplied fill and ledger representations agree. Output contains counts and byte hashes, not fill, order or asset identifiers. `order_journal_link_verified=false` and `fee_quote_valuation_verified=false` remain explicit. The original order journal is not consumed by this command; a future composition must bind the exact same fill bytes to the acknowledged order records and prove account scope. Native fee valuation, opening cost basis, authenticated capture, corrections and independent replay remain necessary. Synthetic buy/sell, fee-asset, missing/extra/mismatched record, multi-fill and actual CLI tests do not establish provider-tested compatibility or accounting completion.
 
+## Offline USD Spot FIFO Diagnostic
+
+`code/execution/kraken_spot_cost_basis.py` adds an opt-in offline cost-basis calculation on top of the existing whole-window ledger and fill cross-check. It does not change the ledger review's authority fields or wire results into the live risk kernel. This is an explicit FIFO diagnostic convention, not tax advice, provider-accounting certification, or an election of an account's accounting policy.
+
+The supported subset is unleveraged spot market/limit fills quoted in exact native `ZUSD`, with fees debited in `ZUSD`, nonnegative balances, and no non-trade ledger movements. Non-USD quotes (including stablecoins), non-USD fees, margin, nonempty execution flags, transfers, deposits, withdrawals, corrections and other event types stop this diagnostic rather than receiving invented cost basis or FX. They remain representable in the underlying native-balance reviewer. Multiple fills in the same asset at the same timestamp are rejected as ambiguous; chronological order is never guessed from fill IDs.
+
+Use the same fixed-name private ledger export with `query_trades.json` and `asset_pairs.json`, plus `opening_spot_lots.json`. The opening file must use schema `kraken_spot_opening_lots_v1`, method `FIFO`, `quote_asset=ZUSD`, and exactly the ledger window's `wallet_scope` and integer `as_of_unix=start`. Its `assets` object must cover every non-USD boundary asset, including an empty list for a zero position. Each lot supplies a unique `lot_id`, acquisition time `acquired_unix` no later than the boundary, positive decimal-string `quantity`, and nonnegative decimal-string `cost_usd` INCLUDING already allocated acquisition fees. Lists must be in strictly increasing acquisition-time order; tied opening lots require separate review. Exact summed quantities must equal opening balances. Do not fabricate historical costs or use zero for unknown costs.
+
+Minimal synthetic shape (not an account record):
+
+```json
+{
+  "schema": "kraken_spot_opening_lots_v1",
+  "wallet_scope": "fixture-wallet",
+  "as_of_unix": 1000,
+  "quote_asset": "ZUSD",
+  "method": "FIFO",
+  "assets": {
+    "XXBT": [{"lot_id": "fixture-lot", "acquired_unix": 500,
+              "quantity": "1", "cost_usd": "100"}]
+  }
+}
+```
+
+Buy cost is reported fill cost plus actual USD ledger fees. A sell consumes oldest lots, allocates their costs in proportion to quantity consumed, and deducts its actual USD ledger fee from proceeds. The trade response's fee estimate is not substituted for a debit receipt. Exact rational arithmetic retains partial-lot fractions and negative results, proves opening cost plus purchases minus disposed cost equals ending cost, and checks ending quantities against the reconciled closing balances. No price, unrealized value or FX is fetched. Buy fees on unsold inventory are capitalized in this diagnostic, not immediately expensed; this is NOT `cumulative_realized_pnl_net_all_fees_usd` and cannot satisfy `daily_loss_window.py`.
+
+```powershell
+python C:/LumaTrader/INSTITUTIONAL_STACK_V2/code/execution/kraken_spot_cost_basis.py --bundle E:/LumaProofVault/PRIVATE_LEDGER_REVIEW
+```
+
+The default JSON contains only bounded statuses, counts, window times and input hashes. Add `--include-private-details` ONLY in a trusted private review to include individual lot/fill references, cost allocations, remaining inventory and realized diagnostic totals. Each exact value is a rational `numerator`/`denominator`; `decimal_18_half_even` is a rounded display, not the exact value. Private outputs and opening lots must never enter public dashboards, the public repo or reviewer mirrors. The command writes nothing, performs no network request and creates no missing export.
+
+Inputs retain the existing 4 MB/file, 32 MB/export and 10,000-ledger-row bounds, with at most 10,000 total opening plus new lots and 4096-bit rational numerators/denominators. Duplicate JSON members, ambiguous/reused lot identities, missing history, broken fill links, negative spot inventory, symlinks/junctions, and source changes during a quiescent-export review fail closed and discard private/success output. The filesystem checks do not protect against a hostile local process replacing inputs between checks. All original source byte hashes, including the supplied opening-lot file, are returned on success; hashes do not authenticate their economic meaning.
+
+`consistent=true` and `diagnostic_calculated=true` establish only this bounded calculation on supplied records. `opening_cost_basis_verified`, `provider_authenticity_verified`, `accounting_complete`, `late_corrections_verified`, `daily_loss_window_eligible`, `tax_reporting_eligible` and `execution_authorized` remain false. Source validation, real-account history/correction coverage, approved capture integration, an agreed accounting policy, daily-window adapter and independent reproduction remain open. Verification to date uses synthetic records only; no real account calculation or performance claim is established.
+
+Official interface references checked September 8, 2026: [Kraken Get Ledgers Info](https://docs.kraken.com/api-reference/account-data/get-ledgers-info), [Kraken Query Trades Info](https://docs.kraken.com/api-reference/account-data/query-trades-info). The FIFO policy and restrictions above are this diagnostic's explicit contract, not an assertion that Kraken prescribes this accounting method.
+
 ## Composed Order And Ledger Review
 
 The same offline reviewer now accepts repeatable `--order-bundle` arguments. This implies the trade-link check and consumes existing closed five-file order exports alongside the ledger export; it does not build another order journal, capture data, infer missing records or clear pending attempts.

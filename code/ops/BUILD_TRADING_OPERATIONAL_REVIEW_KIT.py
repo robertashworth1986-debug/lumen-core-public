@@ -44,10 +44,12 @@ RECONCILIATION_SOURCES = (
     "code/execution/order_submission_journal.py",
     "code/execution/kraken_order_evidence_capture.py",
     "code/execution/kraken_ledger_reconciliation.py",
+    "code/execution/kraken_spot_cost_basis.py",
     "tests/test_order_submission_journal.py",
     "tests/test_order_record_reconciliation.py",
     "tests/test_kraken_order_evidence_capture.py",
     "tests/test_kraken_ledger_reconciliation.py",
+    "tests/test_kraken_spot_cost_basis.py",
     "docs/TRADING_PROVIDER_RECONCILIATION_CONTRACT.md",
 )
 
@@ -232,6 +234,9 @@ When included, start with `snapshot/docs/TRADING_PROVIDER_RECONCILIATION_CONTRAC
 Inspect acknowledged-order intent and fills, native-asset ledger replay, whole-window linkage,
 partial/unfilled terminal orders, duplicate prevention, source-mutation rejection, and
 the receipt-store binding that consumes one exact approval before each capture request.
+The USD spot FIFO diagnostic additionally reviews supplied opening lots, partial-lot costs,
+actual USD ledger fees and cost conservation. Its opening costs remain unverified inputs,
+not provider accounting. Its output is ineligible for the live daily-loss window and tax reporting.
 The included tests use synthetic records or mocked HTTP; do not run capture against a real
 account as part of this review. No credentials or raw account exports belong in this kit.
 

@@ -652,6 +652,11 @@ def test_reconciliation_snapshot_is_bound_without_real_account_or_test_claim(tmp
     completed = subprocess.run([sys.executable, str(kit / "VERIFY_INPUTS.py")], capture_output=True, text=True)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "does not run the tests" in (kit / "README.md").read_text(encoding="utf-8")
+    for relative in ("code/execution/kraken_spot_cost_basis.py", "tests/test_kraken_spot_cost_basis.py"):
+        assert relative in scope["source_hashes"]
+    guide = (kit / "README.md").read_text(encoding="utf-8")
+    assert "USD spot FIFO diagnostic" in guide
+    assert "ineligible for the live daily-loss window" in guide
 
 
 @pytest.mark.parametrize("relative", load_module(BUILDER, "review_source_list").RECONCILIATION_SOURCES)
