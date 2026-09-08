@@ -96,6 +96,8 @@ def assemble_readout(
             "status": "BLOCKED_HISTORY_CHAIN_INVALID",
             "epoch_id": epoch.get("epoch_id"),
             "history": verification,
+            "authoritative_paper_history_gate_pass": False,
+            "authoritative_production_history_gate_pass": False,
             "authoritative_history_gate_override": False,
             "execution_authorized": False,
         }
@@ -115,7 +117,7 @@ def assemble_readout(
         "recovery_window": full_summary["recovery_window"],
         "source_hashes": {
             collector.relative(path): collector.sha256_file(path)
-            for path in (Path(__file__), COLLECTOR_PATH, collector.EPOCH_FILE) if path.is_file()
+            for path in (Path(__file__), COLLECTOR_PATH) if path.is_file()
         },
         "authoritative_history_gate_override": False,
         "execution_authorized": False,
@@ -141,24 +143,46 @@ def build_readout(collector: Any | None = None) -> dict[str, Any]:
     if not policy_capture["valid"]:
         return blocked_policy()
     epoch, history_path = collector.resolve_epoch(policy)
-    if epoch.get("valid") is not True:
+
+    def blocked_epoch(recheck=None):
         return {
+            **collector.blocked_epoch_receipt(datetime.now(timezone.utc), epoch, recheck=recheck),
             "schema": "trading_recovery_window_readout_v1",
-            "generated_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "status": "BLOCKED_EPOCH_CONFIG_INVALID",
-            "epoch": epoch,
+            "authoritative_paper_history_gate_pass": False,
+            "authoritative_production_history_gate_pass": False,
             "authoritative_history_gate_override": False,
-            "execution_authorized": False,
+            "history_mutated": False,
         }
 
-    genesis = str(epoch.get("genesis_previous_terminal_sha256") or collector.ZERO_HASH)
-    rows, verification = collector.read_history(history_path, genesis)
+    if epoch.get("valid") is not True:
+        return blocked_epoch()
+    if datetime.now(timezone.utc) < collector.parse_utc(epoch["started_utc"]):
+        result = blocked_epoch()
+        result["status"] = "BLOCKED_BEFORE_EPOCH_START"
+        return result
+
+    rows, verification = collector.read_epoch_history(epoch, history_path)
+    if verification.get("chain_valid") is not True:
+        result = blocked_epoch()
+        result.update(status="BLOCKED_HISTORY_CHAIN_INVALID", history=verification)
+        return result
     result = assemble_readout(collector, policy, epoch, history_path, rows, verification)
     policy_recheck = collector.recheck_slo_policy(policy_capture)
     if policy_recheck is not None:
         return blocked_policy(policy_recheck)
+    epoch_recheck = collector.recheck_epoch(epoch, policy)
+    if epoch_recheck is not None:
+        return blocked_epoch(epoch_recheck)
+    _, history_recheck = collector.read_epoch_history(epoch, history_path)
+    if not history_recheck["chain_valid"] or history_recheck["file_sha256"] != verification["file_sha256"]:
+        result = blocked_epoch()
+        result.update(status="BLOCKED_HISTORY_CHANGED_DURING_CAPTURE", history=history_recheck)
+        return result
     result["policy_capture"] = policy_capture
+    result["epoch"] = epoch
+    result["history_mutated"] = False
     result.setdefault("source_hashes", {})[collector.relative(collector.POLICY_FILE)] = policy_capture["sha256"]
+    result["source_hashes"][collector.relative(collector.EPOCH_FILE)] = epoch["config_sha256"]
     return result
 
 

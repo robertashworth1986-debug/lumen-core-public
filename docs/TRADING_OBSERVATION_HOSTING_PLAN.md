@@ -76,8 +76,46 @@ binding. Receipts are in `out/ops/trading_slo_policy_*_20260908.junit.xml`.
 These are local software tests, not provider, operating-history or independent
 validation. Existing loaded processes remain unverified until separately approved
 activation. Sequential checks do not prevent hostile replacement after the last
-check; unwritable output, epoch/history defects and the singleton mechanism are
-separate operational failure paths.
+check; unwritable output and the singleton mechanism remain separate operational
+failure paths. Epoch/history handling was subsequently strengthened below.
+
+### Explicit Epoch And History Capture
+
+The collector and read-only recovery builder require a valid explicit epoch
+registry. A missing registry no longer falls back to the predecessor history.
+Epoch capture uses the same 1 MiB bounded, duplicate-rejecting, finite JSON reader
+as source/policy capture. The published epoch is an allowlisted projection, not
+the raw configuration. Its ID, timezone-aware start, relative paths, exact integer
+predecessor count and SHA-256 anchors are validated. Unknown configuration fields
+are not propagated into receipts. Linked/reparse paths and multiply linked history
+files are rejected; a predecessor must never alias an append target.
+
+History is read as bounded JSONL (1 MiB per line, 256 MiB per file). The file hash
+is calculated over the same bytes parsed for chain and sample validation. Schema,
+boolean health/authority flags, cadence, aware timestamps, bucket alignment and
+monotonic order are checked in addition to hashes. Active rows must identify the
+declared epoch and occur no earlier than its start. Old rows are not rewritten or
+retroactively assigned the new `epoch_config_sha256` field.
+
+A missing active history is blocked, not recreated by collection. Initialization
+belongs to a separately approved epoch preparation procedure, which must create
+the intended empty file explicitly and preserve the predecessor's bytes/hash/count.
+Do not use this change to initialize or reset the existing failed period. The
+collector rechecks epoch/predecessor and active history before append and before
+final success. Append rechecks the already-open file's bytes and link count, and
+preserves valid JSONL that lacks a terminal newline. A failed append reports an
+unconfirmed append rather than assuming either success or no change. A row already
+written before a late change remains retained, with all final gates false.
+
+Recovery output applies the same epoch/history checks without appending. Invalid
+input replaces an older success receipt with an explicit blocked result when output
+storage is writable. A healthy trailing streak still cannot override failed
+all-history gates. Source repair on disk does not reload an older persistent
+process, provide a trusted clock, authenticate an operator-controlled hash chain,
+or protect against a hostile writer replacing paths after the final sequential
+check. Activation, ownership transfer, new epochs and production acceptance remain
+separate governed decisions. Validation receipts use the
+`out/ops/trading_slo_epoch_*_20260908.junit.xml` prefix.
 
 The first broad run also retained three failures caused by a stale product-lane
 bundle manifest, not a weakened trading threshold. Existing generated files were

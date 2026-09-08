@@ -88,7 +88,7 @@ def test_invalid_policy_replaces_success_without_appending(monkeypatch, tmp_path
     assert result["independent_review_pass"] is False
     assert result["execution_authorized"] is False
     assert json.loads(paths["output"].read_text()) == result
-    assert not paths["history"].exists()
+    assert paths["history"].read_bytes() == b""
 
 
 def test_policy_change_during_capture_does_not_append_mixed_policy(monkeypatch, tmp_path):
@@ -108,7 +108,7 @@ def test_policy_change_during_capture_does_not_append_mixed_policy(monkeypatch, 
     assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
     assert result["sample_appended"] is False
     assert result["gate_pass"] is False
-    assert not paths["history"].exists()
+    assert paths["history"].read_bytes() == b""
 
 
 @pytest.mark.parametrize("raw", [b'\xff', b'null', b'{"x":1e400}',
@@ -123,7 +123,7 @@ def test_policy_parse_failures_do_not_disclose_or_crash(monkeypatch, tmp_path, r
     assert result["policy_capture"]["capture_status"] == "invalid_json"
     assert result["policy_capture"]["sha256"] == hashlib.sha256(raw).hexdigest()
     assert result["policy_capture"]["errors"] == ["policy_capture_invalid"]
-    assert not paths["history"].exists()
+    assert paths["history"].read_bytes() == b""
 
 
 def test_unreadable_policy_preserves_history_and_replaces_latest(monkeypatch, tmp_path):
@@ -249,7 +249,7 @@ def test_invalid_policy_source_inspection_is_read_only(monkeypatch, tmp_path, ca
     assert result["history_mutated"] is False
     assert result["execution_authorized"] is False
     assert paths["output"].read_text() == "prior-receipt"
-    assert not paths["history"].exists()
+    assert paths["history"].read_bytes() == b""
 
 
 def test_policy_change_during_source_inspection_is_blocked(monkeypatch, tmp_path, capsys):
@@ -271,7 +271,7 @@ def test_policy_change_during_source_inspection_is_blocked(monkeypatch, tmp_path
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
     assert result["history_mutated"] is False
-    assert not paths["history"].exists()
+    assert paths["history"].read_bytes() == b""
     assert not paths["output"].exists()
 
 
@@ -296,7 +296,7 @@ def test_loop_recovers_from_policy_failure_without_default_threshold_samples(mon
         result = json.loads(paths["output"].read_text())
         if len(sleeps) == 1:
             assert result["status"] == "BLOCKED_POLICY_INVALID"
-            assert not paths["history"].exists()
+            assert paths["history"].read_bytes() == b""
             paths["policy"].write_bytes(valid_policy)
         else:
             assert result["status"] == "ACCUMULATING"
@@ -322,6 +322,280 @@ def test_invalid_cli_interval_never_acquires_lock(monkeypatch, interval):
     assert exc.value.code == 2
 
 
+def install_fixture_epoch(module, paths, reference):
+    prior = module.ROOT / "out" / "preserved_prior.jsonl"
+    prior.parent.mkdir(parents=True, exist_ok=True)
+    prior.write_bytes(b"")
+    active = module.ROOT / "out" / "ops" / "trading_production_slo_epochs" / "fixture" / "history.jsonl"
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_bytes(b"")
+    config = {
+        "schema": "trading_production_slo_epoch_v1", "epoch_id": "fixture",
+        "started_utc": module.iso_utc(reference),
+        "active_history_path": module.relative(active),
+        "prior_history_path": module.relative(prior),
+        "prior_history_file_sha256": module.sha256_file(prior),
+        "prior_history_terminal_sha256": module.ZERO_HASH,
+        "genesis_previous_terminal_sha256": module.ZERO_HASH,
+        "prior_history_sample_count": 0,
+        "control_commit": "fixture", "transition_reason": "fixture initialization",
+    }
+    write_json(paths["epoch"], config)
+    return config, active, prior
+
+
+@pytest.mark.parametrize("fault", ["missing", "directory", "duplicate", "encoding", "oversized",
+                                   "count_bool", "count_fraction", "naive_start", "unknown_fields"])
+def test_epoch_registry_failure_cannot_fall_back_or_disclose_raw_input(monkeypatch, tmp_path, fault):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    config, active, prior = install_fixture_epoch(module, paths, at)
+    config["unrecognized_private_value"] = "PRIVATE_INPUT_MUST_NOT_LEAK"
+    if fault in ("missing", "directory"):
+        paths["epoch"].unlink()
+        if fault == "directory":
+            paths["epoch"].mkdir()
+    elif fault == "duplicate":
+        paths["epoch"].write_text(json.dumps(config)[:-1] + ',"epoch_id":"fixture"}')
+    elif fault == "encoding":
+        paths["epoch"].write_bytes(b"\xff")
+    elif fault == "oversized":
+        paths["epoch"].write_text(" " * (module.MAX_SOURCE_BYTES + 1))
+    else:
+        if fault.startswith("count_"):
+            config["prior_history_sample_count"] = False if fault == "count_bool" else 0.5
+        elif fault == "naive_start":
+            config["started_utc"] = "2026-09-08T13:00:00"
+        write_json(paths["epoch"], config)
+    # A separate prior destination must never become an implicit active file.
+    monkeypatch.setattr(module, "HISTORY_FILE", prior)
+    write_json(paths["output"], {"status": "OLD_PASS", "gate_pass": True})
+    result = module.collect(at)
+    assert "PRIVATE_INPUT_MUST_NOT_LEAK" not in json.dumps(result)
+    assert prior.read_bytes() == b""
+    if fault == "unknown_fields":
+        assert result["status"] == "ACCUMULATING"
+    else:
+        assert result["status"] == "BLOCKED_EPOCH_CONFIG_INVALID"
+        assert result["sample_appended"] is False
+        assert result["paper_history_gate_pass"] is False
+        assert result["production_history_gate_pass"] is False
+        assert result["gate_pass"] is False
+        assert active.read_bytes() == b""
+    assert json.loads(paths["output"].read_text()) == result
+
+
+def test_epoch_change_during_observation_cannot_append(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    _, active, prior = install_fixture_epoch(module, paths, at)
+    original = module.evaluate_sources
+
+    def change_epoch(*args):
+        result = original(*args)
+        paths["epoch"].unlink()
+        return result
+
+    monkeypatch.setattr(module, "evaluate_sources", change_epoch)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_EPOCH_CHANGED_DURING_CAPTURE"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert active.read_bytes() == b""
+    assert prior.read_bytes() == b""
+
+
+def test_unreadable_epoch_replaces_prior_success_without_hash_reread_crash(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    _, active, prior = install_fixture_epoch(module, paths, at)
+    write_json(paths["output"], {"status": "OLD_PASS"})
+    original = Path.open
+
+    def deny(path, *args, **kwargs):
+        if path == paths["epoch"]:
+            raise PermissionError("PRIVATE_EXCEPTION_MUST_NOT_LEAK")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_EPOCH_CONFIG_INVALID"
+    assert result["epoch"]["capture_status"] == "unreadable"
+    assert "PRIVATE_EXCEPTION" not in json.dumps(result)
+    assert json.loads(paths["output"].read_text()) == result
+    assert active.read_bytes() == b""
+    assert prior.read_bytes() == b""
+
+
+@pytest.mark.parametrize("fault", ["missing", "directory", "unreadable", "duplicate", "encoding", "oversized"])
+def test_active_history_capture_failure_preserves_prior_and_clears_success(monkeypatch, tmp_path, fault):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    _, active, prior = install_fixture_epoch(module, paths, at)
+    module.collect(at)
+    if fault in ("missing", "directory"):
+        active.unlink()
+        if fault == "directory":
+            active.mkdir()
+    elif fault == "unreadable":
+        original = Path.open
+
+        def deny(path, *args, **kwargs):
+            if path == active:
+                raise PermissionError("PRIVATE_FAILURE_MUST_NOT_LEAK")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", deny)
+    else:
+        raw = {"duplicate": b'{"private":1,"private":2}\n', "encoding": b'\xff\n',
+               "oversized": b' ' * (module.MAX_SOURCE_BYTES + 1)}[fault]
+        active.write_bytes(raw)
+    result = module.collect(at + timedelta(minutes=5))
+    assert result["status"] == "BLOCKED_HISTORY_CHAIN_INVALID"
+    assert result["sample_appended"] is False
+    assert result["paper_history_gate_pass"] is False
+    assert result["production_history_gate_pass"] is False
+    assert result["execution_authorized"] is False
+    assert "PRIVATE_FAILURE" not in json.dumps(result)
+    assert prior.read_bytes() == b""
+    assert json.loads(paths["output"].read_text()) == result
+    if fault == "missing":
+        assert not active.exists()
+
+
+@pytest.mark.parametrize("phase", ["observation", "after_append"])
+def test_history_change_is_not_hidden_by_captured_success(monkeypatch, tmp_path, phase):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    name = "evaluate_sources" if phase == "observation" else "independent_review_status"
+    original = getattr(module, name)
+
+    def change(*args):
+        result = original(*args)
+        paths["history"].write_bytes(paths["history"].read_bytes() + b"\n")
+        return result
+
+    monkeypatch.setattr(module, name, change)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_HISTORY_CHANGED_DURING_CAPTURE"
+    assert result["sample_appended"] is (phase == "after_append")
+    assert result["gate_pass"] is False
+    rows, verification = module.read_history(paths["history"])
+    assert len(rows) == (1 if phase == "after_append" else 0)
+    assert verification["chain_valid"] is True
+
+
+def test_late_epoch_change_preserves_appended_row_but_clears_gates(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    expected = module.sha256_file(paths["epoch"])
+    original = module.independent_review_status
+
+    def change(terminal):
+        result = original(terminal)
+        paths["epoch"].unlink()
+        return result
+
+    monkeypatch.setattr(module, "independent_review_status", change)
+    result = module.collect(at)
+    rows, verification = module.read_history(paths["history"])
+    assert result["status"] == "BLOCKED_EPOCH_CHANGED_DURING_CAPTURE"
+    assert result["sample_appended"] is True
+    assert result["gate_pass"] is False
+    assert verification["chain_valid"] is True
+    assert len(rows) == 1 and rows[0]["epoch_config_sha256"] == expected
+
+
+def test_active_history_cannot_alias_preserved_predecessor(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    _, active, prior = install_fixture_epoch(module, paths, at)
+    active.unlink()
+    active.hardlink_to(prior)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_EPOCH_CONFIG_INVALID"
+    assert result["sample_appended"] is False
+    assert prior.read_bytes() == active.read_bytes() == b""
+
+
+def test_history_without_terminal_newline_remains_replayable_on_append(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    module.collect(at)
+    original = paths["history"].read_bytes().rstrip(b"\n")
+    paths["history"].write_bytes(original)
+    result = module.collect(at + timedelta(minutes=5))
+    rows, verification = module.read_history(paths["history"])
+    assert verification["chain_valid"] is True
+    assert len(rows) == 2 and result["sample_appended"] is True
+    assert paths["history"].read_bytes().startswith(original + b"\n")
+
+
+@pytest.mark.parametrize("offset", [1, 86400])
+def test_collect_cannot_observe_before_declared_epoch_start(monkeypatch, tmp_path, offset):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    config = json.loads(paths["epoch"].read_text())
+    config["started_utc"] = module.iso_utc(at + timedelta(seconds=offset))
+    write_json(paths["epoch"], config)
+    result = module.collect(at)
+    assert result["status"] == "BLOCKED_BEFORE_EPOCH_START"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert paths["history"].read_bytes() == b""
+
+
+@pytest.mark.parametrize("field,value", [
+    ("schema", "other"), ("healthy", "false"), ("unsafe_claim_observed", "false"),
+    ("execution_authorized_observed", 0), ("interval_seconds", True),
+    ("observed_utc", "2026-09-08T13:00:00"), ("bucket_utc", "not-a-time"),
+])
+def test_hash_correct_history_still_requires_valid_sample_fields(monkeypatch, tmp_path, field, value):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    core = {"schema": module.SCHEMA, "epoch_id": "fixture", "observed_utc": module.iso_utc(at),
+            "bucket_utc": module.iso_utc(at), "interval_seconds": 300, "healthy": True,
+            "unsafe_claim_observed": False, "execution_authorized_observed": False,
+            "previous_terminal_sha256": module.ZERO_HASH}
+    core[field] = value
+    module.append_sample(paths["history"], core, module.ZERO_HASH)
+    before = paths["history"].read_bytes()
+    result = module.collect(at + timedelta(minutes=5))
+    assert result["status"] == "BLOCKED_HISTORY_CHAIN_INVALID"
+    assert result["sample_appended"] is False
+    assert result["gate_pass"] is False
+    assert paths["history"].read_bytes() == before
+
+
+def test_hash_valid_pre_start_sample_is_preserved_but_not_admitted(monkeypatch, tmp_path):
+    module = load_module()
+    at = datetime(2026, 9, 8, 13, tzinfo=timezone.utc)
+    paths = configure(monkeypatch, module, tmp_path, at)
+    observed = at - timedelta(seconds=4.485012)
+    core = {"schema": module.SCHEMA, "epoch_id": "fixture", "observed_utc": module.iso_utc(observed),
+            "bucket_utc": module.iso_utc(module.floor_bucket(observed, 300)), "interval_seconds": 300,
+            "healthy": True, "unsafe_claim_observed": False, "execution_authorized_observed": False,
+            "previous_terminal_sha256": module.ZERO_HASH}
+    module.append_sample(paths["history"], core, module.ZERO_HASH)
+    before = paths["history"].read_bytes()
+    assert module.read_history(paths["history"])[1]["chain_valid"] is True
+    result = module.collect(at + timedelta(minutes=5))
+    assert result["status"] == "BLOCKED_HISTORY_CHAIN_INVALID"
+    assert result["history"]["errors"] == ["history_before_epoch_start"]
+    assert result["sample_appended"] is False
+    assert paths["history"].read_bytes() == before
+
+
 def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[str, Path]:
     root = tmp_path / "stack"
     paths = {
@@ -335,7 +609,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
         "security": root / "out" / "security.json",
         "incident": root / "out" / "incident.json",
         "rolling": root / "out" / "rolling.json",
-        "history": root / "out" / "history.jsonl",
+        "history": root / "out" / "ops" / "trading_production_slo_epochs" / "fixture" / "history.jsonl",
         "output": root / "out" / "latest.json",
         "review": root / "out" / "review.json",
         "source": root / "code" / "collector.py",
@@ -440,7 +714,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
     monkeypatch.setattr(module, "OUTPUT_FILE", paths["output"])
     monkeypatch.setattr(module, "INDEPENDENT_REVIEW_FILE", paths["review"])
     monkeypatch.setattr(module, "INDEPENDENT_REVIEW_REQUIRED_SOURCES", (paths["source"],))
-    monkeypatch.setattr(module, "SOURCE_FILES", (paths["source"], paths["policy"]))
+    monkeypatch.setattr(module, "SOURCE_FILES", (paths["source"], paths["policy"], paths["epoch"]))
     monkeypatch.setattr(
         module,
         "OBSERVED_FILES",
@@ -455,6 +729,8 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime) -> dict[
             paths["rolling"],
         ),
     )
+    if not paths["epoch"].exists():
+        install_fixture_epoch(module, paths, reference)
     return paths
 
 
@@ -644,8 +920,10 @@ def test_explicit_epoch_anchors_prior_history_without_rewriting_it(monkeypatch, 
         },
     )
 
+    active = module.ROOT / active_relative
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_bytes(b"")
     result = module.collect(reference)
-    active = paths["history"].parents[1] / active_relative
     rows, verification = module.read_history(active, prior_row["terminal_sha256"])
 
     assert result["status"] == "ACCUMULATING"
@@ -710,7 +988,8 @@ def test_malformed_epoch_registry_returns_blocked_receipt(monkeypatch, tmp_path)
 
     assert result["status"] == "BLOCKED_EPOCH_CONFIG_INVALID"
     assert result["gate_pass"] is False
-    assert result["epoch"]["errors"] == ["epoch_config_unreadable:JSONDecodeError"]
+    assert result["epoch"]["errors"] == ["epoch_capture_invalid"]
+    assert result["epoch"]["capture_status"] == "invalid_json"
     assert result["execution_authorized"] is False
 
 

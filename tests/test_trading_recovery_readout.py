@@ -29,6 +29,21 @@ def configure_policy(monkeypatch, collector, tmp_path):
     monkeypatch.setattr(collector, "POLICY_FILE", policy)
     monkeypatch.setattr(collector, "EPOCH_FILE", tmp_path / "epoch.json")
     monkeypatch.setattr(collector, "HISTORY_FILE", tmp_path / "history.jsonl")
+    prior = tmp_path / "prior.jsonl"
+    prior.write_bytes(b"")
+    active = tmp_path / "out" / "ops" / "trading_production_slo_epochs" / "fixture" / "history.jsonl"
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_bytes(b"")
+    collector.EPOCH_FILE.write_text(json.dumps({
+        "schema": "trading_production_slo_epoch_v1", "epoch_id": "fixture",
+        "started_utc": "2026-01-01T00:00:00Z",
+        "active_history_path": collector.relative(active),
+        "prior_history_path": collector.relative(prior),
+        "prior_history_file_sha256": collector.sha256_file(prior),
+        "prior_history_sample_count": 0,
+        "prior_history_terminal_sha256": collector.ZERO_HASH,
+        "genesis_previous_terminal_sha256": collector.ZERO_HASH,
+    }))
     return policy
 
 
@@ -75,6 +90,72 @@ def test_recovery_policy_hash_binds_capture_not_late_reread(monkeypatch, tmp_pat
     assert result["status"] == "BLOCKED_POLICY_CHANGED_DURING_CAPTURE"
     assert result["authoritative_production_history_gate_pass"] is False
     assert result["history_mutated"] is False
+    assert not collector.HISTORY_FILE.exists()
+
+
+@pytest.mark.parametrize("fault", ["missing_epoch", "duplicate_epoch", "missing_history", "wrong_epoch_id"])
+def test_recovery_cannot_publish_success_with_invalid_epoch_history(monkeypatch, tmp_path, fault):
+    module = load_module()
+    collector = module.load_collector()
+    configure_policy(monkeypatch, collector, tmp_path)
+    epoch, active = collector.resolve_epoch()
+    if fault == "missing_epoch":
+        collector.EPOCH_FILE.unlink()
+    elif fault == "duplicate_epoch":
+        collector.EPOCH_FILE.write_text('{"epoch_id":"private","epoch_id":"other"}')
+    elif fault == "missing_history":
+        active.unlink()
+    else:
+        collector.append_sample(active, {"epoch_id": "other", "previous_terminal_sha256": collector.ZERO_HASH},
+                                collector.ZERO_HASH)
+    before = active.read_bytes() if active.exists() else None
+    output = tmp_path / "recovery.json"
+    output.write_text('{"status":"OLD_PASS"}')
+    monkeypatch.setattr(module, "load_collector", lambda: collector)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(output)])
+    assert module.main() == 2
+    result = json.loads(output.read_text())
+    assert result["status"] == ("BLOCKED_EPOCH_CONFIG_INVALID" if "epoch" in fault and fault != "wrong_epoch_id"
+                                else "BLOCKED_HISTORY_CHAIN_INVALID")
+    assert result["authoritative_paper_history_gate_pass"] is False
+    assert result["authoritative_production_history_gate_pass"] is False
+    assert result["history_mutated"] is False
+    assert result["execution_authorized"] is False
+    assert (active.read_bytes() if active.exists() else None) == before
+
+
+@pytest.mark.parametrize("target", ["epoch", "history"])
+def test_recovery_rechecks_capture_before_returning(monkeypatch, tmp_path, target):
+    module = load_module()
+    collector = module.load_collector()
+    configure_policy(monkeypatch, collector, tmp_path)
+    epoch, active = collector.resolve_epoch()
+    original = module.assemble_readout
+
+    def change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        path = collector.EPOCH_FILE if target == "epoch" else active
+        path.write_bytes(path.read_bytes() + b"\n")
+        return result
+
+    monkeypatch.setattr(module, "assemble_readout", change)
+    result = module.build_readout(collector)
+    assert result["status"] == f"BLOCKED_{target.upper()}_CHANGED_DURING_CAPTURE"
+    assert result["authoritative_production_history_gate_pass"] is False
+    assert result["history_mutated"] is False
+
+
+def test_recovery_blocks_a_future_epoch_without_creating_history(monkeypatch, tmp_path):
+    module = load_module()
+    collector = module.load_collector()
+    configure_policy(monkeypatch, collector, tmp_path)
+    config = json.loads(collector.EPOCH_FILE.read_text())
+    config["started_utc"] = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    collector.EPOCH_FILE.write_text(json.dumps(config))
+    result = module.build_readout(collector)
+    assert result["status"] == "BLOCKED_BEFORE_EPOCH_START"
+    assert result["history_mutated"] is False
+    assert result["authoritative_production_history_gate_pass"] is False
     assert not collector.HISTORY_FILE.exists()
 
 
