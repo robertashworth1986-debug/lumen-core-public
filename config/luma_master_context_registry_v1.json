@@ -11,7 +11,9 @@
   },
   "startup_order": [
     "reviewer_evidence",
+    "business_action_context",
     "estate_inventory",
+    "estate_namespace_inventory",
     "operating_chronology",
     "private_note_context",
     "pass_continuity",
@@ -38,6 +40,28 @@
       "status": "current",
       "canonical": true,
       "privacy": "public_safe",
+      "max_age_hours": 72
+    },
+    {
+      "id": "current_business_action_review",
+      "role": "business_action_context",
+      "location": "repo",
+      "path": "out/opportunity_control_plane/EMAIL_AND_DEADLINE_CHECK_2026-09-07.md",
+      "builder": null,
+      "status": "current",
+      "canonical": true,
+      "privacy": "internal_public_tree",
+      "max_age_hours": 24
+    },
+    {
+      "id": "private_universe_namespace",
+      "role": "estate_namespace_inventory",
+      "location": "vault",
+      "path": "PRIVATE_CONTEXT/ESTATE_INDEX/lumencore_private_universe_receipt_latest.json",
+      "builder": null,
+      "status": "current",
+      "canonical": true,
+      "privacy": "private_metadata",
       "max_age_hours": 72
     },
     {

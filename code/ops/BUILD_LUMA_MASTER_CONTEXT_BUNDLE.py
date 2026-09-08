@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +62,17 @@ def extract_safe_summary(source_id: str, path: Path) -> dict[str, Any]:
     if path.suffix.lower() != ".json":
         return {}
     payload = read_json(path)
+    if source_id == "private_universe_namespace":
+        public = payload.get("public_summary", {})
+        summary = public.get("metadata_scan", {})
+        allowed = (
+            "scan_id", "status", "root_count", "entry_count", "file_count",
+            "directory_count", "pending_directory_count", "error_count",
+            "excluded_entry_count", "reparse_boundary_count", "enumeration_finished",
+            "coverage_complete_without_exclusions", "file_contents_opened",
+            "content_hashes_computed", "cloud_hydration_requested",
+        )
+        return {key: summary.get(key) for key in allowed if key in summary}
     if source_id == "estate_index":
         summary = payload.get("summary", {})
         allowed = (
@@ -138,6 +150,7 @@ def canonical_source_fingerprint(payload: dict[str, Any]) -> list[dict[str, Any]
                 "role": row["role"],
                 "location": row["location"],
                 "path": row["path"],
+                "resolved_path": row.get("resolved_path"),
                 "exists": row["exists"],
                 "read_error": row["read_error"],
                 "stale": row["stale"],
@@ -312,6 +325,7 @@ def build_payload(
                 "privacy": source["privacy"],
                 "location": source["location"],
                 "path": source["path"],
+                "resolved_path": path.resolve().as_posix(),
                 "builder": source.get("builder"),
                 "exists": exists,
                 "read_error": error,
@@ -360,6 +374,9 @@ def build_payload(
         "operating_contract": [
             "Load this bundle before creating a new continuity artifact.",
             "Use the canonical source registered for a role; do not rebuild a parallel master file.",
+            "File modification-time freshness is a local maintenance check, not verification of deadlines, inbox state, eligibility, approval, or payment; respect each source observation time and recheck before action.",
+            "A missing or stale registered business-action source requires targeted reconciliation, not newest-filename selection or fallback to a historical deadline board.",
+            "Historical branch, commit, and next-startup instructions are receipts, not checkout commands; verify the current worktree and registered handoff before continuing.",
             "Retrieve source bodies only when the active task needs them.",
             "Treat private-note duplicates as review-only and never execute note code automatically.",
             "Keep scientific claims anchored to reviewer evidence, protocols, metrics, and receipts.",
@@ -396,6 +413,90 @@ def render_markdown(payload: dict[str, Any]) -> str:
         lines.append(
             f"| {role} | {source_id} | {str(row['exists']).lower()} | "
             f"{str(row['stale']).lower()} | `{digest}` |"
+        )
+    namespace_id = payload["canonical_source_by_role"].get("estate_namespace_inventory")
+    if namespace_id is not None:
+        namespace = records_by_id[namespace_id]
+        summary = namespace.get("safe_summary")
+        lines.extend(["", "## Estate Namespace Coverage", ""])
+        if not isinstance(summary, dict) or not summary:
+            lines.append(
+                "No bounded metadata-scan summary is available in this registered source. "
+                "A historical manifest receipt alone does not establish fresh namespace coverage; "
+                "missing counts are unknown, not zero."
+            )
+        else:
+            lines.extend([
+                "Reported aggregate metadata from the registered receipt; source freshness is "
+                "shown in Canonical Sources above. No scan-root paths are included here.",
+                "",
+                "| Coverage field | Reported value |",
+                "|---|---:|",
+            ])
+            fields = (
+                ("status", "Scan status", "status"),
+                ("enumeration_finished", "Enumeration finished", "boolean"),
+                ("coverage_complete_without_exclusions", "Coverage complete without exclusions", "boolean"),
+                ("root_count", "Declared roots", "count"),
+                ("entry_count", "Observed entries", "count"),
+                ("file_count", "Observed files", "count"),
+                ("directory_count", "Observed directories", "count"),
+                ("pending_directory_count", "Pending directories", "count"),
+                ("error_count", "Recorded errors", "count"),
+                ("excluded_entry_count", "Excluded entries", "count"),
+                ("reparse_boundary_count", "Reparse boundaries", "count"),
+                ("file_contents_opened", "File contents opened", "boolean"),
+                ("content_hashes_computed", "Content hashes computed", "boolean"),
+                ("cloud_hydration_requested", "Cloud hydration requested", "boolean"),
+            )
+            for key, label, kind in fields:
+                if key not in summary:
+                    continue
+                value = summary[key]
+                rendered = "unavailable"
+                if kind == "count" and type(value) is int and value >= 0:
+                    rendered = str(value)
+                elif kind == "boolean" and type(value) is bool:
+                    rendered = str(value).lower()
+                elif kind == "status" and isinstance(value, str) and value in {
+                    "RUNNING", "PARTIAL", "COMPLETE", "COMPLETE_WITH_GAPS", "COMPLETE_WITH_EXCLUSIONS",
+                }:
+                    rendered = value
+                lines.append(f"| {label} | `{rendered}` |")
+        lines.extend([
+            "",
+            "Namespace metadata coverage is not content understanding, content verification, "
+            "a backup, or a restore check. Enumeration finished applies only to the declared "
+            "scan scope and reported exclusions; it does not establish an atomic filesystem "
+            "snapshot, complete-universe coverage, or independent validation.",
+        ])
+    lines.extend(
+        [
+            "",
+            "## Source Locators",
+            "",
+            "These links locate the registered sources; they do not expand scan coverage, "
+            "refresh their contents, or validate their claims.",
+            "Refresh builders are repository-relative references to inspect, not commands to run automatically.",
+            "",
+        ]
+    )
+    for role, source_id in payload["canonical_source_by_role"].items():
+        row = records_by_id[source_id]
+        resolved_path = row.get("resolved_path")
+        if resolved_path:
+            target = quote(str(resolved_path).replace("\\", "/"), safe="/:")
+            locator = f"[Open registered source](<{target}>)"
+        else:
+            locator = "Resolved location unavailable; rebuild from the registered source roots."
+        lines.extend(
+            [
+                f"- `{role}` / `{source_id}`: {locator}",
+                f"  - Registered location: `{row['location']}`; path: `{row['path']}`.",
+                f"  - Refresh builder: `{row['builder']}`."
+                if row.get("builder")
+                else "  - No automatic builder registered; reconcile the existing source manually.",
+            ]
         )
     lines.extend(["", "## Operating Contract", ""])
     lines.extend(f"- {rule}" for rule in payload["operating_contract"])

@@ -12,10 +12,12 @@ Read these files in order:
 4. Read `README.md`.
 5. Read `docs/QUANT_HUB_REVIEWER_CONTEXT_2026-07-13.md`.
 6. Read `docs/HYBRID_AGENT_OPERATING_MODEL_2026-07-13.md`.
-7. Read `grant_submissions/funding_sprint_20260709/NEAR_DEADLINE_SUBMISSION_COMMAND_BOARD_2026-07-13.md`.
+7. Read the exact current source registered for `business_action_context` in `config/luma_master_context_registry_v1.json`. Respect each section's observation time and action gates; file modification-time freshness is not external-state verification. A missing or stale source requires targeted reconciliation, not a newest-filename search or a fallback to an older deadline board.
 8. Read `grant_submissions/funding_sprint_20260709/IP_PATENT_CLAIM_BOUNDARY_REGISTER_2026-07-09.md`.
 
 The source registry is `config/luma_master_context_registry_v1.json`. Refresh a stale canonical source instead of creating a parallel master-context artifact.
+
+`grant_submissions/funding_sprint_20260709/NEAR_DEADLINE_SUBMISSION_COMMAND_BOARD_2026-07-13.md` remains available for historical reconciliation only; it is not the current deadline or outreach queue. Historical branch, commit and "next startup" instructions in dated records are not authority to switch or reset the checkout. Verify the actual worktree and current registered handoff first, preserving uncommitted work.
 
 For the operations refresh lane, inspect `code/ops/RUN_BOOTH_WARROOM_REFRESH.ps1` and its current outputs before starting another loop.
 
