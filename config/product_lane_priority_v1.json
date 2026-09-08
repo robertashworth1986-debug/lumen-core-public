@@ -53,22 +53,15 @@
           "required": true,
           "kind": "source_code",
           "min_bytes": 1024,
-          "claim_scope": "A local deadline-control implementation exists; code presence is not a current deadline receipt."
+          "claim_scope": "A historical deadline-control implementation exists; it is retained for reconciliation, not as the current routing authority or a current deadline receipt."
         },
         {
-          "path": "out/ops/near_deadline_submission_command_board_latest.json",
+          "path": "config/luma_master_context_registry_v1.json",
           "required": true,
-          "kind": "generated_control_receipt",
+          "kind": "canonical_business_action_context",
           "min_bytes": 1024,
-          "expected_schema": "near_deadline_submission_command_board_v5",
-          "required_keys": [
-            "generated_utc",
-            "lanes",
-            "summary",
-            "command_board_sha256"
-          ],
           "max_age_hours": 24,
-          "claim_scope": "The deadline command board was rebuilt recently enough for internal triage; every official source and portal gate still requires action-time verification."
+          "claim_scope": "The unique registered current business-action handoff is locally maintained and hash-bound. File freshness does not verify official deadlines, inbox state, eligibility, approval, submission, or payment; each external action still requires fresh source checks and human approval."
         },
         {
           "path": "dashboard/embed/mindwise_premium_flow_demo.html",

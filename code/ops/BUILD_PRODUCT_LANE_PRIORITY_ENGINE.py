@@ -4,6 +4,8 @@ import csv
 import hashlib
 import json
 import math
+import os
+import stat as stat_module
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +14,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config" / "product_lane_priority_v1.json"
+CONTEXT_REGISTRY_PATH = "config/luma_master_context_registry_v1.json"
+CONTEXT_MAX_BYTES = 1024 * 1024
 OUT_JSON = ROOT / "dashboard" / "data" / "product_lane_priority_engine_20260718.json"
 LATEST_OUT_JSON = ROOT / "out" / "ops" / "product_lane_priority_engine_latest.json"
 OUT_MD = ROOT / "docs" / "PRODUCT_LANE_PRIORITY_ENGINE_2026-07-18.md"
@@ -805,6 +809,8 @@ def normalize_evidence_contract(value: Any) -> dict[str, Any]:
 def validate_evidence_contract(value: Any, at: datetime | None = None) -> dict[str, Any]:
     at = (at or now_utc()).astimezone(timezone.utc)
     contract = normalize_evidence_contract(value)
+    if contract["kind"] == "canonical_business_action_context":
+        return validate_business_context_contract(contract, at)
     path_text = contract["path"]
     reasons: list[str] = []
 
@@ -934,6 +940,154 @@ def validate_evidence_contract(value: Any, at: datetime | None = None) -> dict[s
         "age_hours": round(age_hours, 4) if age_hours is not None else None,
         "age_source": age_source,
     }
+
+
+def context_unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("registry_invalid_json")
+        result[key] = value
+    return result
+
+
+def context_stat_identity(value: os.stat_result) -> tuple[int, int, int, int]:
+    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
+
+
+def context_is_reparse_point(path: Path) -> bool:
+    return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+
+
+def read_business_context_artifact(path_text: Any) -> tuple[bytes, os.stat_result]:
+    if (
+        not isinstance(path_text, str) or not path_text
+        or any(not (char.isascii() and (char.isalnum() or char in "/._- ")) for char in path_text)
+        or any(part in {"", ".", ".."} for part in path_text.split("/"))
+    ):
+        raise ValueError("context_path_not_allowed")
+    root = ROOT.resolve()
+    target = root / path_text
+    if not target.exists() and not target.is_symlink():
+        raise ValueError("context_artifact_missing")
+    for candidate in (target, *target.parents):
+        if candidate.is_symlink() or context_is_reparse_point(candidate):
+            raise ValueError("context_link_or_reparse_point")
+        if candidate == root:
+            break
+    before = target.stat()
+    if not stat_module.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError("context_artifact_not_regular_file")
+    target.resolve().relative_to(root)
+    if before.st_size > CONTEXT_MAX_BYTES:
+        raise ValueError("context_artifact_over_limit")
+    with target.open("rb") as handle:
+        opened = os.fstat(handle.fileno())
+        data = handle.read(CONTEXT_MAX_BYTES + 1)
+        after_read = os.fstat(handle.fileno())
+    if len(data) > CONTEXT_MAX_BYTES:
+        raise ValueError("context_artifact_over_limit")
+    if any(context_stat_identity(value) != context_stat_identity(before) for value in (opened, after_read, target.stat())):
+        raise ValueError("context_artifact_changed")
+    return data, before
+
+
+def validate_business_context_contract(contract: dict[str, Any], at: datetime) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "path": CONTEXT_REGISTRY_PATH, "required": contract["required"],
+        "kind": contract["kind"], "claim_scope": contract["claim_scope"],
+        "contract_complete": False, "valid": False, "status": "invalid", "reasons": [],
+        "exists": False, "is_file": False, "bytes": 0, "sha256": None,
+        "registry_role": "business_action_context", "resolved_source_path": None,
+        "resolved_source_sha256": None, "resolved_source_bytes": None,
+        "modified_utc": None, "age_hours": None, "max_age_hours": None,
+        "age_source": "registered_source_file_modified_utc",
+        "source_bodies_serialized": False, "official_deadlines_verified": False,
+        "inbox_state_verified": False, "eligibility_verified": False,
+        "boundary": (
+            "Only the registered internal handoff and its local maintenance freshness are checked. "
+            "This does not verify official deadlines, inbox state, eligibility, buyer acceptance, "
+            "submission, approval, payment, or production readiness."
+        ),
+    }
+    reasons = result["reasons"]
+    min_bytes = parse_float(contract["min_bytes"])
+    max_age = parse_float(contract["max_age_hours"])
+    if contract["path"] != CONTEXT_REGISTRY_PATH:
+        reasons.append("contract_invalid_registry_path")
+    if not contract["claim_scope"]:
+        reasons.append("contract_missing_claim_scope")
+    if isinstance(contract["min_bytes"], bool) or min_bytes is None or not 1 <= min_bytes <= CONTEXT_MAX_BYTES:
+        reasons.append("contract_invalid_min_bytes")
+    if isinstance(contract["max_age_hours"], bool) or max_age is None or max_age <= 0:
+        reasons.append("contract_invalid_max_age_hours")
+    if reasons:
+        return result
+    result["contract_complete"] = True
+    result["min_bytes"] = int(min_bytes)
+    try:
+        raw, registry_stat = read_business_context_artifact(CONTEXT_REGISTRY_PATH)
+        result.update(exists=True, is_file=True, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        try:
+            registry = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=context_unique_members)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise ValueError("registry_invalid_json") from None
+        if not isinstance(registry, dict) or registry.get("schema") != "luma_master_context_registry_v1":
+            raise ValueError("registry_schema_mismatch")
+        sources = registry.get("sources")
+        if not isinstance(sources, list) or any(not isinstance(row, dict) for row in sources):
+            raise ValueError("registry_invalid_sources")
+        candidates = [row for row in sources if row.get("role") == "business_action_context"]
+        if any(type(row.get("canonical")) is not bool for row in candidates):
+            raise ValueError("registry_invalid_canonical_flag")
+        canonical = [row for row in candidates if row["canonical"]]
+        if len(canonical) != 1:
+            raise ValueError("registry_role_not_unique")
+        source = canonical[0]
+        if source.get("status") != "current":
+            raise ValueError("registry_source_not_current_canonical")
+        if source.get("location") != "repo" or source.get("privacy") != "internal_public_tree":
+            raise ValueError("registry_source_not_repo_public_tree")
+        source_path = source.get("path")
+        if (
+            not isinstance(source_path, str)
+            or not source_path.startswith("out/opportunity_control_plane/")
+            or not source_path.endswith(".md")
+            or any(part.lower().startswith(("private", "keys", "security_quarantine")) for part in source_path.split("/"))
+        ):
+            raise ValueError("context_path_not_allowed")
+        source_max_age = source.get("max_age_hours")
+        if type(source_max_age) not in (int, float) or parse_float(source_max_age) is None or source_max_age <= 0:
+            raise ValueError("registry_invalid_max_age_hours")
+        # Neither a registry edit nor a broader contract may loosen the other freshness limit.
+        effective_max_age = min(max_age, source_max_age)
+        data, source_stat = read_business_context_artifact(source_path)
+        if len(data) < min_bytes:
+            raise ValueError("artifact_below_min_bytes")
+        modified = datetime.fromtimestamp(source_stat.st_mtime, tz=timezone.utc)
+        age_hours = (at - modified).total_seconds() / 3600
+        result.update(modified_utc=modified.isoformat(), age_hours=round(age_hours, 4), max_age_hours=effective_max_age)
+        if age_hours < 0:
+            raise ValueError("artifact_timestamp_in_future")
+        if age_hours > effective_max_age:
+            raise ValueError("artifact_stale")
+        for path, observed, observed_stat in (
+            (CONTEXT_REGISTRY_PATH, raw, registry_stat), (source_path, data, source_stat)
+        ):
+            current, current_stat = read_business_context_artifact(path)
+            if current != observed or context_stat_identity(current_stat) != context_stat_identity(observed_stat):
+                raise ValueError("context_artifact_changed")
+        result.update(
+            resolved_source_path=source_path, resolved_source_bytes=len(data),
+            resolved_source_sha256=hashlib.sha256(data).hexdigest(), valid=True, status="valid",
+        )
+    except ValueError as exc:
+        # All validation errors are fixed reason codes; never serialize source bodies or OS paths.
+        reason = str(exc)
+        reasons.append(reason if reason.startswith(("context_", "registry_", "artifact_")) else "context_invalid_artifact")
+    except OSError:
+        reasons.append("context_artifact_unreadable")
+    return result
 
 
 def audit_run(run_id: str) -> dict[str, Any]:
@@ -1355,6 +1509,8 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "## Decision",
         "",
         "Package **ProofLock Opportunity Operations** as the first human-approved paid proof-sprint candidate. Use the **ProofLock Evidence Router API** as a narrower technical co-design wedge. No lane is product-ready or authorized for external send by this artifact.",
+        "",
+        "The opportunity lane checks the unique current business-action handoff in the canonical registry. Local handoff freshness does not verify official deadlines, inbox state, eligibility or submission readiness. Historical deadline boards are retained for reconciliation only.",
         "",
         "## Ranked Lanes",
         "",

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import os
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -315,6 +317,7 @@ def test_productization_matrix_is_complete_and_fail_closed():
     assert "Build and sell" not in markdown
     assert "first human-approved paid proof-sprint candidate" in markdown
     assert "Legacy Harmonic/Backprop Claim Gate" in markdown
+    assert "Local handoff freshness does not verify official deadlines" in markdown
     assert "362" in markdown
     assert "WhiteHoleLab Remediation Gate" in markdown
 
@@ -349,6 +352,187 @@ def test_opportunity_product_stage_respects_receipt_clock(
     assert row["product_ready"] is False
     assert row["buyer_acceptance_proven"] is False
     assert row["external_send_allowed"] is False
+
+
+def stage_business_context(tmp_path, *, age_hours=1, registry_age=24):
+    at = datetime(2026, 9, 8, 8, tzinfo=timezone.utc)
+    relative = "out/opportunity_control_plane/current.md"
+    source = tmp_path / relative
+    source.parent.mkdir(parents=True)
+    source.write_text("Fixture only. PRIVATE_BODY_MUST_NOT_BE_SERIALIZED", encoding="utf-8")
+    modified = (at - timedelta(hours=age_hours)).timestamp()
+    os.utime(source, (modified, modified))
+    registry = {
+        "schema": "luma_master_context_registry_v1",
+        "sources": [{
+            "id": "business_fixture", "role": "business_action_context",
+            "location": "repo", "path": relative, "canonical": True,
+            "status": "current", "privacy": "internal_public_tree",
+            "max_age_hours": registry_age,
+        }],
+    }
+    registry_path = tmp_path / "config/luma_master_context_registry_v1.json"
+    registry_path.parent.mkdir()
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    contract = {
+        "path": "config/luma_master_context_registry_v1.json",
+        "kind": "canonical_business_action_context", "required": True,
+        "min_bytes": 2, "max_age_hours": 24,
+        "claim_scope": "Local handoff freshness only; external state is not verified.",
+    }
+    return at, source, registry_path, registry, contract
+
+
+@pytest.mark.parametrize("age_hours,registry_age,valid,reason", [
+    (1, 24, True, None), (24, 24, True, None), (25, 24, False, "artifact_stale"),
+    (-1, 24, False, "artifact_timestamp_in_future"),
+    (13, 12, False, "artifact_stale"), (25, 48, False, "artifact_stale"),
+    (1, None, False, "registry_invalid_max_age_hours"),
+    (1, True, False, "registry_invalid_max_age_hours"),
+    (1, "24", False, "registry_invalid_max_age_hours"),
+])
+def test_registered_context_clock_and_buyer_gates(
+    tmp_path, monkeypatch, age_hours, registry_age, valid, reason
+):
+    module = load_module()
+    at, source, registry_path, registry, contract = stage_business_context(
+        tmp_path, age_hours=age_hours, registry_age=registry_age
+    )
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    check = module.validate_evidence_contract(contract, at)
+    assert check["valid"] is valid
+    if reason:
+        assert reason in check["reasons"]
+    else:
+        assert check["sha256"] == hashlib.sha256(registry_path.read_bytes()).hexdigest()
+        assert check["resolved_source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        assert check["resolved_source_path"] == registry["sources"][0]["path"]
+        assert check["age_source"] == "registered_source_file_modified_utc"
+    assert check["official_deadlines_verified"] is False
+    assert check["inbox_state_verified"] is False
+    assert check["eligibility_verified"] is False
+    assert check["source_bodies_serialized"] is False
+    assert "PRIVATE_BODY_MUST_NOT_BE_SERIALIZED" not in json.dumps(check)
+    lane = {"id": "prooflock_opportunity_ops", "scores": {"fit": 80},
+            "evidence_paths": [contract]}
+    ranked = module.rank_lanes({"weights": {"fit": 100}, "lanes": [lane]}, at)
+    row = module.build_productization_matrix(ranked)[0]
+    assert row["internal_evidence_gate_passed"] is valid
+    assert ranked[0]["buyer_readiness_gate"]["passed"] is False
+    assert row["product_ready"] is False
+    assert row["buyer_acceptance_proven"] is False
+    assert row["external_send_allowed"] is False
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("missing_registry", "context_artifact_missing"),
+    ("bad_schema", "registry_schema_mismatch"),
+    ("bad_sources", "registry_invalid_sources"),
+    ("duplicate_key", "registry_invalid_json"),
+    ("nested_duplicate_key", "registry_invalid_json"),
+    ("missing_role", "registry_role_not_unique"),
+    ("ambiguous_role", "registry_role_not_unique"),
+    ("stale_canonical", "registry_source_not_current_canonical"),
+    ("false_canonical", "registry_role_not_unique"),
+    ("string_canonical", "registry_invalid_canonical_flag"),
+    ("vault", "registry_source_not_repo_public_tree"),
+    ("private", "registry_source_not_repo_public_tree"),
+    ("private_path", "context_path_not_allowed"),
+    ("outside", "context_path_not_allowed"),
+    ("absolute", "context_path_not_allowed"),
+    ("missing_source", "context_artifact_missing"),
+    ("empty_source", "artifact_below_min_bytes"),
+    ("oversize_source", "context_artifact_over_limit"),
+    ("directory", "context_artifact_not_regular_file"),
+    ("hardlink", "context_artifact_not_regular_file"),
+    ("unreadable", "context_artifact_unreadable"),
+    ("bad_contract_age", "contract_invalid_max_age_hours"),
+    ("changed_registry", "context_artifact_changed"),
+    ("changed_source", "context_artifact_changed"),
+    ("reparse_parent", "context_link_or_reparse_point"),
+])
+def test_registered_context_rejects_unsafe_or_ambiguous_inputs(tmp_path, monkeypatch, case, reason):
+    module = load_module()
+    at, source, registry_path, registry, contract = stage_business_context(tmp_path)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    row = registry["sources"][0]
+    if case == "bad_schema": registry["schema"] = "unknown"
+    elif case == "bad_sources": registry["sources"] = [None]
+    elif case == "missing_role": row["role"] = "other"
+    elif case == "ambiguous_role":
+        registry["sources"].append({**row, "status": "historical"})
+    elif case == "stale_canonical": row["status"] = "historical"
+    elif case == "false_canonical": row["canonical"] = False
+    elif case == "string_canonical": row["canonical"] = "true"
+    elif case == "vault": row["location"] = "vault"
+    elif case == "private": row["privacy"] = "private"
+    elif case == "private_path": row["path"] = "out/private/do-not-open.md"
+    elif case == "outside": row["path"] = "../do-not-open.md"
+    elif case == "absolute": row["path"] = str(source)
+    elif case == "missing_source": source.unlink()
+    elif case == "empty_source": source.write_bytes(b"")
+    elif case == "oversize_source": source.write_bytes(b"x" * (1024 * 1024 + 1))
+    elif case == "directory":
+        source.unlink()
+        source.mkdir()
+    elif case == "hardlink": os.link(source, source.with_name("hardlink.md"))
+    elif case == "unreadable":
+        def unreadable(path):
+            raise PermissionError("PRIVATE_OS_PATH_MUST_NOT_BE_SERIALIZED")
+        monkeypatch.setattr(module, "read_business_context_artifact", unreadable)
+    elif case == "bad_contract_age": contract["max_age_hours"] = None
+    elif case == "reparse_parent":
+        monkeypatch.setattr(module, "context_is_reparse_point", lambda path: path == source.parent)
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    if case == "missing_registry": registry_path.unlink()
+    elif case == "duplicate_key":
+        registry_path.write_text('{"schema":"invalid","schema":"luma_master_context_registry_v1"}', encoding="utf-8")
+    elif case == "nested_duplicate_key":
+        registry_path.write_text(json.dumps(registry).replace('"canonical": true', '"canonical": false, "canonical": true'), encoding="utf-8")
+    elif case in {"changed_registry", "changed_source"}:
+        original = module.read_business_context_artifact
+        victim = registry_path if case == "changed_registry" else source
+        calls = 0
+
+        def changing_read(relative_path):
+            nonlocal calls
+            path = tmp_path / relative_path
+            if path == victim:
+                calls += 1
+                if calls == 2:
+                    path.write_bytes(path.read_bytes() + b" ")
+            return original(relative_path)
+
+        monkeypatch.setattr(module, "read_business_context_artifact", changing_read)
+    check = module.validate_evidence_contract(contract, at)
+    assert check["valid"] is False
+    assert reason in check["reasons"]
+    assert check["resolved_source_sha256"] is None
+    assert check["official_deadlines_verified"] is False
+    assert "PRIVATE_BODY_MUST_NOT_BE_SERIALIZED" not in json.dumps(check)
+    assert "PRIVATE_OS_PATH_MUST_NOT_BE_SERIALIZED" not in json.dumps(check)
+
+
+def test_opportunity_config_uses_canonical_context_not_historical_board():
+    module = load_module()
+    config = module.read_json(ROOT / "config/product_lane_priority_v1.json")
+    lane = next(row for row in config["lanes"] if row["id"] == "prooflock_opportunity_ops")
+    contracts = lane["evidence_paths"]
+    assert len(contracts) == 6
+    assert any(row["kind"] == "canonical_business_action_context" for row in contracts)
+    assert not any(row["path"] == "out/ops/near_deadline_submission_command_board_latest.json" for row in contracts)
+
+
+def test_registered_context_works_without_untracked_audit_helper(tmp_path):
+    at, _, _, _, contract = stage_business_context(tmp_path)
+    copied = tmp_path / "code/ops/BUILD_PRODUCT_LANE_PRIORITY_ENGINE.py"
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(SCRIPT.read_bytes())
+    spec = importlib.util.spec_from_file_location("standalone_product_fixture", copied)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.ROOT == tmp_path
+    assert module.validate_evidence_contract(contract, at)["valid"] is True
 
 
 def test_whiteholelab_remediation_is_fail_closed_and_archive_preserving():
