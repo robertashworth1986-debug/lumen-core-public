@@ -117,6 +117,30 @@ pitch. Full submission readiness stays false.
 
 ## Primary References
 
+The existing pitch builder can also prepare the optional public bibliography:
+
+```powershell
+python code/ops/BUILD_DOE_GENESIS_PHASE1_PITCH_PACKET.py --references-pdf
+python code/ops/BUILD_DOE_GENESIS_PHASE1_PITCH_PACKET.py --check --references-pdf
+```
+
+This writes `output/pdf/doe_genesis/LumenCoreGenesisReferences.pdf` using
+ReportLab, without uploading or emailing it. The ordinary builder and checker
+do not require ReportLab unless the PDF option is selected. The option includes
+only the five reviewed public bibliography entries in the existing reference
+registry, rejects review dates after the packet time, and checks exact PDF bytes.
+Exact-byte reproduction requires the same ReportLab version and font setup.
+Candidate-only links are not silently promoted to reviewed references. Source
+review dates and retrieval limitations are retained in the packet's reference
+metadata; all of that metadata is bound by the existing packet control hash.
+
+The bibliography describes proposed comparison systems and research context, not
+comparative results, partnerships or independent validation. It contains no
+private file paths, contact identifiers or internal evidence receipts. PDF
+generation leaves every eligibility, founder, portal and submission gate intact.
+The current optional-reference rules permit a printable, unencrypted PDF no
+larger than 5 MB; images, video and a PowerPoint are not the four text answers.
+
 - [Bluesky tutorial](https://blueskyproject.io/bluesky/main/tutorial.html)
 - [Bluesky document model](https://blueskyproject.io/bluesky/main/documents.html)
 - [Ophyd simulation source](https://github.com/bluesky/ophyd/blob/master/ophyd/sim.py)

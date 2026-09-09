@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -357,3 +359,109 @@ def test_invalid_current_routing_receipts_fail_closed(tmp_path, changes, message
     linked_watcher(module, tmp_path, **changes)
     with pytest.raises(module.PacketError, match=message):
         module.validate_watcher(module.parse_utc("2026-09-03T18:00:00Z", "as_of"))
+
+
+def bibliography_payload(module):
+    return {
+        "generated_utc": "2026-09-09T06:00:00Z",
+        "reference_candidates": module.REFERENCE_CANDIDATES,
+        "private_context": "DO_NOT_EXPORT_PRIVATE_SENTINEL",
+        "submission_ready": False,
+        "send_now": False,
+    }
+
+
+def test_optional_bibliography_is_deterministic_printable_public_only():
+    pytest.importorskip("reportlab")
+    pypdf = pytest.importorskip("pypdf")
+    module = load_module()
+    payload = bibliography_payload(module)
+    content = module.render_references_pdf(payload)
+    assert content == module.render_references_pdf(payload)
+    assert len(content) < 5_000_000
+    reader = pypdf.PdfReader(io.BytesIO(content))
+    assert not reader.is_encrypted
+    assert len(reader.pages) == 1
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    for expected in ("LumenCore", "HELAO-async", "National Institute", "Bluesky", "MLflow", "Open Policy Agent", "No partner, award or validation claim"):
+        assert expected in text
+    for excluded in ("DO_NOT_EXPORT_PRIVATE_SENTINEL", "C:\\", "E:\\", "@gmail.com"):
+        assert excluded not in text
+    root = reader.trailer["/Root"]
+    assert "/AcroForm" not in root
+    assert "/OpenAction" not in root
+    assert "/Names" not in root
+    links = {str(a.get_object()["/A"]["/URI"]) for p in reader.pages for a in p.get("/Annots", [])}
+    expected_links = {r["url"] for r in module.REFERENCE_CANDIDATES if "bibliography" in r}
+    assert links == expected_links
+    assert len(links) == 5
+    assert payload["submission_ready"] is False
+    assert payload["send_now"] is False
+
+
+def test_bibliography_cannot_backdate_review_or_export_unreviewed_candidates():
+    pytest.importorskip("reportlab")
+    module = load_module()
+    payload = bibliography_payload(module)
+    payload["generated_utc"] = AS_OF_UTC
+    with pytest.raises(module.PacketError, match="not available as of"):
+        module.render_references_pdf(payload)
+    payload["generated_utc"] = "2026-09-09T06:00:00Z"
+    payload["reference_candidates"] = [r for r in module.REFERENCE_CANDIDATES if "bibliography" not in r]
+    with pytest.raises(module.PacketError, match="No reviewed"):
+        module.render_references_pdf(payload)
+
+
+@pytest.mark.parametrize("url", [
+    "http://example.org/source", "file:///C:/private.txt", "https://user:secret@example.org/source",
+    "https://example.org/source?token=secret", "https://example.org/source#private", "https:///missing-host",
+])
+def test_bibliography_rejects_nonpublic_links(url):
+    pytest.importorskip("reportlab")
+    module = load_module()
+    payload = bibliography_payload(module)
+    selected = next(r for r in module.REFERENCE_CANDIDATES if "bibliography" in r)
+    payload["reference_candidates"] = [{**selected, "url": url}]
+    with pytest.raises(module.PacketError, match="public HTTPS"):
+        module.render_references_pdf(payload)
+
+
+def test_bibliography_rejects_relationship_assertion():
+    pytest.importorskip("reportlab")
+    module = load_module()
+    payload = bibliography_payload(module)
+    selected = next(r for r in module.REFERENCE_CANDIDATES if "bibliography" in r)
+    payload["reference_candidates"] = [{**selected, "relationship_claimed": True}]
+    with pytest.raises(module.PacketError, match="without relationship claims"):
+        module.render_references_pdf(payload)
+
+
+def test_bibliography_option_checks_exact_bytes_and_does_not_unlock(tmp_path, monkeypatch):
+    pytest.importorskip("reportlab")
+    module = load_module()
+    linked_watcher(module, tmp_path, checked_utc="2026-09-09T06:00:00Z")
+    module.OUTPUT_JSON = tmp_path / "packet.json"
+    module.OUTPUT_MD = tmp_path / "packet.md"
+    module.OUTPUT_REFERENCES_PDF = tmp_path / "LumenCoreGenesisReferences.pdf"
+    monkeypatch.setattr(sys, "argv", ["packet", "--as-of-utc", "2026-09-09T06:00:00Z", "--references-pdf"])
+    assert module.main() == 0
+    payload = json.loads(module.OUTPUT_JSON.read_text())
+    assert payload["submission_ready"] is False
+    assert payload["external_action_count"] == 0
+    monkeypatch.setattr(sys, "argv", ["packet", "--check", "--references-pdf"])
+    assert module.main() == 0
+    module.OUTPUT_REFERENCES_PDF.write_bytes(b"altered")
+    with pytest.raises(module.PacketError, match="References PDF is missing or stale"):
+        module.main()
+    assert module.OUTPUT_REFERENCES_PDF.read_bytes() == b"altered"
+
+
+def test_bibliography_citation_is_bound_into_existing_control_hash(monkeypatch):
+    module = load_module()
+    before = module.build_packet(as_of_utc=AS_OF_UTC)
+    changed = json.loads(json.dumps(module.REFERENCE_CANDIDATES))
+    next(r for r in changed if "bibliography" in r)["bibliography"]["citation"] += " revised"
+    monkeypatch.setattr(module, "REFERENCE_CANDIDATES", changed)
+    after = module.build_packet(as_of_utc=AS_OF_UTC)
+    assert before["control_sha256"] != after["control_sha256"]
+    assert after["send_now"] is False

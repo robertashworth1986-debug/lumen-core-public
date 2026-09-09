@@ -9,11 +9,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import re
 import sys
 import zipfile
 from datetime import datetime, timedelta, timezone
+from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -27,6 +29,7 @@ GUIDE_PATH = SOURCE_DIR / "Pitch-Stage-Key-Questions.docx"
 WATCH_PATH = ROOT / "out" / "grants" / "doe_fy26_watch.json"
 OUTPUT_JSON = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.json"
 OUTPUT_MD = SPRINT_DIR / "DOE_FY26_GENESIS_PHASE1_PITCH_PACKET_2026-07-29.md"
+OUTPUT_REFERENCES_PDF = ROOT / "output/pdf/doe_genesis/LumenCoreGenesisReferences.pdf"
 SMOKE_RECEIPT_PATH = ROOT / "out/doe_genesis_simulation/document_lineage_smoke_20260908/receipt.json"
 TOPIC_QA_PATH = SOURCE_DIR / "Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx"
 TOPIC_QA_SHA256 = "1A3771B114A52632DA6C974553B4AEB5235A87142E72156A35D8BB8C34D444E3"
@@ -87,6 +90,12 @@ REFERENCE_CANDIDATES = [
         "url": "https://pubs.rsc.org/en/content/articlehtml/2023/dd/d3dd00166k",
         "use": "candidate distributed-instrument orchestration baseline",
         "relationship_claimed": False,
+        "bibliography": {
+            "citation": "D. Guevarra et al. Orchestrating nimble experiments across interconnected labs. Digital Discovery 2 (2023), 1806-1812. DOI: 10.1039/D3DD00166K.",
+            "checked_utc": "2026-09-09T05:29:06Z",
+            "scope": "HELAO-async is the proposed distributed-workflow comparison, not an implemented LumenCore integration.",
+            "retrieval_note": "Publisher search extraction and citation metadata read; direct HTML fetch returned 403.",
+        },
     },
     {
         "name": "NIST modular and autonomous laboratory ecosystem",
@@ -97,12 +106,54 @@ REFERENCE_CANDIDATES = [
         ),
         "use": "standards landscape and prior-system boundary",
         "relationship_claimed": False,
+        "bibliography": {
+            "citation": "National Institute of Standards and Technology. Development of Standards to Support a Modular and Autonomous Laboratory Ecosystem. Project page, updated September 11, 2025.",
+            "checked_utc": "2026-09-09T05:29:06Z",
+            "scope": "Context for laboratory interfaces, data management and model integration; not a certification or endorsement.",
+            "retrieval_note": "Official NIST project page read.",
+        },
     },
     {
         "name": "NREL autonomous experimentation",
         "url": "https://www.nrel.gov/materials-science/autonomous-experimentation",
         "use": "application context and customer-discovery reference",
         "relationship_claimed": False,
+    },
+    {
+        "name": "Bluesky document model",
+        "url": "https://blueskyproject.io/bluesky/main/documents.html",
+        "use": "existing run, descriptor, event and stop lineage for the orchestration baseline",
+        "relationship_claimed": False,
+        "bibliography": {
+            "citation": "Bluesky project. Documents. Official Bluesky documentation, development branch.",
+            "checked_utc": "2026-09-09T05:29:06Z",
+            "scope": "Documents baseline-native metadata and linked run records; logging and provenance are not treated as new inventions.",
+            "retrieval_note": "Official documentation read; this live documentation is not the pinned simulation package version.",
+        },
+    },
+    {
+        "name": "MLflow experiment tracking",
+        "url": "https://mlflow.org/docs/latest/ml/tracking/",
+        "use": "proposed component comparison for experiment parameters, metrics and artifacts",
+        "relationship_claimed": False,
+        "bibliography": {
+            "citation": "MLflow project. MLflow Tracking. Official MLflow documentation.",
+            "checked_utc": "2026-09-09T05:29:06Z",
+            "scope": "Reference for experiment tracking; comparative integration and scoring remain proposed.",
+            "retrieval_note": "Official documentation read.",
+        },
+    },
+    {
+        "name": "Open Policy Agent",
+        "url": "https://www.openpolicyagent.org/docs",
+        "use": "proposed policy-decision component baseline, separate from caller-side enforcement",
+        "relationship_claimed": False,
+        "bibliography": {
+            "citation": "Open Policy Agent project. Open Policy Agent (OPA). Official documentation.",
+            "checked_utc": "2026-09-09T05:29:06Z",
+            "scope": "OPA separates policy decisions from enforcement; the proposed mediator must demonstrate added value beyond a configured policy engine.",
+            "retrieval_note": "Official documentation read.",
+        },
     },
 ]
 EVIDENCE_FILES = [
@@ -1175,10 +1226,80 @@ def write_outputs(payload: dict[str, Any]) -> None:
     OUTPUT_MD.write_text(render_markdown(payload), encoding="utf-8")
 
 
+def render_references_pdf(payload: dict[str, Any]) -> bytes:
+    """Render only reviewed public references, never the private pitch context."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer
+
+    as_of = parse_utc(payload["generated_utc"], "generated_utc")
+    references = []
+    for item in payload["reference_candidates"]:
+        entry = item.get("bibliography")
+        if entry is None:
+            continue
+        checked = parse_utc(entry["checked_utc"], "reference checked_utc")
+        if checked > as_of:
+            raise PacketError("Bibliography review is not available as of packet time")
+        url = urlsplit(item["url"])
+        if (url.scheme != "https" or not url.netloc or url.username or url.password
+                or url.query or url.fragment or item["relationship_claimed"] is not False):
+            raise PacketError("Bibliography requires public HTTPS references without relationship claims")
+        references.append((item, entry, checked.date().isoformat()))
+    if not references:
+        raise PacketError("No reviewed bibliography references")
+
+    buffer = io.BytesIO()
+    document = SimpleDocTemplate(
+        buffer, pagesize=letter, leftMargin=48, rightMargin=48,
+        topMargin=44, bottomMargin=42, title="LumenCore Genesis Bibliography and References Cited",
+        author="LumenCore", subject="Proposed Autonomous Experiment Assurance Plane: public references",
+        invariant=1, pageCompression=1,
+    )
+    styles = {
+        "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=18, leading=22, spaceAfter=9),
+        "sub": ParagraphStyle("sub", fontName="Helvetica", fontSize=10, leading=14, spaceAfter=10),
+        "cite": ParagraphStyle("cite", fontName="Helvetica-Bold", fontSize=9.5, leading=13, spaceAfter=3),
+        "body": ParagraphStyle("body", fontName="Helvetica", fontSize=9, leading=12, spaceAfter=3),
+        "url": ParagraphStyle("url", fontName="Helvetica", fontSize=8, leading=11, textColor=colors.HexColor("#135A65"), spaceAfter=4),
+    }
+    story = [
+        Paragraph("LumenCore", styles["title"]),
+        Paragraph("Bibliography &amp; References Cited", styles["sub"]),
+        Paragraph("Proposed Autonomous Experiment Assurance Plane<br/>DOE FY26 Phase I - Genesis Mission | Topic 4", styles["sub"]),
+        Paragraph("Selected public sources for the proposed research context and named baselines. These references do not establish LumenCore novelty, measured superiority, laboratory deployment, or endorsement by the cited organizations.", styles["body"]),
+        Spacer(1, 10),
+    ]
+    for index, (item, entry, checked_date) in enumerate(references, 1):
+        url_text = escape(item["url"], quote=True)
+        story.append(KeepTogether([
+            Paragraph(f"{index}. {escape(entry['citation'])}", styles["cite"]),
+            Paragraph(f'<link href="{url_text}">{url_text}</link>', styles["url"]),
+            Paragraph(escape(entry["scope"]), styles["body"]),
+            Paragraph(f"Source reviewed {checked_date}.", styles["body"]),
+            Spacer(1, 8),
+        ]))
+
+    def footer(canvas, doc):
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#555555"))
+        canvas.drawString(48, 25, "Bibliography only | No partner, award or validation claim")
+        canvas.drawRightString(letter[0] - 48, 25, str(doc.page))
+
+    document.build(story, onFirstPage=footer, onLaterPages=footer)
+    result = buffer.getvalue()
+    if not result.startswith(b"%PDF-") or len(result) > 5_000_000:
+        raise PacketError("Bibliography PDF violates format or size constraint")
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--as-of-utc")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--references-pdf", action="store_true",
+                        help="Also build/check the optional public references PDF; never upload it.")
     args = parser.parse_args()
 
     as_of_utc = args.as_of_utc
@@ -1187,6 +1308,7 @@ def main() -> int:
     payload = build_packet(as_of_utc=as_of_utc)
     rendered_json = json.dumps(payload, indent=2, ensure_ascii=True) + "\n"
     rendered_md = render_markdown(payload)
+    references_pdf = render_references_pdf(payload) if args.references_pdf else None
     if args.check:
         if not OUTPUT_JSON.is_file() or not OUTPUT_MD.is_file():
             raise PacketError("Generated outputs are missing")
@@ -1194,8 +1316,16 @@ def main() -> int:
             raise PacketError("JSON output is stale")
         if OUTPUT_MD.read_text(encoding="utf-8") != rendered_md:
             raise PacketError("Markdown output is stale")
+        if references_pdf is not None and (
+            not OUTPUT_REFERENCES_PDF.is_file()
+            or OUTPUT_REFERENCES_PDF.read_bytes() != references_pdf
+        ):
+            raise PacketError("References PDF is missing or stale")
     else:
         write_outputs(payload)
+        if references_pdf is not None:
+            OUTPUT_REFERENCES_PDF.parent.mkdir(parents=True, exist_ok=True)
+            OUTPUT_REFERENCES_PDF.write_bytes(references_pdf)
     print(
         json.dumps(
             {
@@ -1206,6 +1336,8 @@ def main() -> int:
                 "control_sha256": payload["control_sha256"],
                 "output_json": str(OUTPUT_JSON),
                 "output_md": str(OUTPUT_MD),
+                "references_pdf": str(OUTPUT_REFERENCES_PDF) if references_pdf is not None else None,
+                "references_pdf_sha256": hashlib.sha256(references_pdf).hexdigest() if references_pdf is not None else None,
             },
             indent=2,
         )
