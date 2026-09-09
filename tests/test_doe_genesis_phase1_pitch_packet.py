@@ -177,6 +177,95 @@ def test_topic_qa_is_control_bound_without_clearing_submission_gates(monkeypatch
     assert gate["state"] == "DOMAIN_CAPABILITY_OR_CREDIBLE_PLAN_REQUIRED"
 
 
+def test_general_qa_requires_reviewed_bytes_and_observation_time(tmp_path):
+    module = load_module()
+    historical = module.general_qa_snapshot(module.parse_utc(AS_OF_UTC, "test"))
+    assert historical["status"] == "NOT_AVAILABLE_AS_OF"
+    assert historical["findings"] == []
+    at = module.parse_utc(module.GENERAL_QA_REVIEWED_UTC, "test")
+    verified = module.general_qa_snapshot(at)
+    assert verified["status"] == "SOURCE_BOUND_MANUAL_REVIEW"
+    assert verified["sha256"] == module.GENERAL_QA_SHA256
+    assert verified["sheet"] == "General Q&As"
+    assert {f["cells"] for f in verified["findings"]} == {
+        "C107:D109", "C111:D113", "C122:D122", "C176:D176"}
+    module.GENERAL_QA_PATH = tmp_path / "general.xlsx"
+    assert module.general_qa_snapshot(at)["findings"] == []
+    module.GENERAL_QA_PATH.write_bytes(b"altered source")
+    assert module.general_qa_snapshot(at)["status"] == "MISSING_OR_CHANGED_REVIEW_REQUIRED"
+
+
+def test_registration_rules_separate_pitch_full_application_and_award(tmp_path):
+    module = load_module()
+    at = module.GENERAL_QA_REVIEWED_UTC
+    linked_watcher(module, tmp_path, checked_utc=at)
+    payload = module.build_packet(as_of_utc=at)
+    review = payload["registration_stage_review"]
+    assert review["status"] == "SOURCE_BOUND_STAGE_GUIDANCE_NOT_APPLICANT_VERIFICATION"
+    assert review["sam_uei_required_for_pitch"] is False
+    assert review["applicant_registration_verified"] is False
+    stages = {s["stage"]: s for s in review["stages"]}
+    assert set(stages) == {"PITCH", "INVITED_FULL_APPLICATION", "AWARD_AND_PROJECT"}
+    assert "not required for the pitch" in stages["PITCH"]["rule"]
+    assert "SBA Company Registry" in stages["INVITED_FULL_APPLICATION"]["rule"]
+    assert "at award" in stages["AWARD_AND_PROJECT"]["rule"]
+    gate = next(g for g in payload["open_gates"] if g["gate"] == "registrations")
+    assert gate["applies_to_stage"] == "PITCH"
+    assert "AMP access" in gate["required_fact"]
+    assert "active SAM/UEI" not in gate["required_fact"]
+    assert "not a pitch-stage disqualifier" in gate["required_fact"]
+    for key in ("submission_ready", "send_now", "portal_submit_allowed_without_human",
+                "autonomous_certification_allowed", "autonomous_upload_allowed"):
+        assert payload[key] is False
+    assert payload["external_action_count"] == 0
+    assert len(payload["pitch_sections"]) == 4
+    assert all(s["within_limit"] for s in payload["pitch_sections"])
+    rendered = module.render_markdown(payload)
+    assert rendered.index("## Registration Stages") < rendered.index("## Bounded Pitch Draft")
+    for stage in stages.values():
+        assert stage["rule"] in rendered
+    assert module.GENERAL_QA_URL in rendered
+    assert "General Q&As!C111:D113" in rendered
+
+
+@pytest.mark.parametrize("state", ["historical", "missing", "changed"])
+def test_unverified_registration_source_does_not_grant_pitch_exception(tmp_path, state):
+    module = load_module()
+    at = AS_OF_UTC if state == "historical" else module.GENERAL_QA_REVIEWED_UTC
+    if state != "historical":
+        linked_watcher(module, tmp_path, checked_utc=at)
+        module.GENERAL_QA_PATH = tmp_path / "unverified.xlsx"
+        if state == "changed":
+            module.GENERAL_QA_PATH.write_bytes(b"different guidance")
+    payload = module.build_packet(as_of_utc=at)
+    review = payload["registration_stage_review"]
+    assert review["status"] == "STAGE_GUIDANCE_REVIEW_REQUIRED"
+    assert review["sam_uei_required_for_pitch"] is None
+    assert review["stages"] == []
+    assert review["applicant_registration_verified"] is False
+    gate = next(g for g in payload["open_gates"] if g["gate"] == "registrations")
+    assert gate["state"] == "STAGE_GUIDANCE_AND_PORTAL_REVIEW_REQUIRED"
+    assert "not a pitch-stage disqualifier" not in gate["required_fact"]
+    assert payload["submission_ready"] is False
+    assert payload["send_now"] is False
+
+
+def test_registration_source_and_derived_stages_are_control_bound(tmp_path, monkeypatch):
+    module = load_module()
+    at = module.GENERAL_QA_REVIEWED_UTC
+    linked_watcher(module, tmp_path, checked_utc=at)
+    before = module.build_packet(as_of_utc=at)
+    module.GENERAL_QA_PATH = tmp_path / "missing.xlsx"
+    after = module.build_packet(as_of_utc=at)
+    assert before["control_sha256"] != after["control_sha256"]
+    changed = module.registration_stage_review(after["general_qa_review"])
+    changed["boundary"] += " Additional review required."
+    monkeypatch.setattr(module, "registration_stage_review", lambda qa: changed)
+    altered = module.build_packet(as_of_utc=at)
+    assert after["control_sha256"] != altered["control_sha256"]
+    assert altered["submission_ready"] is False
+
+
 def test_packet_preserves_current_evidence_limits():
     module = load_module()
     payload = module.build_packet(as_of_utc=AS_OF_UTC)
@@ -233,7 +322,10 @@ def test_markdown_names_every_open_gate_and_refuses_false_claims():
     assert "not a claim that LumenCore already operates a laboratory" in rendered
     assert "no relationship claimed" in rendered
     assert "FOUNDER_CONFIRMATION_REQUIRED" in rendered
-    assert "DIRECT_PORTAL_EVIDENCE_REQUIRED" in rendered
+    assert "STAGE_GUIDANCE_AND_PORTAL_REVIEW_REQUIRED" in rendered
+    for gate in payload["open_gates"]:
+        assert gate["state"] in rendered
+        assert gate["required_fact"] in rendered
     assert "HUMAN_REVIEW_REQUIRED" in rendered
     assert "TRUTHFUL_DISCLOSURE_REQUIRED" in rendered
     assert "Generative-AI use must be truthfully disclosed" in rendered

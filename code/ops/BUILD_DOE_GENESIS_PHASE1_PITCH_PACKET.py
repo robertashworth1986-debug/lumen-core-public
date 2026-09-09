@@ -38,6 +38,13 @@ TOPIC_QA_URL = (
     "https://sbir-sttr.connectwerx.org/wp-content/uploads/2026/09/"
     "Phase-I-Genesis-Webinars-Topics-QA-Resource_v3.xlsx"
 )
+GENERAL_QA_PATH = SOURCE_DIR / "Phase-I-Genesis-Webinars-General-QA-Resource_v2.xlsx"
+GENERAL_QA_SHA256 = "0AFEAF0A1C3BC54439C8A97A50D6B76684DE253210B8D65DCD9735A4627B0E26"
+GENERAL_QA_REVIEWED_UTC = "2026-09-09T20:29:16Z"
+GENERAL_QA_URL = (
+    "https://sbir-sttr.connectwerx.org/wp-content/uploads/2026/08/"
+    "Phase-I-Genesis-Webinars-General-QA-Resource_v2.xlsx"
+)
 
 SCHEMA = "lumencore.doe_genesis_phase1_pitch_packet.v1"
 EXPECTED_GUIDE_SHA256 = (
@@ -599,6 +606,67 @@ def topic_qa_snapshot(as_of: datetime) -> dict[str, Any]:
             ]}
 
 
+def general_qa_snapshot(as_of: datetime) -> dict[str, Any]:
+    # Stage-specific exceptions require the exact manually reviewed source bytes.
+    base = {"source_url": GENERAL_QA_URL, "reviewed_utc": GENERAL_QA_REVIEWED_UTC,
+            "sheet": "General Q&As", "published_update_date": "2026-08-31"}
+    if as_of < parse_utc(GENERAL_QA_REVIEWED_UTC, "general QA review"):
+        return {**base, "status": "NOT_AVAILABLE_AS_OF", "findings": []}
+    if not GENERAL_QA_PATH.is_file() or sha256_file(GENERAL_QA_PATH) != GENERAL_QA_SHA256:
+        return {**base, "status": "MISSING_OR_CHANGED_REVIEW_REQUIRED", "findings": []}
+    return {**base, "status": "SOURCE_BOUND_MANUAL_REVIEW",
+            "sha256": GENERAL_QA_SHA256,
+            "source_path": GENERAL_QA_PATH.relative_to(ROOT).as_posix(),
+            "findings": [
+                {"cells": "C107:D109", "finding": "SAM completion and a UEI are not prerequisites for the pitch; complete them before an invited full application."},
+                {"cells": "C111:D113", "finding": "A pending SAM renewal or lapsed registration does not by itself prevent a pitch. Current SAM and a UEI are needed for the full application."},
+                {"cells": "C122:D122", "finding": "A company being formed may pitch before all registrations are obtained; required company registrations accompany the full application."},
+                {"cells": "C176:D176", "finding": "The topic and prime small business must remain the same between pitch and full application."},
+            ]}
+
+
+def registration_stage_review(qa: dict[str, Any]) -> dict[str, Any]:
+    base = {
+        "source_review_status": qa["status"],
+        "source_url": GENERAL_QA_URL,
+        "applicant_registration_verified": False,
+        "boundary": (
+            "This separates official stage requirements; it does not verify this "
+            "applicant's registration, eligibility, company identity or portal access. "
+            "Do not invent identifiers, bypass mandatory fields, change the prime, "
+            "renew an account or certify unknown facts. Resolve any conflicting "
+            "live portal requirement before submitting."
+        ),
+    }
+    if qa["status"] != "SOURCE_BOUND_MANUAL_REVIEW" or qa.get("sha256") != GENERAL_QA_SHA256:
+        return {**base, "status": "STAGE_GUIDANCE_REVIEW_REQUIRED",
+                "sam_uei_required_for_pitch": None, "stages": []}
+    return {**base, "status": "SOURCE_BOUND_STAGE_GUIDANCE_NOT_APPLICANT_VERIFICATION",
+            "sam_uei_required_for_pitch": False,
+            "stages": [
+                {
+                    "stage": "PITCH",
+                    "rule": "Current SAM registration and a UEI are not required for the pitch. Confirm AMP access, truthful company identity and existing pitch count; complete required fields without invented identifiers and obtain final review and approval.",
+                    "source_url": GENERAL_QA_URL,
+                    "source_locator": "General Q&As!C107:D113; C122:D122; official hub How to Apply and pitch-count FAQ",
+                    "additional_source_url": OFFICIAL_SOURCES["opportunity"],
+                },
+                {
+                    "stage": "INVITED_FULL_APPLICATION",
+                    "rule": "Complete current SAM registration and a UEI before the invited full application. Verify all required company registrations, including SBA Company Registry and the DOE application account, against current full-application instructions.",
+                    "source_url": GENERAL_QA_URL,
+                    "source_locator": "General Q&As!C107:D113; C122:D122; DOE required registrations",
+                    "additional_source_url": OFFICIAL_SOURCES["registrations"],
+                },
+                {
+                    "stage": "AWARD_AND_PROJECT",
+                    "rule": "Core small-business eligibility must be met at award. The proposed SBIR PI must meet primary-employment rules at award and throughout the project; domestic R&D and Phase I workshare requirements still apply.",
+                    "source_url": OFFICIAL_SOURCES["eligibility"],
+                    "source_locator": "Core eligibility and SBIR Specific Requirements",
+                },
+            ]}
+
+
 def development_smoke_snapshot(as_of: datetime) -> dict[str, Any]:
     if not SMOKE_RECEIPT_PATH.is_file():
         return {"status": "NOT_AVAILABLE", "full_protocol_executed": False}
@@ -714,6 +782,9 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
     evidence = build_evidence_snapshot()
     development_smoke = development_smoke_snapshot(as_of)
     pitch_sections = build_pitch_sections(development_smoke)
+    general_qa = general_qa_snapshot(as_of)
+    registration_review = registration_stage_review(general_qa)
+    registration_guidance_verified = registration_review["sam_uei_required_for_pitch"] is False
 
     open_gates = [
         {
@@ -740,10 +811,18 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         },
         {
             "gate": "registrations",
-            "state": "DIRECT_PORTAL_EVIDENCE_REQUIRED",
+            "applies_to_stage": "PITCH",
+            "state": ("DIRECT_PORTAL_EVIDENCE_REQUIRED" if registration_guidance_verified
+                      else "STAGE_GUIDANCE_AND_PORTAL_REVIEW_REQUIRED"),
             "required_fact": (
-                "active SAM/UEI, SBA Company Registry, and DOE SBIR/STTR "
-                "Application Hub registration"
+                "Verify AMP access, company identity, existing pitch count and truthful "
+                "completion of current required fields. Incomplete SAM/UEI is not a "
+                "pitch-stage disqualifier under the reviewed Genesis Q&A; full-application "
+                "registration obligations remain open."
+            ) if registration_guidance_verified else (
+                "Re-review the official Genesis stage-specific registration guidance "
+                "and current AMP fields; no verified pitch-stage exception is available "
+                "from this packet's source snapshot."
             ),
         },
         {
@@ -921,7 +1000,7 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "blocking every command to manufacture a perfect containment score",
             "repository benchmark counts presented as laboratory validation",
             "invented partnerships, deployments, customers, revenue, capital, or DOE experience",
-            "unresolved PI employment, workshare, ownership, registration, or certification gates",
+            "false or unsupported PI, workshare, ownership, stage-specific registration, or certification statements",
             "failure to disclose generative-AI assistance in an eventual submission",
             "accelerated-discovery claims without direct measurement",
         ],
@@ -966,6 +1045,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
         "official_sources": OFFICIAL_SOURCES,
         "official_pitch_guide": guide,
         "topic_qa_review": topic_qa_snapshot(as_of),
+        "general_qa_review": general_qa,
+        "registration_stage_review": registration_review,
         "pitch_sections": pitch_sections,
         "founder_review_draft": founder_review_draft(),
         "proposed_phase_i_protocol": proposed_protocol,
@@ -988,9 +1069,10 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "authority to sign in, certify, upload, or submit."
         ),
         "safest_next_action": (
-            "Resolve the company, PI, registration, laboratory-domain, and "
-            "commercialization facts; then red-team the bounded pitch and "
-            "obtain exact action-time approval before any portal submission."
+            "Review the source-bound registration stages, verify AMP access and "
+            "company/pitch-count facts, and review the proposed PI, eligibility, "
+            "laboratory-domain and commercialization statements. Keep later-stage "
+            "obligations distinct; obtain exact action-time approval before submission."
         ),
     }
     payload["control_sha256"] = canonical_sha256(
@@ -998,6 +1080,8 @@ def build_packet(*, as_of_utc: str | None = None) -> dict[str, Any]:
             "official_state": payload["official_state"],
             "official_pitch_guide": payload["official_pitch_guide"],
             "topic_qa_review": payload["topic_qa_review"],
+            "general_qa_review": payload["general_qa_review"],
+            "registration_stage_review": payload["registration_stage_review"],
             "pitch_sections": payload["pitch_sections"],
             "founder_review_draft": payload["founder_review_draft"],
             "proposed_phase_i_protocol": payload["proposed_phase_i_protocol"],
@@ -1040,6 +1124,17 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "- The optional references PDF must be print-capable, unencrypted, at most 5 MB, and use no special filename characters.",
         "- Generative-AI use must be truthfully disclosed in the pitch and any invited full application.",
         "",
+    ]
+    registration = payload["registration_stage_review"]
+    lines.extend(["## Registration Stages", "", f"Status: `{registration['status']}`", ""])
+    for stage in registration["stages"]:
+        lines.extend([f"- **{stage['stage']}**: {stage['rule']}",
+                      f"  Source: [{stage['source_locator']}]({stage['source_url']})"])
+        if stage.get("additional_source_url"):
+            lines.append(f"  Additional source: {stage['additional_source_url']}")
+    if not registration["stages"]:
+        lines.append("Stage guidance is unverified in this snapshot; re-review the official source before relying on a registration exception.")
+    lines.extend(["", registration["boundary"], "",
         "## Fit Decision",
         "",
         payload["fit_basis"],
@@ -1050,7 +1145,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "",
         "## Bounded Pitch Draft",
         "",
-    ]
+    ])
     title_by_id = {
         "summary_topic_mission_alignment": "Summary, Topic, and Mission Alignment",
         "technical_promise": "Technical Promise",
@@ -1137,6 +1232,15 @@ def render_markdown(payload: dict[str, Any]) -> str:
         lines.append(f"- {finding['finding']} (`{qa['sheet']}!{finding['cells']}`)")
     if "sha256" in qa:
         lines.append(f"\nReviewed workbook SHA-256: `{qa['sha256']}`")
+
+    general_qa = payload["general_qa_review"]
+    lines.extend(["", "## General Guidance Review", "",
+                  f"Status: `{general_qa['status']}`",
+                  f"Source: [General Q&As, updated {general_qa['published_update_date']}]({general_qa['source_url']})", ""])
+    for finding in general_qa["findings"]:
+        lines.append(f"- {finding['finding']} (`{general_qa['sheet']}!{finding['cells']}`)")
+    if "sha256" in general_qa:
+        lines.append(f"\nReviewed workbook SHA-256: `{general_qa['sha256']}`")
 
     smoke = payload["development_integration_smoke"]
     lines.extend(["", "## Development Integration Smoke", "",
