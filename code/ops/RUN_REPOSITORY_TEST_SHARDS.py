@@ -3,18 +3,28 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_DIR = ROOT / "tests"
 DEFAULT_FAST_SHARD_COUNT = 4
 DEFAULT_TIMEOUT_SECONDS = 600
+TEST_ENVIRONMENT_POLICY = "runtime_allowlist_v1"
+TEST_ENVIRONMENT_KEYS = frozenset({
+    "path", "pathext", "systemroot", "windir", "comspec",
+    "temp", "tmp", "tmpdir", "home", "userprofile", "homedrive", "homepath",
+    "appdata", "localappdata", "programdata", "programfiles", "programfiles(x86)",
+    "programw6432", "allusersprofile", "number_of_processors",
+    "processor_architecture", "pythonpath", "pythonhome", "virtual_env",
+    "lang", "lc_all", "lc_ctype", "tz",
+})
 ISOLATED_TEST_PATHS = {
     "tests/test_locked_source_baseline_replay_sweep.py",
 }
@@ -122,16 +132,26 @@ def pytest_command(shard: dict[str, Any]) -> list[str]:
     ]
 
 
+def build_test_environment(parent: Mapping[str, str] | None = None) -> dict[str, str]:
+    # Keep runtime paths (including Windows SystemRoot), not arbitrary credentials.
+    source = os.environ if parent is None else parent
+    return {key: value for key, value in source.items()
+            if key.casefold() in TEST_ENVIRONMENT_KEYS}
+
+
 def run_shard(shard: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
     started_utc = now_utc()
     started = time.monotonic()
     timed_out = False
+    child_environment = build_test_environment()
     try:
         completed = subprocess.run(
             pytest_command(shard),
             cwd=ROOT,
             check=False,
             timeout=timeout_seconds,
+            env=child_environment,
+            stdin=subprocess.DEVNULL,
         )
         exit_code = completed.returncode
     except subprocess.TimeoutExpired:
@@ -150,6 +170,8 @@ def run_shard(shard: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
         "timed_out": timed_out,
         "exit_code": exit_code,
         "passed": exit_code == 0,
+        "environment_policy": TEST_ENVIRONMENT_POLICY,
+        "inherited_environment_variable_count": len(child_environment),
     }
 
 
