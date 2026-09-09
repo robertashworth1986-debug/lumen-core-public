@@ -292,6 +292,25 @@ and [Win32_Process](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov
 - Fully host-local source generation for every SLO check. Shipping stale workstation receipts to a server cannot prove uptime or current provider reachability.
 - Controlled ownership transfer, retention/backup restore, sustained monitoring and independent acceptance.
 
+### Scheduled Task Definition Checks
+
+The Windows monitor verifier requires each named task to be unique in the queried
+inventory, in the root task folder, with exactly one `MSFT_TaskExecAction`. An
+approved first action cannot excuse additional actions. Missing or malformed
+action metadata blocks verification. The native query retains task cardinality
+without copying extra command arguments into the verification receipt.
+
+Exactly two enabled trigger types are permitted: one logon trigger and one time
+trigger. The recovery interval and duration must match on that same time trigger;
+values split across triggers, extra triggers and disabled triggers are rejected.
+The installer uses the root task path explicitly and validates action cardinality
+and the trigger set before any requested start. These code changes do not modify
+an installed task or restart a monitor. Process identity, receipt freshness,
+independent review and economic gates remain separate and mandatory.
+
+Primary API references: [scheduled task actions](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskaction)
+and [task definitions and paths](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/get-scheduledtask).
+
 ## Bounded Migration Sequence
 
 1. Restore or select the legitimate configured deployment connection privately. Verify the existing host identity without disabling SSH verification. Use a read-only inventory before proposing changes: operating system, Python/dependency versions, free capacity, time service, current service names/states and the intended stack root. Do not print environment values or credential contents.

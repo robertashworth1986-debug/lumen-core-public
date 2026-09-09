@@ -100,17 +100,22 @@ def run_powershell_json(script: str) -> Any:
 def query_tasks(task_names: list[str]) -> list[dict[str, Any]]:
     names = ",".join("'" + name.replace("'", "''") + "'" for name in task_names)
     script = f"""
+$ErrorActionPreference = 'Stop'
 $names = @({names})
+$inventory = @(Get-ScheduledTask -ErrorAction Stop)
 $rows = foreach ($name in $names) {{
-  $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-  if ($null -eq $task) {{
+  $matches = @($inventory | Where-Object {{ $_.TaskName -eq $name }})
+  if ($matches.Count -eq 0) {{
     [pscustomobject]@{{ task_name=$name; registered=$false }}
     continue
   }}
-  $action = @($task.Actions)[0]
+  foreach ($task in $matches) {{
+  $actions = @($task.Actions)
+  $action = if ($actions.Count -eq 1) {{ $actions[0] }} else {{ $null }}
   $triggers = @($task.Triggers | ForEach-Object {{
     [pscustomobject]@{{
       type = [string]$_.CimClass.CimClassName
+      enabled = [bool]$_.Enabled
       repetition_interval_seconds = if ([string]::IsNullOrWhiteSpace([string]$_.Repetition.Interval)) {{
         0
       }} else {{
@@ -125,6 +130,9 @@ $rows = foreach ($name in $names) {{
   }})
   [pscustomobject]@{{
     task_name = $name
+    task_path = [string]$task.TaskPath
+    action_count = $actions.Count
+    action_type = [string]$action.CimClass.CimClassName
     registered = $true
     state = [string]$task.State
     enabled = [bool]$task.Settings.Enabled
@@ -141,6 +149,7 @@ $rows = foreach ($name in $names) {{
     execution_time_limit_seconds = [long][System.Xml.XmlConvert]::ToTimeSpan([string]$task.Settings.ExecutionTimeLimit).TotalSeconds
     start_when_available = [bool]$task.Settings.StartWhenAvailable
     triggers = $triggers
+  }}
   }}
 }}
 @($rows) | ConvertTo-Json -Depth 8 -Compress
@@ -304,25 +313,35 @@ def verify(
             spec.get("recovery_interval_seconds") or settings.get("recovery_interval_seconds") or 0
         )
         actual = actual_tasks.get(task_name, {"registered": False})
-        triggers = list(actual.get("triggers") or [])
-        trigger_types = [str(row.get("type") or "").lower() for row in triggers]
-        recovery_intervals = [int(row.get("repetition_interval_seconds") or 0) for row in triggers]
-        recovery_durations = [int(row.get("repetition_duration_seconds") or 0) for row in triggers]
+        triggers = actual.get("triggers")
+        trigger_shape_valid = isinstance(triggers, list) and all(isinstance(row, dict) for row in triggers)
+        triggers = triggers if trigger_shape_valid else []
+        logon_triggers = [row for row in triggers if row.get("type") == "MSFT_TaskLogonTrigger"]
+        recovery_triggers = [row for row in triggers if row.get("type") == "MSFT_TaskTimeTrigger"]
+        # Both repetition values must belong to the same enabled time trigger.
+        recovery = recovery_triggers[0] if len(recovery_triggers) == 1 else {}
         command_text = f"{actual.get('execute') or ''} {actual.get('arguments') or ''}".lower()
         task_checks = {
             "registered": actual.get("registered") is True,
+            "root_task_path": actual.get("task_path") == "\\",
+            "single_exec_action": type(actual.get("action_count")) is int
+            and actual["action_count"] == 1 and actual.get("action_type") == "MSFT_TaskExecAction",
             "enabled": actual.get("enabled") is True,
             "state_allowed": str(actual.get("state") or "").upper() in ALLOWED_TASK_STATES,
-            "python_action": Path(str(actual.get("execute") or "")).name.lower() == "python.exe",
+            "python_action": ntpath.basename(str(actual.get("execute") or "")).lower() == "python.exe",
             "exact_arguments": str(actual.get("arguments") or "") == expected_arguments,
             "working_directory": Path(str(actual.get("working_directory") or "")).resolve() == ROOT,
             "least_privilege": str(actual.get("run_level") or "").lower() == "limited",
-            "interactive_logon": "interactive" in str(actual.get("logon_type") or "").lower(),
-            "logon_trigger": sum("logontrigger" in value for value in trigger_types) == 1,
+            "interactive_logon": str(actual.get("logon_type") or "").lower() == "interactive",
+            "exact_trigger_set": trigger_shape_valid and len(triggers) == 2
+            and len(logon_triggers) == 1 and len(recovery_triggers) == 1,
+            "logon_trigger": len(logon_triggers) == 1 and logon_triggers[0].get("enabled") is True,
             "periodic_recovery_trigger": (
-                sum("timetrigger" in value for value in trigger_types) == 1
-                and expected_recovery_interval in recovery_intervals
-                and int(settings.get("recovery_duration_days") or 0) * 86400 in recovery_durations
+                recovery.get("enabled") is True
+                and type(recovery.get("repetition_interval_seconds")) is int
+                and recovery["repetition_interval_seconds"] == expected_recovery_interval
+                and type(recovery.get("repetition_duration_seconds")) is int
+                and recovery["repetition_duration_seconds"] == int(settings.get("recovery_duration_days") or 0) * 86400
             ),
             "hidden": actual.get("hidden") is bool(settings.get("hidden")),
             "singleton_task_policy": str(actual.get("multiple_instances") or "") == str(settings.get("multiple_instances") or ""),

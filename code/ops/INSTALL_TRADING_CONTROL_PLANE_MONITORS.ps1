@@ -136,19 +136,28 @@ foreach ($Plan in $TaskPlans) {
         -Settings $Settings `
         -Principal $Principal `
         -Description 'LumenCore fail-closed trading control-plane monitor; no order authority.'
-    Register-ScheduledTask -TaskName $Plan.task_name -InputObject $Task -Force | Out-Null
+    Register-ScheduledTask -TaskPath '\' -TaskName $Plan.task_name -InputObject $Task -Force | Out-Null
 }
 
 $Registered = @()
 foreach ($Plan in $TaskPlans) {
-    $Task = Get-ScheduledTask -TaskName $Plan.task_name -ErrorAction Stop
-    $Action = @($Task.Actions)[0]
+    $Matches = @(Get-ScheduledTask -TaskName $Plan.task_name -ErrorAction Stop)
+    if ($Matches.Count -ne 1 -or [string]$Matches[0].TaskPath -ne '\') {
+        throw "Registered task identity is not unique in the root folder: $($Plan.task_name)"
+    }
+    $Task = $Matches[0]
+    $Actions = @($Task.Actions)
+    if ($Actions.Count -ne 1 -or [string]$Actions[0].CimClass.CimClassName -ne 'MSFT_TaskExecAction') {
+        throw "Registered task must contain exactly one executable action: $($Plan.task_name)"
+    }
+    $Action = $Actions[0]
     $Triggers = @($Task.Triggers)
     $HasLogonTrigger = @($Triggers | Where-Object {
-        $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger'
+        $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled -eq $true
     }).Count -eq 1
     $HasRecoveryTrigger = @($Triggers | Where-Object {
         $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' -and
+        $_.Enabled -eq $true -and
         [int][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Interval).TotalSeconds -eq
             [int]$Plan.recovery_interval_seconds -and
         [long][System.Xml.XmlConvert]::ToTimeSpan([string]$_.Repetition.Duration).TotalSeconds -eq
@@ -161,6 +170,7 @@ foreach ($Plan in $TaskPlans) {
         [string]$Task.Principal.RunLevel -eq 'Limited' -and
         [string]$Task.Settings.MultipleInstances -eq 'IgnoreNew' -and
         [bool]$Task.Settings.Hidden -and
+        $Triggers.Count -eq 2 -and
         $HasLogonTrigger -and
         $HasRecoveryTrigger
     )
@@ -169,6 +179,8 @@ foreach ($Plan in $TaskPlans) {
     }
     $Registered += [ordered]@{
         task_name = $Plan.task_name
+        task_path = [string]$Task.TaskPath
+        action_count = $Actions.Count
         state = [string]$Task.State
         task_mode = [string]$Plan.task_mode
         recovery_interval_seconds = [int]$Plan.recovery_interval_seconds
@@ -181,7 +193,7 @@ foreach ($Plan in $TaskPlans) {
 
 if ($StartNow) {
     foreach ($Plan in $TaskPlans) {
-        Start-ScheduledTask -TaskName $Plan.task_name
+        Start-ScheduledTask -TaskPath '\' -TaskName $Plan.task_name
     }
     $Result.started_now = $true
 }

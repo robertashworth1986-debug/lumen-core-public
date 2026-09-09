@@ -142,6 +142,9 @@ def healthy_task_rows(module, root: Path, specs: list[dict]) -> list[dict]:
     return [
         {
             "task_name": spec["task_name"],
+            "task_path": "\\",
+            "action_count": 1,
+            "action_type": "MSFT_TaskExecAction",
             "registered": True,
             "enabled": True,
             "state": "Running",
@@ -151,9 +154,11 @@ def healthy_task_rows(module, root: Path, specs: list[dict]) -> list[dict]:
             "run_level": "Limited",
             "logon_type": "Interactive",
             "triggers": [
-                {"type": "MSFT_TaskLogonTrigger", "repetition_interval_seconds": 0},
+                {"type": "MSFT_TaskLogonTrigger", "enabled": True,
+                 "repetition_interval_seconds": 0},
                 {
                     "type": "MSFT_TaskTimeTrigger",
+                    "enabled": True,
                     "repetition_interval_seconds": int(spec.get("recovery_interval_seconds") or 300),
                     "repetition_duration_seconds": 3650 * 86400,
                 },
@@ -412,6 +417,69 @@ def test_monitor_identity_rejects_near_matches(monkeypatch, tmp_path, mutation):
     assert result["execution_authorized"] is False
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell query contract")
+@pytest.mark.parametrize("mutation", ["healthy", "extra_action", "duplicate_folder", "missing"])
+def test_native_task_query_preserves_cardinality_and_trigger_pairing(monkeypatch, mutation):
+    module = load_module()
+    native = {
+        "TaskName": "paper-task", "TaskPath": "\\", "State": "Running",
+        "Actions": [{"CimClass": {"CimClassName": "MSFT_TaskExecAction"},
+                     "Execute": "C:\\Python\\python.exe", "Arguments": '"C:\\stack\\paper.py"',
+                     "WorkingDirectory": "C:\\stack"}],
+        "Principal": {"UserId": "fixture", "LogonType": "Interactive", "RunLevel": "Limited"},
+        "Settings": {"Enabled": True, "Hidden": True, "MultipleInstances": "IgnoreNew",
+                     "RestartCount": 999, "RestartInterval": "PT1M", "ExecutionTimeLimit": "PT0S",
+                     "StartWhenAvailable": True},
+        "Triggers": [
+            {"CimClass": {"CimClassName": "MSFT_TaskLogonTrigger"}, "Enabled": True},
+            {"CimClass": {"CimClassName": "MSFT_TaskTimeTrigger"}, "Enabled": True,
+             "Repetition": {"Interval": "PT5M", "Duration": "P3650D"}},
+        ],
+    }
+    inventory = [native]
+    if mutation == "extra_action":
+        native["Actions"].append({"CimClass": {"CimClassName": "MSFT_TaskExecAction"},
+                                  "Execute": "private-marker.exe"})
+    elif mutation == "duplicate_folder":
+        inventory.append({**native, "TaskPath": "\\unapproved\\"})
+    elif mutation == "missing":
+        inventory = []
+    raw_query = module.run_powershell_json
+    fixture_json = json.dumps(inventory).replace("'", "''")
+    prelude = ("function Get-ScheduledTask { param($ErrorAction) "
+               f"foreach ($item in ('{fixture_json}' | ConvertFrom-Json)) {{ $item }} }}\n")
+    monkeypatch.setattr(module, "run_powershell_json", lambda script: raw_query(prelude + script))
+    rows = module.query_tasks(["paper-task"])
+    if mutation == "missing":
+        assert rows == [{"task_name": "paper-task", "registered": False}]
+        return
+    assert len(rows) == (2 if mutation == "duplicate_folder" else 1)
+    assert rows[0]["task_path"] == "\\"
+    assert rows[0]["action_count"] == (2 if mutation == "extra_action" else 1)
+    assert rows[0]["triggers"][1] == {"type": "MSFT_TaskTimeTrigger", "enabled": True,
+        "repetition_interval_seconds": 300, "repetition_duration_seconds": 3650 * 86400}
+    if mutation == "extra_action":
+        assert rows[0]["execute"] == rows[0]["arguments"] == rows[0]["action_type"] == ""
+        assert "private-marker" not in json.dumps(rows)
+    else:
+        assert rows[0]["action_type"] == "MSFT_TaskExecAction"
+    if mutation == "duplicate_folder":
+        assert rows[1]["task_path"] == "\\unapproved\\"
+
+
+def test_duplicate_task_name_across_folders_fails_closed(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    tasks = healthy_task_rows(module, root, specs)
+    tasks.append({**tasks[0], "task_path": "\\unapproved\\"})
+    result = module.verify(reference, task_query=lambda names: tasks,
+                           process_query=lambda: healthy_process_rows(root, specs))
+    assert result["gate_pass"] is False
+    assert result["task_query_error"] == "task_query_failed"
+    assert result["execution_authorized"] is False
+
+
 def test_extra_same_script_owner_blocks_even_when_one_exact_owner_exists(monkeypatch, tmp_path):
     module = load_module()
     reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
@@ -605,3 +673,50 @@ def test_alternate_interpreter_flags_expose_same_script_conflict(monkeypatch, tm
     assert result["gate_pass"] is False
     assert result["tasks"][0]["matching_process_count"] == 1
     assert result["tasks"][0]["conflicting_process_count"] == 1
+
+
+@pytest.mark.parametrize("mutation", [
+    "extra_action", "missing_action_count", "boolean_action_count", "wrong_action_type",
+    "wrong_folder", "missing_folder", "split_recovery_settings", "disabled_recovery",
+    "disabled_logon", "extra_trigger", "unknown_trigger_type", "malformed_triggers",
+])
+def test_unapproved_task_structure_replaces_old_pass(monkeypatch, tmp_path, mutation):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    tasks = healthy_task_rows(module, root, specs)
+    queries = {"task_query": lambda names: tasks,
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    task = tasks[0]
+    if mutation == "extra_action":
+        task["action_count"] = 2
+    elif mutation == "missing_action_count":
+        del task["action_count"]
+    elif mutation == "boolean_action_count":
+        task["action_count"] = True
+    elif mutation == "wrong_action_type":
+        task["action_type"] = "MSFT_TaskComHandlerAction"
+    elif mutation == "wrong_folder":
+        task["task_path"] = "\\unapproved\\"
+    elif mutation == "missing_folder":
+        del task["task_path"]
+    elif mutation == "split_recovery_settings":
+        task["triggers"][0]["repetition_interval_seconds"] = 300
+        task["triggers"][1]["repetition_interval_seconds"] = 301
+    elif mutation == "disabled_recovery":
+        task["triggers"][1]["enabled"] = False
+    elif mutation == "disabled_logon":
+        task["triggers"][0]["enabled"] = False
+    elif mutation == "extra_trigger":
+        task["triggers"].append({"type": "MSFT_TaskBootTrigger", "enabled": True})
+    elif mutation == "unknown_trigger_type":
+        task["triggers"][1]["type"] = "private-marker-MSFT_TaskTimeTrigger"
+    else:
+        task["triggers"] = [None]
+    result = module.verify(reference + timedelta(seconds=1), **queries)
+    assert result["gate_pass"] is False
+    assert result["tasks"][0]["passed"] is False
+    assert result["execution_authorized"] is False
+    assert json.loads(module.OUTPUT_FILE.read_text(encoding="utf-8")) == result
+    assert "private-marker" not in json.dumps(result)
