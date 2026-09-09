@@ -116,7 +116,10 @@ OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES = (
 )
 PROSPECTIVE_ALPHA_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
+    ROOT / "code" / "ops" / "BUILD_PAPER_LEDGER_RECONCILIATION.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_SETTLEMENT_REVIEW.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py",
     PROSPECTIVE_ALPHA_POLICY_FILE,
     PROSPECTIVE_ALPHA_PROTOCOL_FILE,
     CONFIG / "trading_independent_evaluator_acceptance_template_v1.json",
@@ -192,10 +195,19 @@ def prospective_alpha_gate_status(receipt: dict[str, Any]) -> tuple[bool, bool, 
         and receipt.get("gate_pass") is True
         and receipt.get("after_cost") is True
         and receipt.get("prospective") is True
+        and receipt.get("input_processing_valid") is True
         and isinstance(receipt.get("independent_evaluator_validation"), dict)
         and receipt["independent_evaluator_validation"].get("gate_pass") is True
+        and isinstance(receipt.get("canonical_ledger_verification"), dict)
+        and receipt["canonical_ledger_verification"].get("schema") == "paper_canonical_ledger_verification_v1"
+        and receipt["canonical_ledger_verification"].get("gate_pass") is True
+        and isinstance(receipt.get("completed_settlement_review"), dict)
+        and receipt["completed_settlement_review"].get("schema") == "trading_settlement_review_verification_v1"
+        and receipt["completed_settlement_review"].get("status") == "COMPLETED_SETTLEMENT_REVIEW_ARTIFACTS_BOUND"
+        and receipt["completed_settlement_review"].get("gate_pass") is True
         and receipt.get("execution_authorized") is False
         and receipt.get("capital_movement_allowed") is False
+        and receipt.get("public_performance_claim_allowed") is False
     )
     return passed, current, detail
 

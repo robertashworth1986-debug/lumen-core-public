@@ -28,6 +28,7 @@ SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_RECOVERY_READOUT.py",
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
     ROOT / "code" / "ops" / "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_SETTLEMENT_REVIEW.py",
     POLICY_FILE,
     EPOCH_FILE,
     ROOT / "config" / "trading_prospective_after_cost_protocol_v1.json",

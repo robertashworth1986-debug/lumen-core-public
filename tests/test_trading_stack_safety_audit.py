@@ -292,11 +292,14 @@ def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch,
     builder = root / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py"
     policy = root / "config" / "trading_prospective_after_cost_policy_v1.json"
     protocol = root / "config" / "trading_prospective_after_cost_protocol_v1.json"
-    for path in (builder, policy, protocol):
+    review = root / "code" / "ops" / "VERIFY_TRADING_SETTLEMENT_REVIEW.py"
+    reader = root / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py"
+    sources = (builder, policy, protocol, review, reader)
+    for path in sources:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(path.name, encoding="utf-8")
     monkeypatch.setattr(module, "ROOT", root)
-    monkeypatch.setattr(module, "PROSPECTIVE_ALPHA_REQUIRED_SOURCES", (builder, policy, protocol))
+    monkeypatch.setattr(module, "PROSPECTIVE_ALPHA_REQUIRED_SOURCES", sources)
 
     bare = {"gate_pass": True, "after_cost": True, "prospective": True}
     passed, current, detail = module.prospective_alpha_gate_status(bare)
@@ -312,18 +315,53 @@ def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch,
         "gate_pass": True,
         "after_cost": True,
         "prospective": True,
+        "input_processing_valid": True,
         "independent_evaluator_validation": {
             "status": "TRADING_EVALUATOR_ACCEPTANCE_VALID",
             "gate_pass": True,
         },
+        "canonical_ledger_verification": {
+            "schema": "paper_canonical_ledger_verification_v1", "gate_pass": True,
+        },
+        "completed_settlement_review": {
+            "schema": "trading_settlement_review_verification_v1",
+            "status": "COMPLETED_SETTLEMENT_REVIEW_ARTIFACTS_BOUND",
+            "gate_pass": True,
+        },
         "execution_authorized": False,
         "capital_movement_allowed": False,
-        "source_hashes": {module.rel(path): module.sha256_file(path) for path in (builder, policy, protocol)},
+        "public_performance_claim_allowed": False,
+        "source_hashes": {module.rel(path): module.sha256_file(path) for path in sources},
     }
     passed, current, detail = module.prospective_alpha_gate_status(receipt)
     assert passed is True
     assert current is True
     assert "hash-bound" in detail
+
+    for value in (None, False, 1, "true"):
+        receipt["input_processing_valid"] = value
+        passed, current, _ = module.prospective_alpha_gate_status(receipt)
+        assert passed is False
+        assert current is True
+    receipt["input_processing_valid"] = True
+    for value in (None, True, 0, "false"):
+        receipt["public_performance_claim_allowed"] = value
+        assert module.prospective_alpha_gate_status(receipt)[0] is False
+    receipt["public_performance_claim_allowed"] = False
+    completed = receipt.pop("completed_settlement_review")
+    assert module.prospective_alpha_gate_status(receipt)[0] is False
+    for value in (None, [], {}, True, {**completed, "schema": "wrong"},
+                  {**completed, "status": "COMPLETED_SETTLEMENT_REVIEW_MISSING_OR_INVALID"},
+                  {**completed, "gate_pass": False}, {**completed, "gate_pass": 1}):
+        receipt["completed_settlement_review"] = value
+        assert module.prospective_alpha_gate_status(receipt)[0] is False
+    receipt["completed_settlement_review"] = completed
+
+    receipt["canonical_ledger_verification"]["gate_pass"] = False
+    passed, current, _ = module.prospective_alpha_gate_status(receipt)
+    assert passed is False
+    assert current is True
+    receipt["canonical_ledger_verification"]["gate_pass"] = True
 
     receipt["independent_evaluator_validation"]["gate_pass"] = False
     passed, current, detail = module.prospective_alpha_gate_status(receipt)
@@ -331,11 +369,28 @@ def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch,
     assert current is True
     receipt["independent_evaluator_validation"]["gate_pass"] = True
 
+    for source in (review, reader):
+        source.write_text("tampered verifier", encoding="utf-8")
+        passed, current, detail = module.prospective_alpha_gate_status(receipt)
+        assert passed is False
+        assert current is False
+        assert "source hash mismatch" in detail
+        source.write_text(source.name, encoding="utf-8")
+        assert module.prospective_alpha_gate_status(receipt)[0] is True
+
     protocol.write_text("tampered", encoding="utf-8")
     passed, current, detail = module.prospective_alpha_gate_status(receipt)
     assert passed is False
     assert current is False
     assert "source hash mismatch" in detail
+
+
+@pytest.mark.parametrize("name", ["BUILD_PAPER_LEDGER_RECONCILIATION.py",
+                                  "VERIFY_TRADING_SETTLEMENT_REVIEW.py",
+                                  "VERIFY_TRADING_REVIEW_INPUTS.py"])
+def test_prospective_gate_binds_trusted_verifier_sources(name):
+    module = load_module()
+    assert module.ROOT / "code/ops" / name in module.PROSPECTIVE_ALPHA_REQUIRED_SOURCES
 
 
 def seed_current_reconciliation(module, paths: dict[str, Path], paper_rows: list[dict], real_rows: list[dict]) -> None:

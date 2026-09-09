@@ -50,6 +50,97 @@ admission guard consistent with the 4.485012-second discrepancy; it does not pro
 which exact bytecode was running or the true wall-clock acquisition time. Do not
 rewrite either value or erase the row to obtain a passing result.
 
+## Completed After-Cost Settlement Review
+
+The prospective after-cost checker now distinguishes an evaluator's **pre-freeze
+acceptance** from that evaluator's **completed result review**. The former promises
+future work; it does not verify trade counts, costs, statistics or replay results.
+In a retained synthetic reproduction, a one-buy-fill ledger and a summary claiming
+100 round trips previously produced `PROSPECTIVE_AFTER_COST_GATE_PASS`. This was a
+local fixture defect demonstration, not a result in the actual paper account.
+
+`code/ops/VERIFY_TRADING_SETTLEMENT_REVIEW.py` requires a separate completed report.
+The settlement supplies `independent_review` with a root-relative `path` and exact
+file `sha256`. Its report uses schema `trading_completed_settlement_review_v1` and
+contains:
+
+- `status: COMPLETED`, a timezone-aware `completed_utc` at or after settlement
+  generation and window end, and `operator_filled_evaluator_fields: false`.
+- The exact `protocol_sha256`, the accepted evaluator receipt's
+  `evaluator_acceptance_sha256`, and `evaluator_identity_sha256` over that accepted
+  receipt's complete evaluator object. Identity details remain private.
+- `settlement_payload_sha256`, computed by the validator's same-named function
+  over the entire settlement except `independent_review`, avoiding circular hashes.
+- `attestations`: the seven explicit booleans in the validator's `ATTESTATIONS`
+  constant. The evaluator must actually perform and document those checks.
+- `observed_results`: all six typed fields in `RESULT_FIELDS`, exactly matching
+  the reviewed settlement. Independent replay must be complete even for a
+  negative result. A negative return or failed statistical/capacity gate remains
+  negative; a completed review does not turn it into a pass.
+- `artifacts`: the four named roles in `ARTIFACT_ROLES`, each with an exact
+  root-relative `path` and `sha256`: round-trip accounting, daily candidate and
+  baseline returns, statistical analysis, and an independent replay log.
+- `signature`: an evaluator-controlled method, `artifact_path`, `artifact_sha256`,
+  and `signed_payload_sha256`. Use the validator's `signing_payload_sha256`
+  function; it nulls only the two circular signature hash fields. The acceptance
+  signature cannot be reused as a signature of later results.
+
+The report JSON is strictly parsed and limited to 1 MiB; each supporting artifact
+is nonempty and limited to 32 MiB. Roles require distinct paths and hashes. Missing,
+changed, redirected, malformed, duplicate-member, nonfinite or oversized inputs
+block completion. Every supporting artifact and the report are reread; settlement
+bytes are also compared with the original capture before a final result. The
+settlement must bind the frozen candidate, parameters, universe, provider snapshot,
+baseline, costs and canonical ledger, not just a subset convenient to reproduce.
+The verifier never executes returned code or prints source bodies or evaluator
+identity. Its source is included in the operational-review allowlist.
+
+The stack-safety consumer separately requires successful input processing, the
+completed-review schema/status/pass fields, canonical ledger verification, and
+false execution/capital/public-performance permissions. Its required source
+bindings include both the completed-review verifier and shared strict reader;
+changing either invalidates an older source-bound receipt.
+
+Transport the committed source separately from the exact protocol-bound evidence
+bytes. Git export or checkout line-ending conversion can change file hashes even
+when normalized source text is identical. The current draft FBLH commitment has
+six such source/config dependencies. A source archive alone is not a portable
+validated protocol capsule. Preserve and verify the original bound bytes in the
+private review package; do not silently normalize, rehash, or freeze the protocol
+to make a relocated test pass. Linux deployment and runtime remain unverified.
+
+These are **artifact-binding and reported-attestation checks**, not cryptographic
+signer authentication or a new statistical engine. A forged report can be
+self-consistent; the named evaluator and receiving institution must authenticate
+the signature and substantively inspect/recompute the accounting and statistics.
+The checker does not derive 100 round trips from the existence of 200 fills,
+prove candidate attribution, or calculate alpha from supplied summary numbers.
+It requires evidence of completed review instead of accepting a promise or a
+summary alone. The fixture documents in tests are explicitly synthetic.
+
+Actual preparation remains blocked: the FBLH protocol is not frozen, no evaluator
+has accepted, and no eligible forward window or completed result exists. Do not
+fill reviewer fields on the evaluator's behalf, reset the SLO epoch, weaken the
+26-week/100-round-trip requirements, or infer production/execution authority.
+
+The after-cost report now replaces prior passing output with a fresh
+`BLOCKED_INPUT_VALIDATION_FAILED` receipt if post-import input processing raises
+a handled read, parsing, type, recursion or timestamp-range error. It clears all
+completion, promotion and authority flags, uses unknown counts rather than invented
+zeros, and discards partial source hashes and private exception text. Object reads
+reuse the portable 1 MiB bounded reader, rejecting duplicate members and nonfinite
+numbers. Missing files retain the existing missing-gate behavior. A successful
+report invocation can exit zero with a blocked result; consumers must inspect its
+gate and freshness, not just the process exit code.
+
+This is a read-only failure/recovery boundary, not automatic input repair,
+statistical recomputation, an atomic cross-file snapshot, or a guarantee against
+all process failures. Import failures and process termination are not recovered.
+An unwritable output remains fatal and is not printed as a successful publication.
+The regression first obtains a synthetic pass, injects a fault, verifies a fresh
+blocked report without source mutation, repairs only the fixture, and verifies
+recovery with execution authority still false.
+
 ## Observation Input Recovery
 
 The observation supervisor captures runtime and child-status JSON with a 1 MiB read limit. Invalid encoding, duplicate members, nonfinite numbers, deep/malformed JSON, missing files and read failures produce fixed failure codes and a fresh BLOCKED heartbeat when the output remains writable. Invalid runtime input never starts the child. The normal loop can retry on its existing cadence after the input is repaired; this is not an automatic configuration repair or service restart.

@@ -24,6 +24,110 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
+def seed_canonical_review(module, root):
+    module.ROOT = root
+    source, canonical = root / "raw.jsonl", root / "canonical.jsonl"
+    write_jsonl(source, [{"event_type": "alpaca_fill", "fill_id": "private-fill", "qty": "1"},
+                        {"event_type": "account_snapshot"}])
+    record = module.reconcile_ledger(source, canonical)
+    assert record["status"] == "PASS"
+    return source, canonical, record
+
+
+def test_canonical_review_is_read_only_and_redacted(tmp_path):
+    module = load_module()
+    source, canonical, record = seed_canonical_review(module, tmp_path)
+    original = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    result = module.verify_canonical_ledger(canonical, record, root=tmp_path)
+
+    assert result["gate_pass"] is True
+    assert result["row_count"] == 2
+    assert result["fill_count"] == result["unique_fill_count"] == 1
+    assert result["consumed_sha256"] == record["canonical_sha256"]
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original
+    assert "private-fill" not in json.dumps(result)
+    assert result["execution_authorized"] is False
+    assert result["provider_authenticity_verified"] is False
+    assert result["completed_round_trips_verified"] is False
+
+
+@pytest.mark.parametrize("line", [
+    b'{bad}\n', b'[]\n', b'{"price":NaN}\n', b'{"price":1e999}\n',
+    b'{"price":1e-999}\n', b'{"price":1.00000000000000001}\n',
+    b'{"fill_id":"private-a","fill_id":"private-b"}\n',
+    b'{"fill_id":true}\n', b'{"event_type":"fill"}\n',
+    b'{"note":"\xff"}\n',
+])
+def test_invalid_canonical_cannot_be_accepted_by_rehashing_it(tmp_path, line):
+    module = load_module()
+    _, canonical, record = seed_canonical_review(module, tmp_path)
+    canonical.write_bytes(line)
+    record["canonical_sha256"] = module.sha256_file(canonical)
+    record["canonical_bytes"] = len(line)
+    record["canonical_total_rows"] = 1
+
+    result = module.verify_canonical_ledger(canonical, record, root=tmp_path)
+
+    assert result["gate_pass"] is False
+    assert result["invalid_row_count"] or result["missing_fill_id_count"]
+    assert canonical.read_bytes() == line
+    assert "private-a" not in json.dumps(result)
+
+
+def test_duplicate_canonical_fill_is_rejected_even_with_matching_hash_and_counts(tmp_path):
+    module = load_module()
+    _, canonical, record = seed_canonical_review(module, tmp_path)
+    fill = {"event_type": "alpaca_fill", "fill_id": "private-fill"}
+    write_jsonl(canonical, [fill, fill])
+    record.update(canonical_sha256=module.sha256_file(canonical), canonical_bytes=canonical.stat().st_size,
+                  canonical_total_rows=2, canonical_fill_rows=2, canonical_unique_fill_ids=1)
+
+    result = module.verify_canonical_ledger(canonical, record, root=tmp_path)
+
+    assert result["gate_pass"] is False
+    assert result["duplicate_fill_count"] == 1
+    assert "private-fill" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("field", ["canonical_bytes", "canonical_total_rows", "canonical_fill_rows", "canonical_unique_fill_ids"])
+def test_canonical_count_types_are_not_coerced(tmp_path, field):
+    module = load_module()
+    _, canonical, record = seed_canonical_review(module, tmp_path)
+    record[field] = str(record[field])
+
+    result = module.verify_canonical_ledger(canonical, record, root=tmp_path)
+
+    assert result["gate_pass"] is False
+    assert field + "_mismatch" in result["errors"]
+
+
+def test_canonical_review_rejects_missing_input_without_creating_it(tmp_path):
+    module = load_module()
+    result = module.verify_canonical_ledger(tmp_path / "missing.jsonl", {}, root=tmp_path)
+    assert result["gate_pass"] is False
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("limit", ["MAX_CANONICAL_REVIEW_BYTES", "MAX_CANONICAL_ROW_BYTES"])
+def test_canonical_review_is_byte_bounded(monkeypatch, tmp_path, limit):
+    module = load_module()
+    _, canonical, record = seed_canonical_review(module, tmp_path)
+    monkeypatch.setattr(module, limit, 1)
+    result = module.verify_canonical_ledger(canonical, record, root=tmp_path)
+    assert result["gate_pass"] is False
+    assert "canonical_byte_limit" in result["errors"]
+
+
+def test_canonical_final_hash_must_match_consumed_bytes(monkeypatch, tmp_path):
+    module = load_module()
+    _, canonical, record = seed_canonical_review(module, tmp_path)
+    monkeypatch.setattr(module, "sha256_file", lambda _: "0" * 64)
+    result = module.verify_canonical_ledger(canonical, record, root=tmp_path)
+    assert result["gate_pass"] is False
+    assert "canonical_changed_during_review" in result["errors"]
+
+
 def test_reconciliation_keeps_raw_and_builds_unique_canonical_views(monkeypatch, tmp_path):
     module = load_module()
     raw_a = tmp_path / "raw_a.jsonl"

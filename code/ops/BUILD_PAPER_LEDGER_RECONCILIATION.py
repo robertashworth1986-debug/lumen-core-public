@@ -20,6 +20,8 @@ PAPER_CANONICAL = OUT_EXEC / "paper_trade_ledger_canonical.jsonl"
 REAL_API_CANONICAL = OUT_EXEC / "paper_trade_real_api_ledger_canonical.jsonl"
 RECEIPT_FILE = OUT_EXEC / "paper_ledger_reconciliation.json"
 POLICY_VERSION = "strict_fill_identity_v2"
+MAX_CANONICAL_REVIEW_BYTES = 128 * 1024 * 1024
+MAX_CANONICAL_ROW_BYTES = 4 * 1024 * 1024
 
 
 def now_utc() -> str:
@@ -88,6 +90,109 @@ def _paths_alias(source: Path, canonical: Path) -> bool:
     return source.resolve() == canonical.resolve() or (
         source.exists() and canonical.exists() and source.samefile(canonical)
     )
+
+
+def verify_canonical_ledger(
+    canonical: Path, record: dict[str, Any], *, root: Path = ROOT
+) -> dict[str, Any]:
+    """Read-only byte/identity verification of one published canonical view."""
+    result: dict[str, Any] = {
+        "schema": "paper_canonical_ledger_verification_v1",
+        "gate_pass": False,
+        "errors": [],
+        "consumed_sha256": None,
+        "consumed_bytes": 0,
+        "row_count": 0,
+        "fill_count": 0,
+        "unique_fill_count": 0,
+        "invalid_row_count": 0,
+        "duplicate_fill_count": 0,
+        "missing_fill_id_count": 0,
+        "provider_authenticity_verified": False,
+        "completed_round_trips_verified": False,
+        "execution_authorized": False,
+    }
+    errors = result["errors"]
+    if not isinstance(record, dict):
+        errors.append("reconciliation_record_missing")
+        return result
+    try:
+        expected_path = canonical.resolve().relative_to(root.resolve()).as_posix()
+        if canonical.is_symlink() or not canonical.is_file():
+            errors.append("canonical_not_regular_local_file")
+            return result
+        if record.get("canonical_path") != expected_path:
+            errors.append("canonical_path_mismatch")
+        if record.get("status") != "PASS" or record.get("canonical_published") is not True:
+            errors.append("canonical_not_published")
+        if record.get("policy_version") != POLICY_VERSION:
+            errors.append("reconciliation_policy_mismatch")
+        for field in ("source_invalid_rows", "source_conflicting_fill_rows", "source_missing_fill_id_rows", "canonical_duplicate_fill_rows"):
+            if type(record.get(field)) is not int or record[field] != 0:
+                errors.append(field + "_not_zero")
+        source_hash = record.get("source_sha256")
+        if (not isinstance(source_hash, str) or len(source_hash) != 64
+                or any(char not in "0123456789abcdef" for char in source_hash)
+                or source_hash != record.get("consumed_source_sha256")):
+            errors.append("source_consumption_hash_unbound")
+        before = canonical.stat()
+        if before.st_size > MAX_CANONICAL_REVIEW_BYTES:
+            errors.append("canonical_byte_limit")
+            return result
+        digest = hashlib.sha256()
+        fill_ids: set[str] = set()
+        with canonical.open("rb") as stream:
+            while raw := stream.readline(MAX_CANONICAL_ROW_BYTES + 1):
+                digest.update(raw)
+                result["consumed_bytes"] += len(raw)
+                if len(raw) > MAX_CANONICAL_ROW_BYTES or result["consumed_bytes"] > MAX_CANONICAL_REVIEW_BYTES:
+                    errors.append("canonical_byte_limit")
+                    break
+                if not raw.strip():
+                    continue
+                result["row_count"] += 1
+                try:
+                    row = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                                     parse_constant=_reject_constant, parse_float=_exact_float)
+                    if not isinstance(row, dict):
+                        raise ValueError("non_object")
+                except (ValueError, UnicodeError, RecursionError):
+                    result["invalid_row_count"] += 1
+                    continue
+                event_type = str(row.get("event_type") or "").strip().lower()
+                if "fill_id" in row or event_type.endswith("fill"):
+                    result["fill_count"] += 1
+                    identity = _fill_identity(row)
+                    if not identity:
+                        result["missing_fill_id_count"] += 1
+                    elif identity in fill_ids:
+                        result["duplicate_fill_count"] += 1
+                    else:
+                        fill_ids.add(identity)
+        result["unique_fill_count"] = len(fill_ids)
+        result["consumed_sha256"] = digest.hexdigest()
+        for reported, measured in (
+            ("canonical_bytes", "consumed_bytes"),
+            ("canonical_total_rows", "row_count"),
+            ("canonical_fill_rows", "fill_count"),
+            ("canonical_unique_fill_ids", "unique_fill_count"),
+        ):
+            if type(record.get(reported)) is not int or record[reported] != result[measured]:
+                errors.append(reported + "_mismatch")
+        if record.get("canonical_sha256") != result["consumed_sha256"]:
+            errors.append("canonical_hash_mismatch")
+        for field in ("invalid_row_count", "duplicate_fill_count", "missing_fill_id_count"):
+            if result[field]:
+                errors.append("canonical_" + field)
+        after = canonical.stat()
+        if (any(getattr(before, field) != getattr(after, field) for field in ("st_size", "st_mtime_ns", "st_ino", "st_dev"))
+                or after.st_size > MAX_CANONICAL_REVIEW_BYTES
+                or sha256_file(canonical) != result["consumed_sha256"]):
+            errors.append("canonical_changed_during_review")
+    except (OSError, ValueError, RuntimeError):
+        errors.append("canonical_read_or_path_failure")
+    result["gate_pass"] = not errors
+    return result
 
 
 def reconcile_ledger(source: Path, canonical: Path) -> dict[str, Any]:

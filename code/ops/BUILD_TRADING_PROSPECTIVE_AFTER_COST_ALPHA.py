@@ -22,14 +22,29 @@ OUTPUT_FILE = ROOT / "out" / "ops" / "trading_prospective_after_cost_alpha_lates
 EVALUATOR_VALIDATOR_FILE = Path(__file__).resolve().with_name(
     "VERIFY_TRADING_INDEPENDENT_EVALUATOR_ACCEPTANCE.py"
 )
+RECONCILIATION_BUILDER_FILE = Path(__file__).resolve().with_name(
+    "BUILD_PAPER_LEDGER_RECONCILIATION.py"
+)
+SETTLEMENT_REVIEW_FILE = Path(__file__).resolve().with_name("VERIFY_TRADING_SETTLEMENT_REVIEW.py")
+_review_spec = importlib.util.spec_from_file_location("trading_settlement_review", SETTLEMENT_REVIEW_FILE)
+if _review_spec is None or _review_spec.loader is None:
+    raise RuntimeError("settlement review validator unavailable")
+SETTLEMENT_REVIEW = importlib.util.module_from_spec(_review_spec)
+_review_spec.loader.exec_module(SETTLEMENT_REVIEW)
 EVALUATOR_TEMPLATE_FILE = (
     ROOT / "config" / "trading_independent_evaluator_acceptance_template_v1.json"
 )
 
 SCHEMA = "trading_prospective_after_cost_alpha_receipt_v1"
+MAX_LEDGER_BYTES = 128 * 1024 * 1024
+MAX_LEDGER_ROW_BYTES = 4 * 1024 * 1024
+MAX_RECONCILIATION_BYTES = 4 * 1024 * 1024
 SOURCE_FILES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_PROSPECTIVE_AFTER_COST_ALPHA.py",
     EVALUATOR_VALIDATOR_FILE,
+    RECONCILIATION_BUILDER_FILE,
+    SETTLEMENT_REVIEW_FILE,
+    SETTLEMENT_REVIEW.INPUT_FILE,
     EVALUATOR_TEMPLATE_FILE,
     POLICY_FILE,
     PROTOCOL_FILE,
@@ -67,10 +82,7 @@ def parse_utc(value: Any) -> datetime | None:
 def load_object(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"expected JSON object: {path}")
-    return payload
+    return SETTLEMENT_REVIEW.INPUT.load_object(path)
 
 
 def sha256_file(path: Path) -> str:
@@ -144,22 +156,34 @@ def ledger_summary(
         "post_window_fill_count": 0,
         "future_fill_count": 0,
         "undated_fill_count": 0,
+        "consumed_sha256": None,
+        "consumed_bytes": 0,
+        "byte_limit_exceeded": False,
         "first_timestamp_utc": None,
         "last_timestamp_utc": None,
     }
     if not path.exists():
         return summary
+    if path.stat().st_size > MAX_LEDGER_BYTES:
+        summary["byte_limit_exceeded"] = True
+        return summary
     timestamps: list[datetime] = []
     venues: set[str] = set()
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while line := handle.readline(MAX_LEDGER_ROW_BYTES + 1):
+            digest.update(line)
+            summary["consumed_bytes"] += len(line)
+            if len(line) > MAX_LEDGER_ROW_BYTES or summary["consumed_bytes"] > MAX_LEDGER_BYTES:
+                summary["byte_limit_exceeded"] = True
+                break
             raw = line.strip()
             if not raw:
                 continue
             summary["row_count"] += 1
             try:
                 row = json.loads(raw)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeError):
                 continue
             if not isinstance(row, dict):
                 continue
@@ -184,6 +208,7 @@ def ledger_summary(
             else:
                 summary["forward_fill_count"] += 1
     summary["venue"] = next(iter(venues)) if len(venues) == 1 else sorted(venues)
+    summary["consumed_sha256"] = digest.hexdigest()
     if timestamps:
         summary["first_timestamp_utc"] = iso_utc(min(timestamps))
         summary["last_timestamp_utc"] = iso_utc(max(timestamps))
@@ -212,6 +237,40 @@ def validate_hash_bound_path(path_value: Any, hash_value: Any) -> tuple[bool, st
     if actual != str(hash_value).lower():
         return False, f"SHA-256 mismatch: {relative(path)}"
     return True, f"hash-bound: {relative(path)}"
+
+
+def verify_canonical_reconciliation() -> dict[str, Any]:
+    try:
+        spec = importlib.util.spec_from_file_location("prospective_ledger_verifier", RECONCILIATION_BUILDER_FILE)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("verifier_unavailable")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with RECONCILIATION_FILE.open("rb") as stream:
+            raw = stream.read(MAX_RECONCILIATION_BYTES + 1)
+        if len(raw) > MAX_RECONCILIATION_BYTES:
+            raise ValueError("reconciliation_byte_limit")
+        reconciliation = json.loads(raw.decode("utf-8"), object_pairs_hook=verifier._unique_object,
+                                    parse_constant=verifier._reject_constant, parse_float=verifier._exact_float)
+        if not isinstance(reconciliation, dict):
+            raise ValueError("reconciliation_not_object")
+        records = reconciliation.get("ledgers")
+        record = records.get("real_api_ledger") if isinstance(records, dict) else None
+        result = verifier.verify_canonical_ledger(CANONICAL_LEDGER_FILE, record, root=ROOT)
+        result["reconciliation_header_valid"] = (
+            reconciliation.get("schema") == "paper_ledger_reconciliation_v1"
+            and reconciliation.get("policy_version") == verifier.POLICY_VERSION
+            and reconciliation.get("status") == "PASS"
+            and reconciliation.get("raw_evidence_preserved") is True
+        )
+        result["reconciliation_sha256"] = hashlib.sha256(raw).hexdigest()
+        if not result["reconciliation_header_valid"]:
+            result["errors"].append("reconciliation_header_invalid")
+        result["gate_pass"] = result["gate_pass"] and result["reconciliation_header_valid"]
+        return result
+    except Exception:
+        return {"schema": "paper_canonical_ledger_verification_v1", "gate_pass": False,
+                "errors": ["canonical_verifier_failed"], "execution_authorized": False}
 
 
 def validate_independent_evaluator_receipt(
@@ -259,14 +318,12 @@ def validate_independent_evaluator_receipt(
         }
 
 
-def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
-    reference = reference or now_utc()
+def _build_receipt(reference: datetime) -> dict[str, Any]:
     policy = load_object(POLICY_FILE)
     protocol = load_object(PROTOCOL_FILE)
     alpha_lock = load_object(ALPHA_LOCK_FILE)
     runtime = load_object(RUNTIME_FILE)
     paper_state = load_object(PAPER_STATE_FILE)
-    reconciliation = load_object(RECONCILIATION_FILE)
 
     candidate_spec = protocol.get("candidate") if isinstance(protocol.get("candidate"), dict) else {}
     candidate_id = str(candidate_spec.get("candidate_id") or "")
@@ -276,6 +333,15 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     forward_start = parse_utc(window.get("start_utc"))
     forward_end = parse_utc(window.get("end_utc"))
     ledger = ledger_summary(CANONICAL_LEDGER_FILE, forward_start, forward_end, reference)
+    canonical_verification = verify_canonical_reconciliation()
+    canonical_bound = (
+        canonical_verification.get("gate_pass") is True
+        and not ledger.get("byte_limit_exceeded")
+        and canonical_verification.get("consumed_sha256") == ledger.get("consumed_sha256")
+        and canonical_verification.get("consumed_bytes") == ledger.get("consumed_bytes")
+        and canonical_verification.get("row_count") == ledger.get("row_count")
+        and canonical_verification.get("fill_count") == ledger.get("fill_count")
+    )
 
     protocol_checks: list[dict[str, Any]] = [
         check("policy_schema", policy.get("schema") == "trading_prospective_after_cost_policy_v1", str(policy.get("schema"))),
@@ -569,6 +635,12 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     )
 
     configured_venue = str(candidate_spec.get("venue") or "")
+    observed_hashes = file_hashes(OBSERVED_FILES)
+    canonical_bound = (
+        canonical_bound
+        and observed_hashes.get(relative(CANONICAL_LEDGER_FILE)) == ledger.get("consumed_sha256")
+        and observed_hashes.get(relative(RECONCILIATION_FILE)) == canonical_verification.get("reconciliation_sha256")
+    )
     observed_venue = ledger.get("venue")
     runtime_paper_safe = (
         str(runtime.get("mode") or runtime.get("runtime_mode") or "").lower() == "paper"
@@ -578,7 +650,8 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     custody_checks = [
         check("paper_runtime_fail_closed", runtime_paper_safe, "paper mode; live orders false; kill switch true"),
         check("canonical_ledger_present", CANONICAL_LEDGER_FILE.exists(), relative(CANONICAL_LEDGER_FILE)),
-        check("ledger_reconciliation_pass", reconciliation.get("status") == "PASS" and reconciliation.get("raw_evidence_preserved") is True, str(reconciliation.get("status"))),
+        check("ledger_reconciliation_pass", canonical_verification.get("reconciliation_header_valid") is True, "strict reconciliation header required"),
+        check("canonical_ledger_reconciliation_bound", canonical_bound, "; ".join(canonical_verification.get("errors") or []) or "exact canonical bytes, rows and fill identities required"),
         check("provider_symbol_gate_pass", paper_state.get("symbol_universe_gate_pass") is True, str(paper_state.get("symbol_universe_gate_pass"))),
         check("paper_execution_intent_manifest_valid", paper_state.get("execution_intent_manifest_valid") is True, str(paper_state.get("execution_intent_manifest_valid"))),
         check("paper_execution_intent_verified", paper_state.get("execution_intent_gate") == "VERIFIED_PAPER_EXECUTION_INTENT", str(paper_state.get("execution_intent_gate"))),
@@ -594,10 +667,22 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
 
     settlement_config = protocol.get("settlement") if isinstance(protocol.get("settlement"), dict) else {}
     settlement_path = safe_root_path(settlement_config.get("receipt_path"))
-    settlement = load_object(settlement_path) if settlement_path and settlement_path.exists() else {}
+    settlement = {}
+    settlement_input_hash = None
+    settlement_input_valid = True
+    if settlement_path and settlement_path.exists():
+        try:
+            settlement, settlement_input_hash = SETTLEMENT_REVIEW.INPUT.load_object_with_sha256(settlement_path)
+        except (ValueError, TypeError, OSError, OverflowError, RecursionError):
+            settlement_input_valid = False
+    completed_review = SETTLEMENT_REVIEW.validate_review(
+        settlement, protocol, evaluator_receipt, root=ROOT, reference=reference,
+    )
     protocol_sha256 = sha256_file(PROTOCOL_FILE) if PROTOCOL_FILE.exists() else None
     settlement_generated = parse_utc(settlement.get("generated_utc"))
     settlement_checks = [
+        check("settlement_input_valid", settlement_input_valid, "bounded strict JSON capture required"),
+        check("settlement_completed_evaluator_review_bound", completed_review["gate_pass"], completed_review["status"]),
         check("settlement_receipt_present", bool(settlement), relative(settlement_path) if settlement_path else "settlement path missing"),
         check("settlement_schema", settlement.get("schema") == policy.get("settlement_schema"), str(settlement.get("schema"))),
         check("settlement_protocol_hash", settlement.get("protocol_sha256") == protocol_sha256, str(settlement.get("protocol_sha256"))),
@@ -632,6 +717,11 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
     ledger_key = relative(CANONICAL_LEDGER_FILE)
     baseline_key = str(baseline.get("source_path") or "")
     required_settlement_hashes = {ledger_key, baseline_key}
+    required_settlement_hashes.update(str(value or "") for value in (
+        candidate_spec.get("parameter_manifest_path"),
+        universe.get("intended_manifest_path"), universe.get("provider_backed_snapshot_path"),
+        costs.get("source_path"),
+    ))
     if isinstance(source_hashes, dict):
         required_settlement_hashes.update(str(path) for path in source_hashes)
     for required_path in sorted(path for path in required_settlement_hashes if path):
@@ -648,6 +738,17 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         check("promotion_independent_replay", settlement.get("independent_replay_complete") is True, str(settlement.get("independent_replay_complete"))),
     ]
 
+    settlement_unchanged = False
+    if settlement_input_hash and settlement_path:
+        try:
+            settlement_unchanged = (
+                SETTLEMENT_REVIEW.INPUT.load_object_with_sha256(settlement_path)[1]
+                == settlement_input_hash
+            )
+        except (ValueError, TypeError, OSError, OverflowError, RecursionError):
+            pass
+    settlement_checks.append(check("settlement_input_unchanged", settlement_unchanged,
+                                    "settlement bytes must match the reviewed capture"))
     evaluation_complete = bool(protocol_frozen and custody_current and prospective and all(row["passed"] for row in settlement_checks))
     after_cost = bool(evaluation_complete and settlement.get("after_cost") is True)
     gate_pass = bool(evaluation_complete and after_cost and all(row["passed"] for row in promotion_checks))
@@ -714,6 +815,7 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "schema": SCHEMA,
         "generated_utc": iso_utc(reference),
         "status": status,
+        "input_processing_valid": True,
         "gate_pass": gate_pass,
         "after_cost": after_cost,
         "prospective": prospective,
@@ -752,7 +854,10 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
             ),
         },
         "independent_evaluator_validation": evaluator_validation,
+        "completed_settlement_review": completed_review,
+        "settlement_input_sha256": settlement_input_hash,
         "ledger_observation": ledger,
+        "canonical_ledger_verification": canonical_verification,
         "protocol_checks": protocol_checks,
         "custody_checks": custody_checks,
         "settlement_checks": settlement_checks,
@@ -760,13 +865,69 @@ def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
         "missing_gate_count": len(missing_gates),
         "missing_gates": missing_gates,
         "source_hashes": file_hashes(SOURCE_FILES),
-        "observed_artifact_hashes": file_hashes(OBSERVED_FILES),
+        "observed_artifact_hashes": observed_hashes,
         "execution_authorized": False,
         "capital_movement_allowed": False,
         "public_performance_claim_allowed": False,
         "claim_boundary": policy.get("claim_boundary"),
         "safest_next_action": safest_next_action,
     }
+
+
+def build_receipt(reference: datetime | None = None) -> dict[str, Any]:
+    reference = reference or now_utc()
+    try:
+        return _build_receipt(reference)
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        # Do not reuse partial captures, prior success, or private exception text.
+        failure = check("input_processing_valid", False,
+                        "Required input could not be safely read or processed.")
+        return {
+            "schema": SCHEMA,
+            "generated_utc": iso_utc(reference),
+            "status": "BLOCKED_INPUT_VALIDATION_FAILED",
+            "input_processing_valid": False,
+            "gate_pass": False,
+            "after_cost": False,
+            "prospective": False,
+            "evaluation_complete": False,
+            "protocol_frozen": False,
+            "protocol_id": None,
+            "protocol_sha256": None,
+            "candidate_id": None,
+            "configured_venue": None,
+            "observed_venue": None,
+            "legacy_evidence_boundary": {
+                "legacy_fill_count": None,
+                "forward_fill_count": None,
+                "legacy_fills_counted_as_prospective": False,
+                "statement": "Counts are unavailable because input processing failed; no source was changed.",
+            },
+            "draft_readiness": {
+                "status": "BLOCKED_INPUT_VALIDATION_FAILED",
+                "machine_bound_gate_pass": False,
+            },
+            "independent_evaluator_validation": {"gate_pass": False},
+            "completed_settlement_review": {"gate_pass": False},
+            "settlement_input_sha256": None,
+            "ledger_observation": {},
+            "canonical_ledger_verification": {"gate_pass": False},
+            "protocol_checks": [],
+            "custody_checks": [failure],
+            "settlement_checks": [],
+            "promotion_checks": [],
+            "missing_gate_count": 1,
+            "missing_gates": [failure],
+            "source_hashes": {},
+            "observed_artifact_hashes": {},
+            "execution_authorized": False,
+            "capital_movement_allowed": False,
+            "public_performance_claim_allowed": False,
+            "claim_boundary": "Input failure is not evaluation completion, independent validation, "
+                              "profitability, or execution authority.",
+            "safest_next_action": "Repair and revalidate the input, then rerun this read-only report. "
+                                  "Preserve original evidence and do not start live trading.",
+        }
 
 
 def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
