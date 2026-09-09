@@ -286,6 +286,12 @@ def test_epoch_registry_is_required_by_slo_and_review_receipts():
     assert module.PRODUCTION_SLO_EPOCH_FILE in module.OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES
 
 
+def test_monitor_receipt_binds_strict_input_contract():
+    module = load_module()
+    reader = module.ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py"
+    assert reader in module.CONTROL_PLANE_MONITOR_REQUIRED_SOURCES
+
+
 def test_prospective_alpha_gate_rejects_bare_booleans_and_tampering(monkeypatch, tmp_path):
     module = load_module()
     root = tmp_path / "stack"

@@ -73,6 +73,7 @@ def configure(monkeypatch, module, tmp_path: Path, reference: datetime):
         },
     ]
     policy = {
+        "schema": "trading_control_plane_monitor_policy_v1",
         "tasks": task_specs,
         "task_settings": {
             "hidden": True,
@@ -720,3 +721,236 @@ def test_unapproved_task_structure_replaces_old_pass(monkeypatch, tmp_path, muta
     assert result["execution_authorized"] is False
     assert json.loads(module.OUTPUT_FILE.read_text(encoding="utf-8")) == result
     assert "private-marker" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("target", ["policy", "paper", "slo"])
+@pytest.mark.parametrize("mutation", ["truncated", "duplicate", "nested_duplicate", "nan",
+    "overflow", "wrong_root", "invalid_utf8", "oversize", "missing"])
+def test_invalid_monitor_json_replaces_old_pass(monkeypatch, tmp_path, target, mutation):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    queries = {"task_query": lambda names: healthy_task_rows(module, root, specs),
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    path = module.POLICY_FILE if target == "policy" else root / "out" / f"{target}.json"
+    original = path.read_text(encoding="utf-8")
+    replacement = {
+        "truncated": '{"private-marker":',
+        "duplicate": original[:-1] + ', "execution_authorized":true,"execution_authorized":false}',
+        "nested_duplicate": original[:-1] + ',"extension":{"value":false,"value":true}}',
+        "nan": original[:-1] + ',"extension":NaN}',
+        "overflow": original[:-1] + ',"extension":1e10000}',
+        "wrong_root": '["private-marker"]',
+        "oversize": original[:-1] + ',"extension":"' + ('x' * (1024 * 1024)) + '"}',
+    }
+    if mutation == "missing":
+        path.unlink()
+    elif mutation == "invalid_utf8":
+        path.write_bytes(b'\xffprivate-marker')
+    else:
+        path.write_text(replacement[mutation], encoding="utf-8")
+    result = module.verify(reference + timedelta(seconds=1), **queries)
+    assert result["status"] == "BLOCKED"
+    assert result["gate_pass"] is False
+    assert result["execution_authorized"] is False
+    assert result["generated_utc"] == module.iso_utc(reference + timedelta(seconds=1))
+    assert json.loads(module.OUTPUT_FILE.read_text(encoding="utf-8")) == result
+    assert "private-marker" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("mutation", ["missing_monitor", "duplicate_monitor", "wrong_schema",
+    "bad_settings", "bad_age", "boolean_age", "bad_script", "bad_receipt", "bad_args",
+    "bad_task_mode", "boolean_restart", "bad_forbidden_markers"])
+def test_invalid_monitor_policy_replaces_old_pass(monkeypatch, tmp_path, mutation):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    queries = {"task_query": lambda names: healthy_task_rows(module, root, specs),
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    policy = json.loads(module.POLICY_FILE.read_text())
+    if mutation == "missing_monitor":
+        policy["tasks"].pop()
+    elif mutation == "duplicate_monitor":
+        policy["tasks"].append(policy["tasks"][0])
+    elif mutation == "wrong_schema":
+        policy["schema"] = "private-marker"
+    elif mutation == "bad_settings":
+        policy["task_settings"] = ["private-marker"]
+    elif mutation == "bad_age":
+        policy["tasks"][0]["receipt_max_age_seconds"] = "private-marker"
+    elif mutation == "boolean_age":
+        policy["tasks"][0]["receipt_max_age_seconds"] = True
+    elif mutation == "bad_script":
+        policy["tasks"][0]["script"] = "../private-marker.py"
+    elif mutation == "bad_receipt":
+        policy["tasks"][0]["receipt"] = "../private-marker.json"
+    elif mutation == "bad_args":
+        policy["tasks"][0]["arguments"] = "private-marker"
+    elif mutation == "bad_task_mode":
+        policy["tasks"][0]["task_mode"] = "periodic"
+    elif mutation == "boolean_restart":
+        policy["task_settings"]["restart_count"] = True
+    else:
+        policy["forbidden_command_markers"] = []
+    write_json(module.POLICY_FILE, policy)
+    result = module.verify(reference + timedelta(seconds=1), **queries)
+    assert result["status"] == "BLOCKED"
+    assert result["gate_pass"] is False
+    assert result["execution_authorized"] is False
+    assert json.loads(module.OUTPUT_FILE.read_text()) == result
+    assert "private-marker" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("field", ["restart_count", "restart_interval_seconds", "execution_time_limit_seconds"])
+@pytest.mark.parametrize("value", ["private-marker", [], {}, True, 60.1])
+def test_malformed_numeric_task_metadata_blocks(monkeypatch, tmp_path, field, value):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    tasks = healthy_task_rows(module, root, specs)
+    queries = {"task_query": lambda names: tasks,
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    tasks[0][field] = value
+    result = module.verify(reference + timedelta(seconds=1), **queries)
+    assert result["gate_pass"] is False
+    assert result["execution_authorized"] is False
+    assert json.loads(module.OUTPUT_FILE.read_text()) == result
+    assert "private-marker" not in json.dumps(result)
+
+
+def test_bad_nested_receipt_replaces_old_pass(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    queries = {"task_query": lambda names: healthy_task_rows(module, root, specs),
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    path = root / "out/slo.json"
+    receipt = json.loads(path.read_text())
+    receipt["history"] = ["private-marker"]
+    write_json(path, receipt)
+    result = module.verify(reference + timedelta(seconds=1), **queries)
+    assert result["gate_pass"] is False
+    assert json.loads(module.OUTPUT_FILE.read_text()) == result
+    assert "private-marker" not in json.dumps(result)
+
+
+def test_interrupted_verification_does_not_leave_old_pass(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    queries = {"task_query": lambda names: healthy_task_rows(module, root, specs),
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+
+    def interrupt(_names):
+        raise KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        module.verify(reference + timedelta(seconds=1), task_query=interrupt,
+                      process_query=queries["process_query"])
+    saved = json.loads(module.OUTPUT_FILE.read_text())
+    assert saved["gate_pass"] is False
+    assert saved["status"] == "BLOCKED"
+    assert saved["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("failure", ["policy_denied", "receipt_denied", "source_missing", "policy_changed"])
+def test_input_custody_failure_is_fresh_and_redacted(monkeypatch, tmp_path, failure):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    queries = {"task_query": lambda names: healthy_task_rows(module, root, specs),
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    if failure.endswith("denied"):
+        original = module.INPUT_CONTRACT.load_object_with_sha256
+        denied = module.POLICY_FILE if failure == "policy_denied" else root / "out/paper.json"
+
+        def load(path):
+            if path == denied:
+                raise PermissionError("private-marker")
+            return original(path)
+
+        monkeypatch.setattr(module.INPUT_CONTRACT, "load_object_with_sha256", load)
+    elif failure == "source_missing":
+        monkeypatch.setattr(module, "SOURCE_FILES", (*module.SOURCE_FILES, root / "missing-source.py"))
+    else:
+        def change_policy(names):
+            with module.POLICY_FILE.open("a") as handle:
+                handle.write(" ")
+            return healthy_task_rows(module, root, specs)
+
+        queries["task_query"] = change_policy
+    result = module.verify(reference + timedelta(seconds=1), **queries)
+    assert result["status"] == "BLOCKED"
+    assert result["verification_error"] == "verification_failed"
+    assert result["tasks"] == []
+    assert result["source_hashes"] == {}
+    assert result["process_inventory"]["complete"] is False
+    assert result["execution_authorized"] is False
+    assert json.loads(module.OUTPUT_FILE.read_text()) == result
+    assert "private-marker" not in json.dumps(result)
+
+
+def test_completed_result_write_failure_retains_incomplete_receipt(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    queries = {"task_query": lambda names: healthy_task_rows(module, root, specs),
+               "process_query": lambda: healthy_process_rows(root, specs)}
+    assert module.verify(reference, **queries)["gate_pass"] is True
+    original = module.atomic_write_json
+
+    def write(path, payload):
+        if payload.get("verification_error") != "verification_incomplete":
+            raise PermissionError("private-marker")
+        original(path, payload)
+
+    monkeypatch.setattr(module, "atomic_write_json", write)
+    with pytest.raises(PermissionError):
+        module.verify(reference + timedelta(seconds=1), **queries)
+    saved = json.loads(module.OUTPUT_FILE.read_text())
+    assert saved["gate_pass"] is False
+    assert saved["verification_error"] == "verification_incomplete"
+    assert "private-marker" not in json.dumps(saved)
+
+
+def test_receipt_hashes_are_of_exact_parsed_bytes(monkeypatch, tmp_path):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    root, specs = configure(monkeypatch, module, tmp_path, reference)
+    result = module.verify(reference, task_query=lambda names: healthy_task_rows(module, root, specs),
+                           process_query=lambda: healthy_process_rows(root, specs))
+    assert result["gate_pass"] is True
+    for row, spec in zip(result["tasks"], specs):
+        assert row["receipt_sha256"] == module.sha256_file(root / spec["receipt"])
+    assert (SCRIPT.with_name("VERIFY_TRADING_REVIEW_INPUTS.py")) in load_module().SOURCE_FILES
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param('{"value":1,"value":2}', id="duplicate-member"),
+    pytest.param('[NaN]', id="nan"), pytest.param('[1e10000]', id="overflow"),
+    pytest.param('"' + ('x' * 1048576) + '"', id="oversize"),
+])
+def test_native_json_query_rejects_ambiguous_or_excessive_output(monkeypatch, raw):
+    module = load_module()
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw:
+                        subprocess.CompletedProcess([], 0, raw, ""))
+    with pytest.raises(ValueError):
+        module.run_powershell_json("read-only fixture")
+
+
+def test_main_exits_nonzero_and_sanitizes_input_failure(monkeypatch, tmp_path, capsys):
+    module = load_module()
+    reference = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    configure(monkeypatch, module, tmp_path, reference)
+    module.POLICY_FILE.write_text('{"private-marker":', encoding="utf-8")
+    monkeypatch.setattr(module, "now_utc", lambda: reference)
+    assert module.main() == 1
+    printed = capsys.readouterr().out
+    assert json.loads(printed)["status"] == "BLOCKED"
+    assert "private-marker" not in printed

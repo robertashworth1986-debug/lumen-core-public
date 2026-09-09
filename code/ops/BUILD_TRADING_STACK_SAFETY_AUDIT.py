@@ -105,6 +105,7 @@ PRODUCTION_SLO_REQUIRED_SOURCES = (
 )
 CONTROL_PLANE_MONITOR_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
+    ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py",
     ROOT / "code" / "ops" / "INSTALL_TRADING_CONTROL_PLANE_MONITORS.ps1",
     ROOT / "config" / "trading_control_plane_monitor_policy_v1.json",
 )

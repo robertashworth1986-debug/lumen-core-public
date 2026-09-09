@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import ntpath
 import os
@@ -18,8 +19,21 @@ SOURCE_FILES = (
     ROOT / "code" / "ops" / "VERIFY_TRADING_CONTROL_PLANE_MONITORS.py",
     INSTALLER_FILE,
     POLICY_FILE,
+    ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py",
 )
 ALLOWED_TASK_STATES = {"READY", "RUNNING"}
+REQUIRED_TASK_MODES = {
+    "paper_observation": "daemon", "claim_safety": "daemon",
+    "production_slo": "daemon", "daily_assurance": "periodic",
+}
+
+_spec = importlib.util.spec_from_file_location(
+    "monitor_input_contract", Path(__file__).with_name("VERIFY_TRADING_REVIEW_INPUTS.py"),
+)
+if _spec is None or _spec.loader is None:
+    raise ImportError("trading review input contract unavailable")
+INPUT_CONTRACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(INPUT_CONTRACT)
 
 
 def now_utc() -> datetime:
@@ -44,12 +58,53 @@ def parse_utc(value: Any) -> datetime | None:
 
 
 def load_object(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"expected JSON object: {path}")
-    return payload
+    return INPUT_CONTRACT.load_object(path)
+
+
+def validate_policy(policy: dict[str, Any]) -> None:
+    def require(condition: bool) -> None:
+        if not condition:
+            raise ValueError("monitor_policy_invalid")
+
+    def text(value: Any, limit: int = 32767) -> bool:
+        return isinstance(value, str) and 0 < len(value) <= limit and "\x00" not in value
+
+    def arguments(value: Any) -> bool:
+        return isinstance(value, list) and len(value) <= 32 and all(text(v) for v in value)
+
+    require(policy.get("schema") == "trading_control_plane_monitor_policy_v1")
+    specs = policy.get("tasks")
+    require(isinstance(specs, list) and len(specs) == len(REQUIRED_TASK_MODES))
+    require(all(isinstance(spec, dict) for spec in specs))
+    require(all(text(spec.get("id"), 64) for spec in specs))
+    require({spec["id"] for spec in specs} == set(REQUIRED_TASK_MODES))
+    settings = policy.get("task_settings")
+    require(isinstance(settings, dict))
+    require(settings.get("hidden") is True and settings.get("multiple_instances") == "IgnoreNew")
+    for key in ("restart_count", "restart_interval_seconds", "recovery_interval_seconds", "recovery_duration_days"):
+        require(type(settings.get(key)) is int and 0 < settings[key] <= 2**31 - 1)
+    require(type(settings.get("execution_time_limit_seconds")) is int
+            and settings["execution_time_limit_seconds"] == 0)
+    markers = policy.get("forbidden_command_markers")
+    require(isinstance(markers, list) and bool(markers) and all(text(v, 256) for v in markers))
+    require(text(policy.get("claim_boundary"), 4096))
+    for spec in specs:
+        require(text(spec.get("task_name"), 256))
+        require(spec.get("task_mode", "daemon") == REQUIRED_TASK_MODES[spec["id"]])
+        require(arguments(spec.get("arguments")))
+        require(arguments(spec.get("process_arguments", spec["arguments"])))
+        require(text(spec.get("receipt_timestamp_field"), 64))
+        require(type(spec.get("receipt_max_age_seconds")) is int
+                and 0 < spec["receipt_max_age_seconds"] <= 2**31 - 1)
+        if "recovery_interval_seconds" in spec:
+            require(type(spec["recovery_interval_seconds"]) is int
+                    and 0 < spec["recovery_interval_seconds"] <= 2**31 - 1)
+        for field, prefix, suffix in (("script", "code/", ".py"), ("receipt", "out/", ".json")):
+            value = spec.get(field)
+            require(text(value, 1024) and value.startswith(prefix) and value.endswith(suffix))
+            INPUT_CONTRACT.safe_path(ROOT, value)
+    for field in ("task_name", "script", "receipt"):
+        require(len({spec[field].casefold() for spec in specs}) == len(specs))
 
 
 def sha256_file(path: Path) -> str:
@@ -94,7 +149,9 @@ def run_powershell_json(script: str) -> Any:
     if completed.returncode != 0:
         raise RuntimeError("PowerShell task query failed without exposing command output")
     raw = completed.stdout.strip()
-    return json.loads(raw) if raw else []
+    if len(raw.encode("utf-8")) > INPUT_CONTRACT.MAX_OBJECT_BYTES:
+        raise ValueError("query_output_limit_exceeded")
+    return INPUT_CONTRACT.parse_json(raw) if raw else []
 
 
 def query_tasks(task_names: list[str]) -> list[dict[str, Any]]:
@@ -249,7 +306,7 @@ def receipt_safety(task_id: str, receipt: dict[str, Any]) -> tuple[bool, list[st
     elif task_id == "production_slo":
         if receipt.get("status") not in {"ACCUMULATING", "PENDING_INDEPENDENT_REVIEW", "PASS"}:
             blockers.append("production_slo_status_invalid")
-        if (receipt.get("history") or {}).get("chain_valid") is not True:
+        if not isinstance(receipt.get("history"), dict) or receipt["history"].get("chain_valid") is not True:
             blockers.append("production_slo_chain_invalid")
     elif task_id == "daily_assurance":
         if receipt.get("status") != "PASS" or receipt.get("gate_pass") is not True:
@@ -263,7 +320,7 @@ def receipt_safety(task_id: str, receipt: dict[str, Any]) -> tuple[bool, list[st
     return not blockers, blockers
 
 
-def verify(
+def evaluate_verification(
     reference: datetime | None = None,
     *,
     task_query: Callable[[list[str]], list[dict[str, Any]]] = query_tasks,
@@ -272,7 +329,8 @@ def verify(
     observed = reference or now_utc()
     if observed.tzinfo is None or observed.utcoffset() is None:
         raise ValueError("Monitor reference must be timezone-aware")
-    policy = load_object(POLICY_FILE)
+    policy, policy_hash = INPUT_CONTRACT.load_object_with_sha256(POLICY_FILE)
+    validate_policy(policy)
     specs = list(policy.get("tasks") or [])
     task_names = [str(spec.get("task_name") or "") for spec in specs]
     task_query_error = None
@@ -345,12 +403,12 @@ def verify(
             ),
             "hidden": actual.get("hidden") is bool(settings.get("hidden")),
             "singleton_task_policy": str(actual.get("multiple_instances") or "") == str(settings.get("multiple_instances") or ""),
-            "restart_policy": int(actual.get("restart_count") or 0) >= int(settings.get("restart_count") or 0),
-            "restart_interval": int(actual.get("restart_interval_seconds") or 0)
-            == int(settings.get("restart_interval_seconds") or 0),
-            "unlimited_execution_time": actual.get("execution_time_limit_seconds") is not None
-            and int(actual.get("execution_time_limit_seconds"))
-            == int(settings.get("execution_time_limit_seconds") or 0),
+            "restart_policy": type(actual.get("restart_count")) is int
+            and actual["restart_count"] >= settings["restart_count"],
+            "restart_interval": type(actual.get("restart_interval_seconds")) is int
+            and actual["restart_interval_seconds"] == settings["restart_interval_seconds"],
+            "unlimited_execution_time": type(actual.get("execution_time_limit_seconds")) is int
+            and actual["execution_time_limit_seconds"] == settings["execution_time_limit_seconds"],
             "start_when_available": actual.get("start_when_available") is True,
             "forbidden_markers_absent": not any(marker in command_text for marker in forbidden),
         }
@@ -364,7 +422,7 @@ def verify(
                               and row["argv"][2:] in allowed_arguments]
         conflicting_processes = [row for row in candidates if row not in matching_processes]
         receipt_path = ROOT / str(spec.get("receipt") or "")
-        receipt = load_object(receipt_path)
+        receipt, receipt_hash = INPUT_CONTRACT.load_object_with_sha256(receipt_path)
         # A producer can refresh while Windows task/process queries are running.
         receipt_checked_at = reference or now_utc()
         stamp = parse_utc(receipt.get(str(spec.get("receipt_timestamp_field") or "")))
@@ -394,6 +452,7 @@ def verify(
                 "matching_process_identities": [{"process_id": row["process_id"],
                     "created_utc": iso_utc(parse_utc(row["created_utc"]))} for row in matching_processes],
                 "receipt_path": relative(receipt_path),
+                "receipt_sha256": receipt_hash,
                 "receipt_checked_utc": iso_utc(receipt_checked_at),
                 "receipt_age_seconds": round(age, 3) if age is not None else None,
                 "receipt_checks": receipt_checks,
@@ -401,6 +460,9 @@ def verify(
             }
         )
 
+    source_hashes = {relative(path): sha256_file(path) for path in SOURCE_FILES}
+    if source_hashes.get(relative(POLICY_FILE)) != policy_hash:
+        raise ValueError("monitor_policy_changed_during_verification")
     gate_pass = bool(rows) and all(row["passed"] for row in rows)
     result = {
         "schema": "trading_control_plane_monitor_verification_v1",
@@ -408,6 +470,7 @@ def verify(
         "generated_utc": iso_utc(reference or now_utc()),
         "status": "PASS" if gate_pass else "BLOCKED",
         "gate_pass": gate_pass,
+        "verification_error": None,
         "task_query_error": task_query_error,
         "tasks": rows,
         "process_inventory": {
@@ -421,10 +484,51 @@ def verify(
             "loaded_source_identity_verified": False,
             "activation_authorized": False,
         },
-        "source_hashes": {relative(path): sha256_file(path) for path in SOURCE_FILES if path.exists()},
+        "source_hashes": source_hashes,
         "execution_authorized": False,
         "claim_boundary": policy.get("claim_boundary"),
     }
+    return result
+
+
+def blocked_result(observed: datetime, generated: datetime, reason: str) -> dict[str, Any]:
+    return {
+        "schema": "trading_control_plane_monitor_verification_v1",
+        "started_utc": iso_utc(observed),
+        "generated_utc": iso_utc(generated),
+        "status": "BLOCKED",
+        "gate_pass": False,
+        "verification_error": reason,
+        "task_query_error": "verification_incomplete",
+        "tasks": [],
+        "process_inventory": {
+            "checked_utc": None, "complete": False, "query_error": "verification_incomplete",
+            "observed_process_count": None, "unresolved_process_count": None,
+            "duplicate_process_id_count": None,
+            "loaded_source_identity_verified": False, "activation_authorized": False,
+        },
+        "source_hashes": {},
+        "execution_authorized": False,
+        "claim_boundary": "Incomplete monitor verification is not liveness, execution authority or production readiness.",
+    }
+
+
+def verify(
+    reference: datetime | None = None,
+    *,
+    task_query: Callable[[list[str]], list[dict[str, Any]]] = query_tasks,
+    process_query: Callable[[], list[dict[str, Any]]] = query_python_processes,
+) -> dict[str, Any]:
+    observed = reference or now_utc()
+    if observed.tzinfo is None or observed.utcoffset() is None:
+        raise ValueError("Monitor reference must be timezone-aware")
+    # Invalidate a prior PASS before any input or query can fail or be interrupted.
+    atomic_write_json(OUTPUT_FILE, blocked_result(observed, observed, "verification_incomplete"))
+    try:
+        result = evaluate_verification(reference, task_query=task_query, process_query=process_query)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError,
+            OverflowError, subprocess.SubprocessError):
+        result = blocked_result(observed, reference or now_utc(), "verification_failed")
     atomic_write_json(OUTPUT_FILE, result)
     return result
 

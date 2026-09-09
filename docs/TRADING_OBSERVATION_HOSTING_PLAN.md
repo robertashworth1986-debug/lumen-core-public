@@ -311,6 +311,39 @@ independent review and economic gates remain separate and mandatory.
 Primary API references: [scheduled task actions](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskaction)
 and [task definitions and paths](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/get-scheduledtask).
 
+### Monitor Input Failure Handling
+
+The monitor verifier now uses the existing `VERIFY_TRADING_REVIEW_INPUTS.py`
+reader. Policy and heartbeat objects are bounded to 1 MiB and must be UTF-8 JSON
+objects with unique members at every nesting level and finite numbers. Invalid
+encoding, truncation, oversized data, missing or denied files and malformed
+structures cannot reuse a prior passing result. Native-query JSON uses the same
+strict parser and size bound.
+
+The policy must declare exactly the four known monitor roles, with unique task
+names, scripts and receipt paths, supported task modes, bounded argument lists,
+positive integer timing fields and the existing least-privilege task checks.
+Boolean or fractional task timing metadata is not silently converted to an
+integer. Receipt paths remain inside `out/`, and scripts inside `code/`, under
+the existing safe-path contract. This validates configuration shape, not external
+authorization to modify that configuration or execute its scripts.
+
+Every run first writes an explicit incomplete BLOCKED receipt. A later input or
+evaluation failure writes a fresh sanitized failure with no prior passing rows,
+source hashes or complete process-inventory flags. An interrupted run, or a
+failure to publish its final result after the initial write succeeds, leaves the
+incomplete receipt in place. If output storage is unwritable even at startup,
+the invocation fails; no successful receipt replacement is claimed. Independent
+consumers must still check command completion, timestamp and source bindings.
+
+Each successfully parsed heartbeat is bound to the SHA-256 of those exact input
+bytes. The policy hash is rechecked before returning a completed result, and all
+declared source files must be readable. The safety audit also requires the
+strict-reader source hash. These are sequential custody checks, not an atomic
+machine snapshot, hostile-writer protection, loaded-code attestation or approval
+to change a running monitor. No SLO epoch, failed history, process, task or order
+permission is reset by this repair.
+
 ## Bounded Migration Sequence
 
 1. Restore or select the legitimate configured deployment connection privately. Verify the existing host identity without disabling SSH verification. Use a read-only inventory before proposing changes: operating system, Python/dependency versions, free capacity, time service, current service names/states and the intended stack root. Do not print environment values or credential contents.
