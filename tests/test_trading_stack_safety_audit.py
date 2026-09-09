@@ -286,6 +286,41 @@ def test_epoch_registry_is_required_by_slo_and_review_receipts():
     assert module.PRODUCTION_SLO_EPOCH_FILE in module.OPERATIONAL_REVIEW_KIT_REQUIRED_SOURCES
 
 
+@pytest.mark.parametrize("defect", ["missing", "empty", "fork", "tamper", "clean"])
+def test_execution_history_is_a_read_only_live_readiness_gate(monkeypatch, tmp_path, defect):
+    module = load_module()
+    paths = configure_fixture(monkeypatch, module, tmp_path)
+    seed_safe_runtime_inputs(paths)
+    import audit_chain
+
+    for relative in module.EXECUTION_AUDIT_CHAIN_PATHS:
+        path = paths["root"] / relative
+        audit_chain.AuditChain(path).append("fixture", {"private": "DO_NOT_EMIT"})
+    target = paths["root"] / module.EXECUTION_AUDIT_CHAIN_PATHS[0]
+    if defect == "missing":
+        target.unlink()
+    elif defect == "empty":
+        target.write_bytes(b"")
+    elif defect == "fork":
+        target.write_bytes(target.read_bytes() * 2)
+    elif defect == "tamper":
+        target.write_bytes(target.read_bytes().replace(b"DO_NOT_EMIT", b"ALTERED"))
+    before = {relative: (paths["root"] / relative).read_bytes()
+              for relative in module.EXECUTION_AUDIT_CHAIN_PATHS if (paths["root"] / relative).exists()}
+    audit = module.build_audit()
+    readiness = audit["institutional_readiness"]
+    stage = next(row for row in readiness["stages"] if row["stage"] == "LIMITED_LIVE_ELIGIBILITY")
+    assert ("execution_audit_history_integrity" not in stage["blockers"]) == (defect == "clean")
+    assert len(readiness["execution_audit_history"]["chains"]) == 3
+    assert "DO_NOT_EMIT" not in json.dumps(readiness["execution_audit_history"])
+    assert audit["execution_authorized"] is False
+    for relative, raw in before.items():
+        assert (paths["root"] / relative).read_bytes() == raw
+    assert not list(paths["root"].rglob("*.append.lock"))
+    if defect == "missing":
+        assert not target.exists()
+
+
 def test_monitor_receipt_binds_strict_input_contract():
     module = load_module()
     reader = module.ROOT / "code" / "ops" / "VERIFY_TRADING_REVIEW_INPUTS.py"

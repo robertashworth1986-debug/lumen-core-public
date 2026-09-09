@@ -15,6 +15,7 @@ if str(EXECUTION_CODE) not in sys.path:
 
 from operator_queue_lifecycle import SCHEMA as OPERATOR_QUEUE_SCHEMA, verify_archive
 from daily_loss_window import read_daily_loss_window
+from audit_chain import verify_chain as verify_execution_audit_chain
 
 CONFIG = ROOT / "config"
 OUT_EXEC = ROOT / "out" / "execution"
@@ -75,6 +76,11 @@ PRODUCTION_SLO_FILE = OUT_OPS / "trading_production_slo_latest.json"
 PRODUCTION_SLO_EPOCH_FILE = ROOT / "config" / "trading_production_slo_epoch_v1.json"
 CONTROL_PLANE_MONITOR_FILE = OUT_OPS / "trading_control_plane_monitor_verification_latest.json"
 OPERATIONAL_REVIEW_KIT_FILE = OUT_OPS / "trading_operational_review_kit_latest.json"
+EXECUTION_AUDIT_CHAIN_PATHS = (
+    "out/execution/execution_audit_chain.jsonl",
+    "out/execution/live_execution_audit_chain.jsonl",
+    "out/execution/alpaca_orchestrator_audit_chain.jsonl",
+)
 
 SECURITY_REVIEW_REQUIRED_SOURCES = (
     ROOT / "code" / "ops" / "BUILD_TRADING_SECURITY_REVIEW.py",
@@ -553,6 +559,9 @@ def readiness_stage(stage_id: str, requirements: list[tuple[str, bool, str]]) ->
 
 
 def build_audit() -> dict[str, Any]:
+    execution_chain_checks = {
+        path: verify_execution_audit_chain(ROOT / path) for path in EXECUTION_AUDIT_CHAIN_PATHS
+    }
     runtime = load_json(RUNTIME_FILE, {})
     daily_window_path = RUNTIME_FILE.parent.parent / "out" / "execution" / "live_daily_loss_window.json"
     daily_accounting = read_daily_loss_window(
@@ -1013,6 +1022,11 @@ def build_audit() -> dict[str, Any]:
         [
             ("economic_promotion_pass", economic_promotion["passed"], economic_promotion["stage"]),
             (
+                "execution_audit_history_integrity",
+                all(row.get("gate_pass") is True for row in execution_chain_checks.values()),
+                "Fresh bounded verification of three declared execution histories; no reset or repair",
+            ),
+            (
                 "source_bound_daily_accounting_current",
                 daily_accounting["valid"] is True,
                 rel(daily_window_path) + ": " + (", ".join(daily_accounting["reasons"]) or "current adapter window; independent provider authentication not established"),
@@ -1157,6 +1171,12 @@ def build_audit() -> dict[str, Any]:
         "institutional_readiness": {
             "highest_verified_stage": highest_verified_stage,
             "stages": readiness_stages,
+            "execution_audit_history": {
+                "chains": execution_chain_checks,
+                "verifier_source_sha256": sha256_file(EXECUTION_CODE / "audit_chain.py"),
+                "append_lock_source_sha256": sha256_file(EXECUTION_CODE / "append_lock.py"),
+                "boundary": "Hash/link integrity of supplied local bytes only; not completeness, producer authentication, loaded-code identity, independent validation or execution authority.",
+            },
             "daily_accounting": {
                 "valid": daily_accounting["valid"],
                 "reasons": daily_accounting["reasons"],

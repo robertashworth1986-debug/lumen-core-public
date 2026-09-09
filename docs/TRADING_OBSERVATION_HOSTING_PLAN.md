@@ -245,6 +245,46 @@ refresh opportunity terms, establish a sale, or authorize a release.
 
 ## Remaining Hosting Checks
 
+### Execution History Integrity
+
+The shared `code/execution/audit_chain.py` writer now verifies every existing
+event's content hash and previous-hash link under the existing cooperative append
+lock before appending. A per-instance cached head is not append authority. Two
+instances constructed before either writes, and independent cooperating processes,
+must produce one chain. Valid old JSON/CRLF formatting remains readable and is not
+rewritten. Invalid encoding, duplicate members, nonfinite values, unsupported
+event shapes, naive timestamps, hardlink/symlink aliases, partial final lines and
+history drift block an append. Bounds are 1 MiB per event, 128 MiB per chain and
+64 JSON nesting levels. Full-history verification is linear in chain size; this
+is not a throughput or latency qualification for a production workload.
+
+Writes handle short returns and call fsync before returning success. A write or
+sync failure raises `AuditAppendUncertainError`: a partial or even complete row
+may already exist, so never automatically retry a business action. The writer
+does not roll back, truncate, restart at GENESIS, deduplicate business events or
+provide exactly-once transaction semantics. Interrupted append-lock residue is
+not automatically reclaimed. An operator must establish that all writers are
+stopped and review the history before separately approving lock recovery.
+
+`verify_chain(path)` is a separate read-only check, returning redacted status,
+counts and hashes only for a completed scan; a failed scan reports its first
+failure line when known. Missing/empty histories are not passing evidence. This
+checks supplied local bytes, not historical completeness, producer identity,
+provider authenticity or external notarization. A fully rehashed replacement
+can pass locally without being authentic. Existing/noncooperating workers must
+not be presumed to have loaded this source or to honor the new lock.
+
+The stack-safety audit now requires valid, nonempty histories for the three
+declared execution paths before limited-live eligibility. It does not relax the
+other economic, accounting, independent-review or production requirements. A
+read-only September 9 check found link failures in `execution_audit_chain.jsonl`,
+`live_execution_audit_chain.jsonl` and `alpaca_orchestrator_audit_chain.jsonl`
+under `out/execution/`; `out/audit_chain.jsonl` passed 108 event checks. Historical
+files are preserved. Do not reset them to obtain a pass. Before any service
+cutover, reconcile the retained history and agree on an explicit, independently
+reviewable continuation plan. No service activation or migration is authorized
+by this source repair.
+
 ### Windows Monitor Identity
 
 `VERIFY_TRADING_CONTROL_PLANE_MONITORS.py` now parses Windows command lines with
