@@ -25,7 +25,19 @@ Unknown facts are not inferred. Sensitive/regulated handling triggers stop quali
 
 ## CLI
 
+Use the one-command review-packet builder for a non-confidential opportunity:
+
+`python code/revenue/prepare_opportunity.py path/to/opportunity.json --output path/to/new-review-package.json`
+
+Start from [`docs/examples/revenue_opportunity_template.json`](examples/revenue_opportunity_template.json). Replace `UNKNOWN` only with source-backed facts. Add `handling_restrictions` as an empty list only after confirming there are no special restrictions; otherwise provide the known restrictions as a list. Set `fair_comparison_possible` to `true` only after a fair comparison can be supported, `false` when it cannot, or leave it `null` while unknown. The untouched template intentionally fails closed at `needs_facts`.
+
+It evaluates the opportunity, resolves supported evidence, and builds the existing SOW prefill only when the result is `scope_candidate`. Other outcomes produce only a decision record and its allowed next step. The output path must be new; existing files are never overwritten. Without `--output`, the JSON package is printed to stdout.
+
+The lower-level command remains available for qualification alone:
+
 `python code/revenue/revenue_engine.py path/to/opportunity.json --output decision.json`
+
+The combined command is local-only. It does not send, sign, price, submit, transfer data, or create a customer/revenue claim. Do not put credentials, sensitive records, or restricted data in the intake file.
 
 A decision record includes a SHA-256 digest of canonicalized input facts so later changes are detectable.
 

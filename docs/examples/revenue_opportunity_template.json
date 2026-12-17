@@ -1,0 +1,15 @@
+{
+  "schema": "lumencore_revenue_opportunity_v1",
+  "opportunity_id": "REPLACE_WITH_INTERNAL_ID",
+  "organization": "UNKNOWN",
+  "decision": "UNKNOWN",
+  "candidate": "UNKNOWN",
+  "baseline": "UNKNOWN",
+  "primary_metric": "UNKNOWN",
+  "source_rights": "UNKNOWN",
+  "decision_owner": "UNKNOWN",
+  "useful_by": "UNKNOWN",
+  "commercial_route": "UNKNOWN",
+  "fair_comparison_possible": null,
+  "requested_tier": "launch_replay"
+}
