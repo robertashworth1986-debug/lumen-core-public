@@ -8,7 +8,7 @@ This is not a new top-level LumenCore product. It is a deterministic commercial 
 
 1. Discover a non-confidential opportunity.
 2. Record one buyer-owned decision.
-3. Lock candidate, accepted baseline, one primary metric, source rights, decision owner, useful-by date, and commercial route.
+3. Lock candidate, accepted baseline, one primary metric, source-rights status plus a dated basis reference, decision owner, useful-by date, and commercial route.
 4. Return exactly one fit state: `scope_candidate`, `needs_facts`, `needs_separate_controls`, or `no_fit`.
 5. Only a `scope_candidate` may advance to the existing SOW template.
 6. Robert approves any external communication or commitment.
@@ -21,7 +21,7 @@ Pricing is not invented here. Pricing is referenced through the existing commerc
 
 ## Fail-closed rules
 
-Unknown facts are not inferred. Sensitive/regulated handling triggers stop qualification until separate controls exist. No automatic email, submission, signature, spend, production mutation, claim promotion, customer claim, revenue claim, savings claim, endorsement claim, or external-validation claim is permitted.
+Unknown facts are not inferred. The source-rights status must be `buyer_authorized`, `public_domain_with_attribution`, `provider_terms_allow`, or `permission_documented`, with a dated, reviewable basis reference. `unknown`, `pending`, invalid statuses, unresolved wording, and missing basis/date stay at `needs_facts`; `restricted` stops at `needs_separate_controls`. The exact legacy v1 value `source_rights: "buyer_authorized"` remains accepted for compatibility but is marked as a legacy assertion and still requires founder review. Credential-bearing rights references stop qualification and are not echoed. The engine never authorizes data transfer. Sensitive/regulated handling triggers stop qualification until separate controls exist. No automatic email, submission, signature, spend, production mutation, claim promotion, customer claim, revenue claim, savings claim, endorsement claim, or external-validation claim is permitted.
 
 ## CLI
 
@@ -29,7 +29,7 @@ Use the one-command review-packet builder for a non-confidential opportunity:
 
 `python code/revenue/prepare_opportunity.py path/to/opportunity.json --output path/to/new-review-package.json`
 
-Start from [`docs/examples/revenue_opportunity_template.json`](examples/revenue_opportunity_template.json). Replace `UNKNOWN` only with source-backed facts. Add `handling_restrictions` as an empty list only after confirming there are no special restrictions; otherwise provide the known restrictions as a list. Set `fair_comparison_possible` to `true` only after a fair comparison can be supported, `false` when it cannot, or leave it `null` while unknown. The untouched template intentionally fails closed at `needs_facts`.
+Start from [`docs/examples/revenue_opportunity_template.json`](examples/revenue_opportunity_template.json). Replace `UNKNOWN` only with source-backed facts. Set `source_rights_status` to one of the allowed values and provide `source_rights_basis_ref` as a public URL or non-confidential evidence identifier plus an ISO `source_rights_checked_date`. Do not paste contracts, private customer data, credentials, or restricted records into the intake. Add `handling_restrictions` as an empty list only after confirming there are no special restrictions; otherwise provide the known restrictions as a list. Set `fair_comparison_possible` to `true` only after a fair comparison can be supported, `false` when it cannot, or leave it `null` while unknown. The untouched template intentionally fails closed at `needs_facts`.
 
 It evaluates the opportunity, resolves supported evidence, and builds the existing SOW prefill only when the result is `scope_candidate`. Other outcomes produce only a decision record and its allowed next step. The output path must be new; existing files are never overwritten. Without `--output`, the JSON package is printed to stdout.
 

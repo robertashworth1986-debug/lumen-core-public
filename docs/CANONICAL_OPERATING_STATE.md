@@ -2350,3 +2350,24 @@ Windows and portable API-error regressions cover the correction, with a
 Windows job added to the existing snapshot gate. This is local software
 validation, not independent evaluation or runtime deployment. The separately
 prepared Mission Control PR #261 release remains unchanged.
+
+## December 17 Revenue Engine source-rights gate hardening (draft)
+
+Outcome 2 only: one external validation or paid-pilot conversion. A current
+review of the nine non-trading public-data domains found source-specific reuse
+conditions, including FRED API restrictions on storing or archiving FRED
+content. The existing revenue intake accepted an unstructured source-rights
+string, so unresolved phrases could be mistaken for a completed fact.
+
+The existing Revenue Engine package now requires an explicit source-rights
+status plus a dated, reviewable basis reference for new declarations. Unknown,
+pending, invalid, and unresolved rights remain at `needs_facts`; restricted
+rights stop at `needs_separate_controls`. The exact legacy `buyer_authorized`
+input remains compatible and is marked for founder review. The generated SOW
+prefill records the rights status but explicitly does not authorize data
+transfer, signature, or sending.
+
+This is a local qualification safeguard. `git diff --check` passed; tests were
+not run in this pass. No source rows were transferred, no buyer was contacted,
+and no scope was signed. The change remains a draft until separately reviewed
+and merged; it does not establish revenue or authorize data transfer.

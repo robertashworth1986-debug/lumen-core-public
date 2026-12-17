@@ -19,6 +19,10 @@
     "auto_claim_promotion": false,
     "founder_approval_required_for_external_action": true,
     "unknown_facts_are_never_inferred": true,
+    "source_rights_status_and_dated_basis_required": true,
+    "pending_or_restricted_rights_never_create_sow": true,
+    "legacy_buyer_authorized_assertion_requires_founder_review": true,
+    "engine_never_authorizes_data_transfer": true,
     "buyer_data_required_before_performance_claim": true
   }
 }

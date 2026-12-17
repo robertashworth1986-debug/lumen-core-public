@@ -6,6 +6,9 @@ This increment advances canonical outcome 2 only: one external validation or pai
 
 - Qualification returns only the four canonical fit outcomes.
 - Unknown baseline or other required facts fail closed.
+- Unknown, pending, invalid, restricted, or undated explicit source-rights claims cannot produce a SOW prefill; allowed explicit states require a dated basis reference. The exact legacy `buyer_authorized` value is allowed only as a founder-review flag and still cannot authorize data transfer.
+- A generated SOW prefill records the rights status and still states that the engine does not authorize data transfer.
+- Credential-bearing rights text or references stop qualification without echoing the reference into the decision output.
 - Sensitive/regulated handling stops at separate-controls.
 - Evidence mapper accepts only `scope_candidate`.
 - Held and historical evidence nodes are excluded from commercial evidence mapping.
