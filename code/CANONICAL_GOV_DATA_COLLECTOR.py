@@ -329,7 +329,7 @@ def fetch_nrel(env: dict) -> dict:
     if not key:
         return {"source": "NREL", "ok": False, "rows": 0, "note": "missing NREL_API_KEY"}
     url = (
-        "https://developer.nrel.gov/api/solar/solar_resource/v1.json?api_key="
+        "https://developer.nlr.gov/api/solar/solar_resource/v1.json?api_key="
         + urllib.parse.quote(key)
         + "&lat=36.17&lon=-86.78"
     )
@@ -337,16 +337,29 @@ def fetch_nrel(env: dict) -> dict:
         code, data = http_get_json(url)
         outputs = data.get("outputs", {}) if isinstance(data, dict) else {}
         rows = len(outputs.keys()) if isinstance(outputs, dict) else 0
-        snapshot = write_content_addressed_snapshot("nrel_solar", data)
+        safe_data = dict(data) if isinstance(data, dict) else data
+        if isinstance(safe_data, dict) and isinstance(safe_data.get("inputs"), dict):
+            safe_data["inputs"] = {
+                name: value
+                for name, value in safe_data["inputs"].items()
+                if str(name).strip().lower() not in SENSITIVE_QUERY_KEYS
+            }
+        snapshot = write_content_addressed_snapshot("nrel_solar", safe_data)
         return {
             "source": "NREL",
             "ok": code == 200,
             "rows": rows,
             **snapshot,
-            "url": url,
+            "url": redact_url(url),
         }
     except Exception as e:
-        return {"source": "NREL", "ok": False, "rows": 0, "error": str(e), "url": url}
+        return {
+            "source": "NREL",
+            "ok": False,
+            "rows": 0,
+            "error": redact_text_secrets(str(e)),
+            "url": redact_url(url),
+        }
 
 
 def fetch_epa_aqs(env: dict) -> dict:
