@@ -2404,3 +2404,13 @@ The closest first-cash route remains the existing public Buyer-Owned Baseline Va
 The existing EPRI 2027 package was refreshed against the current official challenge and FAQ. Required uploads are a company/innovation overview deck, third-party validation information, market-traction data, and one-page concept demonstration. The refreshed six-slide deck is an internal candidate; third-party validation and paid market traction remain unestablished; the existing one-page PDF is also an internal candidate. The current FAQ says no application-phase NDA or fee, no equity, IP remains with the startup, and applicants should select the best-aligned single category. The challenge describes conditional paid 8–16-week summer demos after selection and separate scoping; an invitation does not guarantee funding.
 
 The live form's field labels and saved-draft state were not inspected. No account, email, buyer, customer data, credential, application, bid, or payment was accessed or changed. No external action occurred. The application remains a founder-review draft; preparation does not establish selection, sponsorship, traction, or revenue. Current prep files and hash receipt are in the private review estate, not this public repository.
+
+## December 18 public sprint funnel and automation status (draft)
+
+Outcome 2 only: the live Buyer-Owned Baseline Validation page was checked again. It presents a 30-day scope, three non-confidential fit questions, and an email-template call to action. The page does not capture a server-side lead or payment, and it still labels its prices as hypotheses. Its historical EIA replay remains HOLD.
+
+The pushed branch includes the local answer-copy helper at commit `0d9a7d19`; the live page still shows the earlier list and email template, so this helper is not deployed. It copies answers locally and does not send or create a scope. The existing review and release/security gates remain.
+
+The connected Automations service reported zero registered tasks. The local weekly review configuration is marked ACTIVE, but no run receipt or matching Windows scheduled task was found. Its execution is unverified. The current tool inventory exposes no create action; no replacement schedule was added.
+
+No buyer, reply, contract, invoice, or payment was refreshed through connected business systems. No message, application, or form was sent or submitted. The public funnel and saved schedule do not establish buyer interest, conversion improvement, or revenue.
