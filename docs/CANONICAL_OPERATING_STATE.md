@@ -2395,19 +2395,12 @@ or revenue. The next evidence gate is review plus the repository's existing
 static release/security checks before any publication; external contact remains
 under the existing campaign and founder-approval rules.
 
-## December 18 EPRI category-screen refresh (draft)
+## December 18 non-trading estate and EPRI FAQ refresh (draft)
 
-Outcome 2 only: the existing EPRI 2027 application preparation was refreshed
-against the official challenge page and public category details. Energy System
-Models and Advanced Utility Operation is the provisional single-category fit
-for LumenCore's evaluation workflow; AI QNECT also names grid-planning analysis
-for utility AI demonstrations, but the utility-selected candidate and category
-control are unknown. The dated direct fit guidance supporting the provisional
-choice was not refreshed from the private inbox in this pass.
+Outcome 2 only: the founder clarified that the commercialization objective concerns the broad non-trading file, repository, image, and project estate, not trading. The existing dated inventory records 1,036,771 file paths with SHA-256 for 1,029,488, 246 Git worktrees, and 286,696 tracked Git index entries; the image follow-up hashed 69,716 of 71,823 candidates. These are internal inventory and coverage measurements, not customer proof or full semantic review.
 
-The public page showed the January 8, 2027 deadline and `APPLY NOW` control. The
-application editor, required attachments, category-count control, and saved-
-draft state were not inspected. No account access, application edit, contact,
-or submission occurred. The updated working narrative remains conditional and
-retains the public replay at HOLD; category fit does not establish selection,
-utility sponsorship, a funded demonstration, or revenue.
+The closest first-cash route remains the existing public Buyer-Owned Baseline Validation Sprint, whose listed prices are untested hypotheses. No qualified buyer, signed scope, cleared payment, or customer outcome is established. The estate evidence-map service remains a private add-on hypothesis pending a qualified buyer/channel; the existing scanner is hard-coded to founder paths and is not client-portable. Trading/P&L panels and financial API feeds are outside this outcome. Registry counts do not prove active credentials, data rights, or paid demand.
+
+The existing EPRI 2027 package was refreshed against the current official challenge and FAQ. Required uploads are a company/innovation overview deck, third-party validation information, market-traction data, and one-page concept demonstration. The refreshed six-slide deck is an internal candidate; third-party validation and paid market traction remain unestablished; the existing one-page PDF is also an internal candidate. The current FAQ says no application-phase NDA or fee, no equity, IP remains with the startup, and applicants should select the best-aligned single category. The challenge describes conditional paid 8–16-week summer demos after selection and separate scoping; an invitation does not guarantee funding.
+
+The live form's field labels and saved-draft state were not inspected. No account, email, buyer, customer data, credential, application, bid, or payment was accessed or changed. No external action occurred. The application remains a founder-review draft; preparation does not establish selection, sponsorship, traction, or revenue. Current prep files and hash receipt are in the private review estate, not this public repository.
