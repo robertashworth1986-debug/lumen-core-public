@@ -2394,3 +2394,20 @@ not establish a qualified buyer, conversion improvement, customer acceptance,
 or revenue. The next evidence gate is review plus the repository's existing
 static release/security checks before any publication; external contact remains
 under the existing campaign and founder-approval rules.
+
+## December 18 EPRI category-screen refresh (draft)
+
+Outcome 2 only: the existing EPRI 2027 application preparation was refreshed
+against the official challenge page and public category details. Energy System
+Models and Advanced Utility Operation is the provisional single-category fit
+for LumenCore's evaluation workflow; AI QNECT also names grid-planning analysis
+for utility AI demonstrations, but the utility-selected candidate and category
+control are unknown. The dated direct fit guidance supporting the provisional
+choice was not refreshed from the private inbox in this pass.
+
+The public page showed the January 8, 2027 deadline and `APPLY NOW` control. The
+application editor, required attachments, category-count control, and saved-
+draft state were not inspected. No account access, application edit, contact,
+or submission occurred. The updated working narrative remains conditional and
+retains the public replay at HOLD; category fit does not establish selection,
+utility sponsorship, a funded demonstration, or revenue.
