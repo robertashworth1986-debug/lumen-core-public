@@ -2384,11 +2384,13 @@ the copy action does not send email or create a scope.
 
 This reduces answer-format friction without adding a product, data-collection
 backend, new commercial claim, or change to the offer terms. The public price
-hypotheses and HOLD boundary are unchanged. This is a local draft in the
-`codex/revenue-orchestrator-20261217` worktree; `git diff --check` passed, while
-tests and browser review were not run. The work is not pushed, merged, or
-deployed. It does not establish a qualified buyer, conversion improvement,
-customer acceptance, or revenue. The next evidence gate is review plus the
-repository's existing static release/security checks before any publication;
-external contact remains under the existing campaign and founder-approval
-rules.
+hypotheses and HOLD boundary are unchanged. The draft was committed as
+`0d9a7d19` and pushed to `codex/revenue-orchestrator-20261217`. A read-only
+pre-push check found no open pull request for that branch. It is not merged or
+deployed; tests and browser review were not run. The push response reported 18
+dependency vulnerability alerts on the default branch (10 high, 7 moderate,
+1 low); their package details were not reviewed in this work. This change does
+not establish a qualified buyer, conversion improvement, customer acceptance,
+or revenue. The next evidence gate is review plus the repository's existing
+static release/security checks before any publication; external contact remains
+under the existing campaign and founder-approval rules.
