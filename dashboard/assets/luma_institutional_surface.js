@@ -117,10 +117,54 @@
     });
   }
 
+  function bindFitIntakeCopy() {
+    var button = document.getElementById("copy-fit-summary");
+    var output = document.getElementById("fit-intake-output");
+    var status = document.getElementById("fit-intake-status");
+    if (!button || !output || !status) return;
+
+    function answer(id) {
+      var field = document.getElementById(id);
+      return field && field.value.trim() ? field.value.trim() : "UNKNOWN";
+    }
+
+    button.addEventListener("click", function () {
+      var summary = [
+        "LumenCore non-confidential fit check",
+        "",
+        "1. Business and one recent decision: " + answer("fit-business-decision"),
+        "",
+        "2. Current process, tool, or baseline: " + answer("fit-current-baseline"),
+        "",
+        "3. Reviewer role and useful timing: " + answer("fit-review-owner"),
+        "",
+        "Non-confidential description only. No files or credentials attached.",
+      ].join("\n");
+
+      output.value = summary;
+      output.hidden = false;
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+        output.focus();
+        output.select();
+        status.textContent = "Clipboard access is unavailable. The summary is selected so you can copy it manually.";
+        return;
+      }
+
+      navigator.clipboard.writeText(summary).then(function () {
+        status.textContent = "Fit summary copied. Open the email template and paste it into your message.";
+      }).catch(function () {
+        output.focus();
+        output.select();
+        status.textContent = "Clipboard access was blocked. The summary is selected so you can copy it manually.";
+      });
+    });
+  }
+
   function start() {
     insertProofline();
     enforcePublicReview();
     repairStaticRoutes();
+    bindFitIntakeCopy();
 
     if (surface === "grants" && publicReview) {
       var observer = new MutationObserver(function () {

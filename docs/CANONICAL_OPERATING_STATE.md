@@ -2371,3 +2371,24 @@ This is a local qualification safeguard. `git diff --check` passed; tests were
 not run in this pass. No source rows were transferred, no buyer was contacted,
 and no scope was signed. The change remains a draft until separately reviewed
 and merged; it does not establish revenue or authorize data transfer.
+
+## December 18 buyer-intake friction reduction (draft)
+
+Outcome 2 only: the existing primary offer page now has a browser-local helper
+for composing the same three non-confidential fit answers already defined in
+the canonical intake. Blank answers become `UNKNOWN`; the page copies a short
+summary to the visitor's clipboard and retains the existing blank `mailto`
+template as the separate send path. It asks for reviewer role and timing rather
+than a personal name. No answer is posted to a server or saved by this page, and
+the copy action does not send email or create a scope.
+
+This reduces answer-format friction without adding a product, data-collection
+backend, new commercial claim, or change to the offer terms. The public price
+hypotheses and HOLD boundary are unchanged. This is a local draft in the
+`codex/revenue-orchestrator-20261217` worktree; `git diff --check` passed, while
+tests and browser review were not run. The work is not pushed, merged, or
+deployed. It does not establish a qualified buyer, conversion improvement,
+customer acceptance, or revenue. The next evidence gate is review plus the
+repository's existing static release/security checks before any publication;
+external contact remains under the existing campaign and founder-approval
+rules.
